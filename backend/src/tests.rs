@@ -1,0 +1,124 @@
+use super::*;
+use axum::extract::Path;
+
+async fn serve(routes: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    format!("http://{addr}")
+}
+
+async fn mock(
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, String) {
+    assert_eq!(headers[AUTHORIZATION], format!("Bearer key-{provider}"));
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["messages"][0]["content"], "你好");
+    assert!(body.get("provider").is_none());
+    match body["model"].as_str().unwrap() {
+        "limit" => (StatusCode::TOO_MANY_REQUESTS, "secret error details".into()),
+        "broken" => (
+            StatusCode::OK,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n".into(),
+        ),
+        model => {
+            assert_eq!(model, provider);
+            (StatusCode::OK,concat!(
+                ": heartbeat\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"格\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"物\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            ).into())
+        }
+    }
+}
+
+async fn setup(deepseek_enabled: bool) -> String {
+    let url = serve(Router::new().route("/{provider}", post(mock))).await;
+    let app = App {
+        http: Client::builder().no_proxy().build().unwrap(),
+        token: "gewu-test".into(),
+        openai: Provider {
+            url: format!("{url}/openai"),
+            key: Some("key-openai".into()),
+        },
+        deepseek: Provider {
+            url: format!("{url}/deepseek"),
+            key: deepseek_enabled.then(|| "key-deepseek".into()),
+        },
+    };
+    format!("{}/api/chat", serve(router(app)).await)
+}
+
+fn request(url: &str, provider: &str, model: &str) -> reqwest::RequestBuilder {
+    Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(url)
+        .json(&json!({
+            "provider":provider,"model":model,"messages":[{"role":"user","content":"你好"}]
+        }))
+}
+
+#[tokio::test]
+async fn routes_and_normalizes_both_providers() {
+    let url = setup(true).await;
+    for vendor in ["openai", "deepseek"] {
+        let response = request(&url, vendor, vendor)
+            .bearer_auth("gewu-test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut events = response.bytes_stream().eventsource();
+        for (event, data) in [
+            ("delta", r#"{"text":"格"}"#),
+            ("delta", r#"{"text":"物"}"#),
+            ("done", "stop"),
+        ] {
+            let item = events.next().await.unwrap().unwrap();
+            assert_eq!(item.event, event);
+            assert_eq!(item.data, data);
+        }
+        assert!(events.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn rejects_unauthorized_missing_and_invalid_requests() {
+    let url = setup(false).await;
+    for (provider, model, token, status) in [
+        ("openai", "openai", "wrong", 401),
+        ("deepseek", "deepseek", "gewu-test", 503),
+        ("openai", " ", "gewu-test", 400),
+        ("other", "openai", "gewu-test", 422),
+        ("openai", "limit", "gewu-test", 429),
+    ] {
+        let response = request(&url, provider, model)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert!(!response.text().await.unwrap().contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn partial_text_is_not_a_success() {
+    let url = setup(true).await;
+    let body = request(&url, "openai", "broken")
+        .bearer_auth("gewu-test")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("partial") && body.contains("incomplete_stream"));
+    assert!(!body.contains("done"));
+}
