@@ -268,5 +268,7 @@ impl Engine {
 pub use read::Query;
 #[cfg(any(feature = "server", feature = "sync"))]
 pub mod collection;
+#[cfg(any(feature = "sync", feature = "server"))]
+pub mod links;
 #[cfg(feature = "sync")]
 mod sync;

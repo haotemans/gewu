@@ -346,6 +346,16 @@ fn citation_links_track_restored_revision() -> Result<()> {
         },
     )?;
     assert_eq!(e.query(Query::Links { id: s })?, json!([]));
+    assert!(e.query(Query::Resolve { link }).is_err());
+    change(
+        &mut e,
+        Change::Restore {
+            id: n,
+            rev: 3,
+            version: 2,
+        },
+    )?;
+    assert_eq!(e.query(Query::Resolve { link })?["quote"], "hello");
     Ok(())
 }
 #[cfg(feature = "backup")]

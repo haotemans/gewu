@@ -158,7 +158,8 @@ impl Engine {
             }
             Resolve { link } => {
                 let (src, citation) = db.query_row(
-                    "SELECT source,citation FROM links WHERE id=?",
+                    "SELECT l.source,l.citation FROM links l JOIN heads h ON h.id=l.note
+                    WHERE l.id=? AND instr(h.body,'<!-- gewu:'||l.id||' -->')",
                     [link.to_string()],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )?;

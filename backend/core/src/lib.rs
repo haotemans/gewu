@@ -108,6 +108,11 @@ impl PdfCitation {
         self.selection.validate()
     }
 
+    /// Content identifier for grouping checks within a read transaction.
+    pub fn source_digest(&self) -> &str {
+        &self.source_sha256
+    }
+
     /// Resolve against the snapshot about to be shown. Never text-search and guess
     /// if the source changed. Pass these rectangles through the viewer transform.
     pub fn resolve(&self, current_snapshot: &[u8]) -> Result<&PdfSelection, CitationError> {

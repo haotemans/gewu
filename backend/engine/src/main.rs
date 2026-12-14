@@ -64,6 +64,10 @@ fn main() -> Result<()> {
             ))?
         }
         #[cfg(feature = "sync")]
+        ("sync-links", [id, server]) => tokio::runtime::Runtime::new()?.block_on(
+            engine.sync_links(id.parse()?, server, &std::env::var("GEWU_WORKSPACE_TOKEN")?),
+        )?,
+        #[cfg(feature = "sync")]
         ("sync-note", [id, server]) => tokio::runtime::Runtime::new()?.block_on(
             engine.sync_note(id.parse()?, server, &std::env::var("GEWU_WORKSPACE_TOKEN")?),
         )?,

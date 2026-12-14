@@ -44,6 +44,16 @@ pub async fn serve(engine: Engine) -> Result<()> {
         .into();
     let router = Router::new()
         .route(
+            "/v1/links",
+            post(
+                |State(a), h: HeaderMap, Json(batch): Json<gewu_engine::links::LinkSet>| {
+                    execute(a, h, move |e| {
+                        Ok(serde_json::to_value(e.exchange_links(batch)?)?)
+                    })
+                },
+            ),
+        )
+        .route(
             "/v1/collection",
             post(
                 |State(a), h: HeaderMap, Json(op): Json<gewu_engine::collection::Transfer>| {
