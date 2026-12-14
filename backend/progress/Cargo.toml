@@ -5,8 +5,8 @@ edition = "2024"
 license = "MIT"
 
 [features]
-sync = ["dep:reqwest", "dep:tokio", "dep:serde"]
-server = ["dep:axum", "dep:tokio", "dep:serde", "dep:subtle"]
+sync = ["dep:sha2", "dep:reqwest", "dep:tokio", "dep:serde"]
+server = ["dep:axum", "dep:tokio", "dep:serde", "dep:subtle","dep:sha2"]
 
 [dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -16,6 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1","tokio","json"], optional = true }
 subtle = { version = "2", optional = true }
+sha2 = { version="0.10", optional=true }
 
 [[bin]]
 name = "gewu-progress-server"

@@ -5,6 +5,18 @@ fn main() -> Result<()> {
     let Some((path, cmd)) = args.split_first() else {
         return Err("expected database path and command".into());
     };
+    #[cfg(feature = "server")]
+    match cmd {
+        [op, name, scope] if op == "issue" => {
+            println!(
+                "{}",
+                gewu_progress::devices::issue(path.as_ref(), name, scope)?
+            );
+            return Ok(());
+        }
+        [op, name] if op == "revoke" => return gewu_progress::devices::revoke(path.as_ref(), name),
+        _ => {}
+    }
     let mut h = History::open(path)?;
     const USAGE: &str = "expected new-id, record BOOK EARNED POSSIBLE or show [BOOK]. Sync builds also accept sync BOOK URL";
     match cmd {

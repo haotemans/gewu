@@ -36,7 +36,7 @@ pub struct ChatClient {
     desktop_keys: Option<DesktopKeys>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vendor {
     Openai,

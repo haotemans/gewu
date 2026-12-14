@@ -28,6 +28,13 @@ pub struct History(Connection);
 impl History {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open(path)?;
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='devices')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err("device registry cannot be a workspace".into());
+        }
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -101,20 +108,45 @@ pub mod transfer {
         pub book: String,
         pub after: Option<String>,
         pub items: Vec<Attempt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub buckets: Option<u16>,
     }
     impl History {
-        fn page(&self, book: Uuid, after: Option<&str>) -> Result<Vec<Attempt>> {
+        // UUID prefixes partition the immutable set. Recompute on each pass so
+        // restoring an older snapshot cannot leave a cursor ahead of the data.
+        pub fn fingerprints(&self, book: Uuid) -> Result<Vec<String>> {
+            use sha2::{Digest, Sha256};
+            let mut digests = vec![Sha256::new(); 16];
+            let mut stmt = self
+                .0
+                .prepare("SELECT id,earned,possible FROM attempts WHERE book=? ORDER BY id")?;
+            let mut rows = stmt.query([book.to_string()])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let digest = &mut digests[usize::from(Uuid::parse_str(&id)?.as_bytes()[0] >> 4)];
+                digest.update(id);
+                digest.update(row.get::<_, u32>(1)?.to_be_bytes());
+                digest.update(row.get::<_, u32>(2)?.to_be_bytes());
+            }
+            Ok(digests
+                .into_iter()
+                .map(|d| format!("{:x}", d.finalize()))
+                .collect())
+        }
+        fn page(&self, book: Uuid, after: Option<&str>, mask: u16) -> Result<Vec<Attempt>> {
             let mut stmt = self.0.prepare(
-                "SELECT id,earned,possible FROM attempts WHERE book=? AND id>? ORDER BY id LIMIT ?",
+                "SELECT id,earned,possible FROM attempts WHERE book=? AND id>? AND ((1 << (instr('0123456789abcdef',substr(id,1,1))-1)) & ?) != 0 ORDER BY id LIMIT ?",
             )?;
-            let rows =
-                stmt.query_map(params![book.to_string(), after.unwrap_or(""), LIMIT], |r| {
+            let rows = stmt.query_map(
+                params![book.to_string(), after.unwrap_or(""), mask, LIMIT],
+                |r| {
                     Ok(Attempt {
                         id: r.get(0)?,
                         earned: r.get(1)?,
                         possible: r.get(2)?,
                     })
-                })?;
+                },
+            )?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         }
 
@@ -131,7 +163,11 @@ pub mod transfer {
                 self.merge(book, &batch.items)?;
                 return Ok(vec![]);
             }
-            self.page(book, batch.after.as_deref())
+            self.page(
+                book,
+                batch.after.as_deref(),
+                batch.buckets.unwrap_or(u16::MAX),
+            )
         }
 
         #[cfg(feature = "sync")]
@@ -150,6 +186,36 @@ pub mod transfer {
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?;
+            let buckets = if endpoint.path().ends_with("/v2/progress") {
+                let mut manifest = endpoint.clone();
+                manifest.set_path(&format!("{}/manifest", endpoint.path()));
+                let response = client
+                    .post(manifest)
+                    .bearer_auth(token)
+                    .json(&book.to_string())
+                    .send()
+                    .await?;
+                if response.status() != 200 {
+                    return Err(format!("manifest failed: {}", response.status()).into());
+                }
+                let remote: Vec<String> = response.json().await?;
+                if remote.len() != 16 {
+                    return Err("invalid manifest".into());
+                }
+                let local = self.fingerprints(book)?;
+                let mut mask = 0u16;
+                for (i, (a, b)) in remote.iter().zip(local).enumerate() {
+                    if *a != b {
+                        mask |= 1 << i
+                    }
+                }
+                if mask == 0 {
+                    return Ok(());
+                }
+                Some(mask)
+            } else {
+                None
+            };
             let send = |items, after| {
                 client
                     .post(endpoint.clone())
@@ -158,12 +224,13 @@ pub mod transfer {
                         book: book.to_string(),
                         after,
                         items,
+                        buckets,
                     })
             };
             // Replay immutable attempts. Interrupted transfers can restart at the beginning.
             let mut after = None;
             loop {
-                let items = self.page(book, after.as_deref())?;
+                let items = self.page(book, after.as_deref(), buckets.unwrap_or(u16::MAX))?;
                 let Some(last) = items.last() else { break };
                 after = Some(last.id.clone());
                 let response = send(items, None).send().await?;
@@ -243,3 +310,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(feature = "server")]
+pub mod devices;

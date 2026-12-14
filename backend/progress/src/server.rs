@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 #[derive(Clone)]
 struct App {
     auth: Arc<String>,
+    registry: Option<std::path::PathBuf>,
     history: Arc<Mutex<History>>,
 }
 
@@ -19,13 +20,7 @@ async fn exchange(
     headers: HeaderMap,
     Json(batch): Json<Batch>,
 ) -> std::result::Result<Json<Vec<Attempt>>, StatusCode> {
-    let auth = headers
-        .get("authorization")
-        .map(|v| v.as_bytes())
-        .unwrap_or_default();
-    if !bool::from(auth.ct_eq(app.auth.as_bytes())) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    authorize(&app, &headers)?;
     tokio::task::spawn_blocking(move || {
         let mut h = app
             .history
@@ -45,24 +40,32 @@ async fn exchange(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let token = std::env::var("GEWU_PROGRESS_TOKEN")?;
-    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+    let registry = std::env::var_os("GEWU_DEVICES").map(std::path::PathBuf::from);
+    let token = if registry.is_none() {
+        std::env::var("GEWU_PROGRESS_TOKEN")?
+    } else {
+        String::new()
+    };
+    if registry.is_none() && (token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic())) {
         return Err("provide a random token of at least 32 printable ASCII characters".into());
     }
     let path = std::env::args_os()
         .nth(1)
         .ok_or("expected private database path")?;
-    let app = router(token, History::open(path)?);
+    let app = router(token, History::open(path)?, registry);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8789").await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-fn router(token: String, history: History) -> Router {
+fn router(token: String, history: History, registry: Option<std::path::PathBuf>) -> Router {
     Router::new()
         .route("/v1/progress", post(exchange))
+        .route("/v2/progress", post(exchange))
+        .route("/v2/progress/manifest", post(manifest))
         .layer(DefaultBodyLimit::max(32768))
         .with_state(App {
+            registry,
             auth: Arc::new(format!("Bearer {token}")),
             history: Arc::new(Mutex::new(history)),
         })
@@ -75,7 +78,7 @@ async fn two_devices_retry_and_isolation() -> Result<()> {
     let token = Uuid::new_v4().to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1/progress", listener.local_addr()?);
-    let app = router(token.clone(), History::open(":memory:")?);
+    let app = router(token.clone(), History::open(":memory:")?, None);
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut a = History::open(":memory:")?;
     let mut b = History::open(":memory:")?;
@@ -103,6 +106,48 @@ async fn two_devices_retry_and_isolation() -> Result<()> {
     assert_eq!(a.summary(None)?.attempts, 259);
     assert_eq!(b.summary(None)?.attempts, 258);
     assert_eq!(b.summary(Some(private))?.attempts, 0);
+    let v2 = url.replace("/v1/", "/v2/");
+    let extra = attempt();
+    b.merge(book, &[extra])?;
+    a.sync(book, &v2, &token).await?;
+    b.sync(book, &v2, &token).await?;
+    a.sync(book, &v2, &token).await?;
+    assert_eq!(a.fingerprints(book)?, b.fingerprints(book)?);
+    assert_eq!(a.summary(Some(book))?.attempts, 259);
+    a.sync(book, &v2, &token).await?;
     task.abort();
     Ok(())
+}
+
+fn authorize(app: &App, headers: &HeaderMap) -> std::result::Result<(), StatusCode> {
+    let auth = headers
+        .get("authorization")
+        .map(|v| v.as_bytes())
+        .unwrap_or_default();
+    let authorized = match &app.registry {
+        Some(path) => gewu_progress::devices::allowed(path, auth, "progress"),
+        None => bool::from(auth.ct_eq(app.auth.as_bytes())),
+    };
+    if !authorized {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+async fn manifest(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(book): Json<String>,
+) -> std::result::Result<Json<Vec<String>>, StatusCode> {
+    authorize(&app, &headers)?;
+    let id = book.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    tokio::task::spawn_blocking(move || {
+        app.history
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .fingerprints(id)
+            .map(Json)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }

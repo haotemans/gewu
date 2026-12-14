@@ -1,0 +1,57 @@
+# 格物工作空间 Engine
+
+在 backend 目录执行 `cargo install --locked --path engine` 安装本地命令。宿主可以直接调用 [Engine](src/lib.rs)。默认不连接模型、不监听端口，也不带云盘客户端。按需在安装命令后添加 `--features ai,sync,server,backup` 中需要的项。各项可以独立构建。
+
+## 建立一个离线工作空间
+
+以下命令在同一个空目录依次执行。示例 UUID 用于重复演示，实际每次新操作都应分配独立 UUID。请求超时后使用原 ID 和原参数重试。
+
+```sh
+gewu-engine local.sqlite run <<'JSON'
+{"request":"10000000-0000-4000-a000-000000000001","command":{"op":"apply","change":{"op":"create","id":"20000000-0000-4000-a000-000000000001","book":"20000000-0000-4000-a000-000000000001","title":"高等数学","content":{"kind":"book"}}}}
+JSON
+gewu-engine local.sqlite run <<'JSON'
+{"request":"10000000-0000-4000-a000-000000000002","command":{"op":"apply","change":{"op":"create","id":"30000000-0000-4000-a000-000000000001","book":"20000000-0000-4000-a000-000000000001","title":"第一课","content":{"kind":"note","text":"# 导数\n研究瞬时变化率。"}}}}
+JSON
+echo '{"op":"search","text":"变化率"}' | gewu-engine local.sqlite query
+echo '{"op":"timeline","after":0}' | gewu-engine local.sqlite query
+gewu-engine local.sqlite export 30000000-0000-4000-a000-000000000001 第一课.md
+```
+
+## 写入、读取和回滚
+
+- `run` 从标准输入读取 [Request 和 Command](src/lib.rs)。`apply.change` 可选 create、edit、rename、move、archive、restore、cite。除创建外提供 id 和当前 rev，过期会拒绝。恢复操作指定历史 version 并生成新版本，保留之后的作答。归档是可逆的。数据库用 SQLite WAL，同一事务提交文档、索引和事件。操作时间线按 seq 轮询，每页 100 项。
+- `query` 使用 [Query](src/read.rs)。get 支持历史版本，search 可按 book、archived、after 筛选。FTS5 三元组索引搜索正文、标题和练习，短词使用子串查询。reindex 从当前文档重建索引。全文检索尚未抽取二进制资料的正文。
+- `import REQUEST ID BOOK TITLE PATH` 读取原件。标题以 .md 结尾时导入 UTF-8 Markdown，其他资料以 SHA-256 去重保存原字节。export 只新建文件。工作库内部保存 Markdown 文本，导入和导出与外部目录分离，不会自动改写已有 Obsidian 文件。
+- cite 使用同本的 PDF 资料 ID 和 [PdfSelection](../core/src/lib.rs)。正文保留引用标记和相对链接，导出 PDF 时使用源 UUID 加 .pdf。links 返回正向和反向引用，resolve 按 link 复核原件后返回矩形。渲染器负责从同一快照提取真实选区。
+- quiz 保存选项、从零计的答案、解析及来源笔记版本。answer 指定 quiz 和 choice，作答事务同时写入进度；progress 可选 book，返回本地累计成绩和最近一次答错的题。跨设备轻量同步只传分数事件，错题详情保留在作答端。
+
+## 分开部署
+
+`gewu-progress` 以 server 特性构建后提供设备管理。每个实例对应一个个人工作空间，设备库与工作库必须独立。以下示例仅在可信终端执行，令牌由调用者保管。跨机使用 TLS 反向代理或 SSH 隧道。
+
+```sh
+export GEWU_DEVICES="$PWD/devices.sqlite"
+export GEWU_WORKSPACE_TOKEN="$(gewu-progress "$GEWU_DEVICES" issue laptop workspace)"
+gewu-engine remote.sqlite serve
+```
+
+服务监听 127.0.0.1:8790。POST /v1/run 和 /v1/query 使用与命令行相同的 JSON，Authorization 使用 Bearer 设备令牌。请求体上限 2 MiB。工作空间令牌代表库所有者，不能交给模型或不受信任的插件。HTTP 入口不开放本地路径、云盘命令和模型任务。用 `gewu-progress devices.sqlite revoke laptop` 撤销该设备的全部权限。单独的 progress 权限只用于[轻量进度服务](../progress/README.md)。
+
+双方预先创建相同 UUID 的笔记本。启用 sync 后运行 `gewu-engine local.sqlite sync-note NOTE_UUID https://your-host.example` 双向同步指定笔记。第一次在缺失端创建笔记，已存在的两份正文不一致又没有共同版本时停止。后续只同步该篇正文，不自动复制附件、标题变更、删除或其他笔记。保留本地历史，三方合并重叠时返回 pending。重复同步同一冲突复用提案。服务器变化后重新比较。
+
+## Agent 和人类复判
+
+- 通过 policy 为每本设置 manual（默认逐项审核）、assisted（自动新增笔记或练习）或 autonomous（允许范围内自动执行）。propose 只接收限定的文档动作和理由。跨本自动移动要求两边都授权。Agent 无法通过提案修改策略、审批自己的结果或指定本地路径。
+- 通过 proposals 查询指定 book 的提案。review 指定 proposal 和布尔值 approve。接受原始冲突代表采用传入全文。resolve 指定 proposal 和用户编辑过的完整 text。过期提案不能覆盖新版本。重叠的同步修改和 AI 仲裁稿总要用户复判。
+- 开启 ai 并配置 [模型密钥](../README.md)。下例仅展示输入。运行 ai 或 work 会发起付费模型请求。明确授权后发送所选笔记全文及 prompt。study 还包含累计得分和总分，arbitrate 另含共同版本和另一端修改。
+
+```json
+{"request":"40000000-0000-4000-a000-000000000001","provider":"openai","model":"替换为可用模型","source":"30000000-0000-4000-a000-000000000001","revision":1,"task":{"role":"study"},"prompt":"针对这节课生成一道选择题","allow_cloud":true}
+```
+
+ai 立即运行，enqueue 仅入队，work 领取一项，jobs 查看状态。tutor 保存问答，study 生成练习，organize 提议标题，arbitrate 需要额外的 proposal。模型不能返回任意系统命令。过期的任务领取凭据无法提交。中断后确认原任务停止，再用 reset JOB_UUID 重新排队。重复请求可能产生模型费用。练习格式校验不保证知识正确，须核对原文。
+
+## 备份
+
+启用 backup 后设置 GEWU_BACKUP_PASSWORD 为独立高强度口令。使用 `gewu-engine local.sqlite backup snapshot.gewu` 创建加密快照，`gewu-engine copy.sqlite restore snapshot.gewu` 仅恢复到不存在的新路径。详见[网盘及恢复说明](../../docs/CLOUD-STORAGE.md)。本地数据库、WAL 和临时快照为明文，应使用受保护的系统用户目录。口令遗失无法恢复。

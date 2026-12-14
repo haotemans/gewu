@@ -16,12 +16,12 @@
 
 ## 后端开发进度
 
-当前代码包含 PDF 引用内核、可选云端聊天和按笔记本同步练习记录的个人服务原型。三者可分别构建，尚未接入统一工作台。
+[工作空间 Engine](backend/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。当前为后端原型，尚未接入桌面和 Web 工作台。
 
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)
 - [Windows 与 Web 开发规划](docs/ROADMAP.md) · [PDF 引用验证](docs/PDF-CITATIONS.md)
-- [模型 API](backend/README.md) · [学习进度与按需安装](backend/progress/README.md) · [四家官方网盘接入计划](docs/CLOUD-STORAGE.md)
+- [模型 API](backend/README.md) · [学习进度与按需安装](backend/progress/README.md) · [四家官方网盘验证范围](docs/CLOUD-STORAGE.md)
 
-在 Linux 安装 Rust、rustfmt、C 编译器、Python 3 和 poppler-utils 后，从仓库根目录运行 `sh scripts/check-backend.sh`。测试无需模型密钥或网盘账号。
+在 Linux 安装 Rust、rustfmt、C 编译器、Python 3 和 poppler-utils 后，从仓库根目录运行 `sh scripts/check-backend.sh`。测试使用本机 8790 端口，无需模型密钥或网盘账号。
 
 [品牌与应用图标](assets/brand/README.md) · [MIT 许可证](LICENSE)

@@ -12,7 +12,7 @@
 | 参与同步的个人设备 | `cargo install --locked --path progress --features sync --bin gewu-progress` |
 | 个人服务器 | `cargo install --locked --path progress --features server --bin gewu-progress-server` |
 
-当前提供命令行安装。图形安装器、正式账号、设备撤销及 Web 界面尚未接入。服务端独立运行，无需安装文档引擎、聊天服务或桌面端。
+当前提供命令行安装。图形安装器、多用户账号和 Web 界面尚未接入。服务端独立运行，无需安装文档引擎、聊天服务或桌面端。
 
 ## 离线记录
 
@@ -28,19 +28,21 @@ gewu-progress local.sqlite show
 
 ## 只同步一本笔记的进度
 
-个人自托管原型只支持一位用户。服务端和授权设备通过环境变量 GEWU_PROGRESS_TOKEN 配置同一高强度随机令牌，可用 `openssl rand -hex 32` 生成一次。持有者能访问该实例的全部进度，切勿在多人之间共享。独立保管令牌和数据库，数据库及 WAL 文件未加密。
+个人实例仅支持一个所有者。建议为每台设备签发独立令牌。服务端管理工具使用 `cargo install --locked --path progress --features server --bin gewu-progress --bin gewu-progress-server` 安装。执行 `gewu-progress devices.sqlite issue laptop progress`，将唯一输出安全地交给该设备设置为 GEWU_PROGRESS_TOKEN。服务端设置 GEWU_DEVICES 为 devices.sqlite 的绝对路径。不要把设备库放进工作库。服务端每次请求都校验令牌摘要，重复签发会轮换令牌，`gewu-progress devices.sqlite revoke laptop` 撤销该设备所有权限。
+
+未设置 GEWU_DEVICES 的旧实例仍可使用客户端和服务端共享的 GEWU_PROGRESS_TOKEN。启用设备库后不再接受旧共享令牌。进度令牌可访问实例内所有分数，切勿多人共用。数据库和 WAL 明文落盘。
 
 服务端启动 `gewu-progress-server cloud.sqlite`，仅监听本机 127.0.0.1 的 8789 端口。跨机部署使用受信任的 HTTPS 反向代理或 SSH 本地端口转发。以下示例用于同机测试或已建立的隧道。
 
 ```sh
-gewu-progress local.sqlite sync 9cc6b698-c29a-41fb-8b22-8fd76aab791b http://127.0.0.1:8789/v1/progress
-gewu-progress second.sqlite sync 9cc6b698-c29a-41fb-8b22-8fd76aab791b http://127.0.0.1:8789/v1/progress
+gewu-progress local.sqlite sync 9cc6b698-c29a-41fb-8b22-8fd76aab791b http://127.0.0.1:8789/v2/progress
+gewu-progress second.sqlite sync 9cc6b698-c29a-41fb-8b22-8fd76aab791b http://127.0.0.1:8789/v2/progress
 gewu-progress second.sqlite show
 ```
 
-每次 sync 仅传指定笔记本 UUID、事件 UUID、得分、满分及分页游标。没有定时任务。原始资料、名称、笔记正文、对话和模型密钥均不进入协议。停止同步不会删除已上传的数据。
+每次 sync 仅传指定笔记本 UUID、事件 UUID、得分、满分、分页游标及分组摘要和掩码。没有定时任务。原始资料、名称、笔记正文、对话和模型密钥均不进入协议。停止同步不会删除已上传的数据。
 
-首版按每批最多 128 条重放该笔记本全部事件，适合小规模个人记录。重复事件只计一次，同编号不同得分会回滚该批并报错，之前成功的批次保留。并发写入或中断后可再次同步。暂未提供修改、删除、AI 仲裁和增量游标持久化。
+v2 按 UUID 首位分 16 组比较 SHA-256，只交换发生变化的组，每批至多 128 条。双方仍需扫描整本作答。旧接口 /v1/progress 继续重放全量记录。重复事件只计一次，同编号不同得分会回滚该批并报错，之前成功的批次保留。并发写入或中断后可再次同步。暂未提供修改、删除、AI 仲裁和增量游标持久化。
 
 ## 验证
 

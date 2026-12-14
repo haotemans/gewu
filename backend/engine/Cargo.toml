@@ -1,0 +1,33 @@
+[package]
+name = "gewu-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+sync = ["dep:reqwest", "dep:tokio"]
+ai = ["dep:gewu-chat", "dep:futures-util","dep:tokio"]
+backup = ["dep:argon2","dep:chacha20poly1305","dep:tempfile","dep:zstd","rusqlite/backup"]
+server = ["dep:axum","dep:tokio","gewu-progress/server"]
+
+[dependencies]
+reqwest = { version="0.12", default-features=false, features=["json","rustls-tls"], optional=true }
+gewu-core = { path = "../core" }
+gewu-progress = { path = "../progress" }
+gewu-chat = { path = "..", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4","serde"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+diffy = "0.4"
+futures-util = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["macros","rt-multi-thread","net"], optional = true }
+argon2 = {version="0.5", optional=true}
+chacha20poly1305 = {version="0.10",optional=true}
+tempfile = {version="3",optional=true}
+zstd = {version="0.13",optional=true}
+axum = { version = "0.8", default-features = false, features = ["http1","tokio","json"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
