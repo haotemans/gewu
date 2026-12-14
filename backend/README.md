@@ -61,3 +61,7 @@ curl -N http://127.0.0.1:8787/api/chat \
 ## 测试
 
 `cargo test --locked` 验证进程内调用，`cargo test --locked --all-features` 同时验证 HTTP 接口。测试使用回环地址的模拟服务，不需要供应商密钥，不消耗额度。
+
+## 独立学习进度组件
+
+[按需安装本地记录、同步客户端或个人进度服务](progress/README.md)。聊天与进度分别构建，使用独立密钥。

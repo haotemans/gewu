@@ -28,3 +28,8 @@ keyring = { version = "3.6", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+[workspace]
+members = ["progress"]
+default-members = [".", "progress"]
+resolver = "3"

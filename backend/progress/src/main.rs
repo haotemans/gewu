@@ -1,0 +1,31 @@
+use gewu_progress::{Attempt, History, Result, Uuid};
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let Some((path, cmd)) = args.split_first() else {
+        return Err("expected database path and command".into());
+    };
+    let mut h = History::open(path)?;
+    const USAGE: &str = "expected new-id, record BOOK EARNED POSSIBLE or show [BOOK]. Sync builds also accept sync BOOK URL";
+    match cmd {
+        [op, book, earned, possible] if op == "record" => {
+            let a = Attempt {
+                id: Uuid::new_v4().to_string(),
+                earned: earned.parse()?,
+                possible: possible.parse()?,
+            };
+            h.merge(book.parse()?, std::slice::from_ref(&a))?;
+            println!("{}", a.id);
+        }
+        [op] if op == "show" => println!("{:?}", h.summary(None)?),
+        [op, book] if op == "show" => println!("{:?}", h.summary(Some(book.parse()?))?),
+        [op] if op == "new-id" => println!("{}", Uuid::new_v4()),
+        #[cfg(feature = "sync")]
+        [op, book, url] if op == "sync" => {
+            let token = std::env::var("GEWU_PROGRESS_TOKEN")?;
+            tokio::runtime::Runtime::new()?.block_on(h.sync(book.parse()?, url, &token))?;
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}

@@ -1,0 +1,108 @@
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
+use gewu_progress::{Attempt, History, Result, transfer::Batch};
+use std::sync::{Arc, Mutex};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone)]
+struct App {
+    auth: Arc<String>,
+    history: Arc<Mutex<History>>,
+}
+
+async fn exchange(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(batch): Json<Batch>,
+) -> std::result::Result<Json<Vec<Attempt>>, StatusCode> {
+    let auth = headers
+        .get("authorization")
+        .map(|v| v.as_bytes())
+        .unwrap_or_default();
+    if !bool::from(auth.ct_eq(app.auth.as_bytes())) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut h = app
+            .history
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        h.exchange(batch).map(Json).map_err(|e| {
+            if e.is::<rusqlite::Error>() {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::CONFLICT
+            }
+        })
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let token = std::env::var("GEWU_PROGRESS_TOKEN")?;
+    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("provide a random token of at least 32 printable ASCII characters".into());
+    }
+    let path = std::env::args_os()
+        .nth(1)
+        .ok_or("expected private database path")?;
+    let app = router(token, History::open(path)?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8789").await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn router(token: String, history: History) -> Router {
+    Router::new()
+        .route("/v1/progress", post(exchange))
+        .layer(DefaultBodyLimit::max(32768))
+        .with_state(App {
+            auth: Arc::new(format!("Bearer {token}")),
+            history: Arc::new(Mutex::new(history)),
+        })
+}
+
+#[cfg(all(test, feature = "sync"))]
+#[tokio::test]
+async fn two_devices_retry_and_isolation() -> Result<()> {
+    use gewu_progress::Uuid;
+    let token = Uuid::new_v4().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1/progress", listener.local_addr()?);
+    let app = router(token.clone(), History::open(":memory:")?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut a = History::open(":memory:")?;
+    let mut b = History::open(":memory:")?;
+    let book = Uuid::new_v4();
+    let private = Uuid::new_v4();
+    let attempt = || Attempt {
+        id: Uuid::new_v4().to_string(),
+        earned: 7,
+        possible: 10,
+    };
+    a.merge(private, &[attempt()])?;
+    a.merge(book, &(0..257).map(|_| attempt()).collect::<Vec<_>>())?;
+    b.merge(book, &[attempt()])?;
+    assert!(
+        a.sync(book, &url, &Uuid::new_v4().to_string())
+            .await
+            .is_err()
+    );
+    assert!(a.sync(book, "http://example.org", &token).await.is_err());
+    a.sync(book, &url, &token).await?;
+    b.sync(book, &url, &token).await?;
+    a.sync(book, &url, &token).await?;
+    b.sync(private, &url, &token).await?;
+    assert_eq!(a.summary(Some(book))?, b.summary(None)?);
+    assert_eq!(a.summary(None)?.attempts, 259);
+    assert_eq!(b.summary(None)?.attempts, 258);
+    assert_eq!(b.summary(Some(private))?.attempts, 0);
+    task.abort();
+    Ok(())
+}
