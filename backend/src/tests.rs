@@ -25,6 +25,20 @@ async fn mock(
     );
     match body["model"].as_str().unwrap() {
         "limit" => (StatusCode::TOO_MANY_REQUESTS, "secret error details".into()),
+        "refusal" => (
+            StatusCode::OK,
+            format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content":"","refusal":"cannot comply"},"finish_reason":"stop"}]})
+            ),
+        ),
+        "late" => (
+            StatusCode::OK,
+            format!(
+                "data: {0}\n\ndata: {0}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content":"late"},"finish_reason":"stop"}]})
+            ),
+        ),
         "broken" => (
             StatusCode::OK,
             "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n".into(),
@@ -216,4 +230,33 @@ fn rejects_implicit_context_and_credentials() {
     }
     input["messages"][0]["path"] = json!("notes.md");
     assert!(serde_json::from_value::<Chat>(input).is_err());
+}
+
+#[tokio::test]
+async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
+    let client = client(true).await;
+    for (model, expected) in [
+        (
+            "refusal",
+            vec![
+                ChatEvent::Delta("cannot comply".into()),
+                ChatEvent::Done("refusal".into()),
+            ],
+        ),
+        (
+            "late",
+            vec![ChatEvent::Delta("late".into()), ChatEvent::Incomplete],
+        ),
+    ] {
+        let req = Chat {
+            provider: Vendor::Openai,
+            model: model.into(),
+            messages: vec![Message {
+                role: Role::User,
+                content: "你好".into(),
+            }],
+        };
+        let events = client.chat(req).await.unwrap().collect::<Vec<_>>().await;
+        assert_eq!(events, expected);
+    }
 }

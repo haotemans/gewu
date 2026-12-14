@@ -18,13 +18,13 @@ ENGINE = BIN / "gewu-engine"
 PROGRESS = BIN / "gewu-progress"
 MOCK = r"""
 from pathlib import Path
-import os, shutil, sys
+import json, os, shutil, sys
 assert not any(os.getenv(k) for k in ("GEWU_BACKUP_PASSWORD","OPENAI_API_KEY","GEWU_DEVICES"))
 a = sys.argv[1:]
 store = Path(os.environ["MOCK_STORAGE"])
 cli = Path(sys.argv[0]).name
 if a == ["download","--help"]:
-    print("--fid ID --output PATH")
+    print("--fid <fid> --output-dir <dir>")
     sys.exit()
 if "upload" in a or "+upload" in a or "create_file" in a:
     src = next(Path(p) for p in a if p.startswith("./"))
@@ -38,9 +38,26 @@ if "upload" in a or "+upload" in a or "create_file" in a:
     else:
         assert cli == "quarkclouddrive" and a[0] == "upload"
     shutil.copyfile(src,store)
+    if cli=="quarkclouddrive":
+        print(json.dumps({"action":"upload","type":"progress","code":0}))
+        print(json.dumps({"action":"upload","type":"result","code":0,"data":{"fids":["testID"]}}))
+    elif cli=="bdpan":
+        print(json.dumps({"code":0,"data":{"remote":src.name}}))
+    elif cli=="lark-cli":
+        print(json.dumps({"ok":True,"data":{"file_token":"testID"}}))
+    else:
+        print(json.dumps({"id":"testID"}))
 else:
-    assert "testID" in a and "./snapshot.gewu" in a
-    shutil.copyfile(store,"snapshot.gewu")
+    if cli=="quarkclouddrive":
+        assert a==["download","--fid","testID","--output-dir","."]
+        shutil.copyfile(store,"cloud-name.gewu")
+    else:
+        assert "./snapshot.gewu" in a
+        assert "testID" in a or (cli=="bdpan" and a[1].endswith(".gewu"))
+        shutil.copyfile(store,"snapshot.gewu")
+        if os.environ.get("MOCK_MISMATCH"):
+            with open("snapshot.gewu","ab") as downloaded:
+                downloaded.write(b"corrupt")
 """
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -65,12 +82,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run(ENGINE, db, "run", data=req)
     for provider in ["quark", "baidu", "google", "lark"]:
         copy = root / (provider + ".sqlite")
-        run(ENGINE, db, "push", provider)
-        run(ENGINE, copy, "pull", provider, "testID")
+        receipt=json.loads(run(ENGINE,db,"push-verified",provider))
+        assert receipt["verified"] and len(receipt["sha256"]) == 64
+        run(ENGINE, copy, "pull", provider, receipt["remote_id"])
         doc = json.loads(run(ENGINE, copy, "query", data=dict(op="get", id=book)))
         assert doc["title"] == "数学"
     print("PASS: four simulated encrypted CLI round trips", flush=True)
 
+    failure = subprocess.run([ENGINE, db, "push-verified", "google"],
+        env={**env, "MOCK_MISMATCH":"yes"},capture_output=True,timeout=30)
+    assert failure.returncode and b"snapshots differ" in failure.stderr and not failure.stdout
+    print("PASS: download mismatch cannot be reported as verified",flush=True)
     token = run(PROGRESS, registry, "issue", "desktop", "workspace")
     limited = run(PROGRESS, registry, "issue", "phone", "progress")
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))

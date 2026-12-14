@@ -174,23 +174,31 @@ impl ChatClient {
         let mut upstream = response.bytes_stream().eventsource();
         Ok(async_stream::stream! {
             let mut finish = None;
+            let mut refused = false;
             while let Some(Ok(frame)) = upstream.next().await {
                 if frame.data.trim() == "[DONE]" {
                     if let Some(reason) = finish {
-                        yield ChatEvent::Done(reason);
+                        yield ChatEvent::Done(if refused { "refusal".to_owned() } else { reason });
                         return;
                     }
                     break;
                 }
                 let Ok(chunk) = serde_json::from_str::<Value>(&frame.data) else { break };
                 if chunk.get("error").is_some() { break; }
+                // A usage-only frame may follow the final choice. A second choice
+                // after the end of the response must not override the finish reason.
+                if finish.is_some() && chunk["choices"].as_array().is_some_and(|c|!c.is_empty()){
+                    break;
+                }
                 let choice = &chunk["choices"][0];
                 if let Some(reason) = choice["finish_reason"].as_str() {
                     finish = Some(reason.to_owned());
                 }
                 // Only emit user-visible text. Do not forward provider-specific reasoning fields.
                 let delta = &choice["delta"];
-                if let Some(text) = delta["content"].as_str().or_else(||delta["refusal"].as_str())
+                let refusal=delta["refusal"].as_str().filter(|s|!s.is_empty());
+                refused |= refusal.is_some();
+                if let Some(text) = refusal.or_else(||delta["content"].as_str())
                     .filter(|s| !s.is_empty()) {
                     yield ChatEvent::Delta(text.to_owned());
                 }

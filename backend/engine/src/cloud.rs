@@ -1,5 +1,6 @@
 //! Explicit local CLI entry points only. No shell, user-provided executable, or remote execution.
 use gewu_engine::{Engine, Result, Uuid, backup};
+use serde_json::{Value, json};
 use std::{
     path::Path,
     process::{Command, Stdio},
@@ -47,7 +48,59 @@ fn remote_id(value: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn push(e: &Engine, provider: &str, password: &str) -> Result<()> {
+fn receipt(provider: &str, stdout: &[u8]) -> Result<String> {
+    let object: Value = if provider == "quark" {
+        let mut result = None;
+        for line in stdout.split(|&c| c == b'\n') {
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let v: Value = serde_json::from_slice(line)?;
+            if v["type"] == "result" && v["action"] == "upload" {
+                if result.is_some() {
+                    return Err("ambiguous Quark receipt".into());
+                }
+                result = Some(v);
+            }
+        }
+        result.ok_or("missing Quark completion event")?
+    } else {
+        serde_json::from_slice(stdout)?
+    };
+    if object.get("error").is_some_and(|v| !v.is_null() && v != "")
+        || object["ok"] == false
+        || object["success"] == false
+        || object.get("code").is_some_and(|v| v.as_i64() != Some(0))
+    {
+        return Err("provider reported an upload failure".into());
+    }
+    let data = object.get("data").unwrap_or(&object);
+    let field = match provider {
+        "quark"
+            if object["code"] == 0
+                && data["fids"].as_array().is_some_and(|v| v.len() == 1)
+                && data.get("failedCount").is_none_or(|n| n == 0) =>
+        {
+            &data["fids"][0]
+        }
+        "baidu" if object["code"] == 0 => &data["remote"],
+        "lark" => &data["file_token"],
+        "google" => data.get("id").unwrap_or(&data["fileId"]),
+        _ => return Err("incomplete upload receipt".into()),
+    };
+    let id = field.as_str().ok_or("missing remote identifier")?;
+    remote_id(id)?;
+    Ok(id.to_owned())
+}
+fn checksum(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+pub fn push(e: &Engine, provider: &str, password: &str, verify: bool) -> Result<()> {
     let mut c = cli(provider)?;
     let root = tempfile::tempdir()?;
     let name = format!("gewu-{}.gewu", Uuid::new_v4());
@@ -69,15 +122,48 @@ pub fn push(e: &Engine, provider: &str, password: &str) -> Result<()> {
         _ => unreachable!(),
     };
     eprintln!("snapshot: {name}");
-    if !c.status()?.success() {
+    // Some providers emit a failure in JSON even when the process exits normally.
+    let report = tempfile::tempfile()?;
+    let status = c.stdout(report.try_clone()?).status()?;
+    if !status.success() {
         return Err("upload failed".into());
     }
-    eprintln!(
-        "CLI exited successfully. Retain the remote file ID and verify by restoring to a new path."
-    );
+    use std::io::{Read, Seek};
+    let mut report = report;
+    report.rewind()?;
+    let mut output = Vec::new();
+    report.take(16 * 1024 * 1024 + 1).read_to_end(&mut output)?;
+    if output.len() > 16 * 1024 * 1024 {
+        return Err("upload receipt too large; check remote before retrying".into());
+    }
+    let id = receipt(provider, &output)?;
+    let mut result = json!({"provider":provider,"remote_id":id,"name":name,"verified":false});
+    if verify {
+        eprintln!("remote_id: {id}");
+        let expected = checksum(&root.path().join(&name))?;
+        pull_inner(
+            &root.path().join("check.sqlite"),
+            provider,
+            &id,
+            password,
+            Some(&expected),
+        )?;
+        result["verified"] = json!(true);
+        result["sha256"] = json!(expected);
+    }
+    println!("{result}");
     Ok(())
 }
 pub fn pull(target: &Path, provider: &str, remote: &str, password: &str) -> Result<()> {
+    pull_inner(target, provider, remote, password, None)
+}
+fn pull_inner(
+    target: &Path,
+    provider: &str,
+    remote: &str,
+    password: &str,
+    expected: Option<&str>,
+) -> Result<()> {
     remote_id(remote)?;
     if target.exists() {
         return Err("restore target exists".into());
@@ -86,6 +172,7 @@ pub fn pull(target: &Path, provider: &str, remote: &str, password: &str) -> Resu
     let mut c = cli(provider)?;
     c.current_dir(root.path());
     let local = "./snapshot.gewu";
+    let mut directory_output = false;
     match provider {
         "baidu" => c.args(["download", remote, local, "--json"]),
         "google" => c.args([
@@ -108,19 +195,38 @@ pub fn pull(target: &Path, provider: &str, remote: &str, password: &str) -> Resu
             let h = cli(provider)?.args(["download", "--help"]).output()?;
             let help = String::from_utf8_lossy(&h.stdout);
             let flag = |f: &str| help.split_whitespace().any(|s| s.trim_matches(',') == f);
-            if !h.status.success() || !flag("--fid") || !flag("--output") {
+            directory_output = flag("--output-dir");
+            if !h.status.success() || !flag("--fid") || !(directory_output || flag("--output")) {
                 return Err("unsupported Quark CLI flags; download the encrypted file in the official app and use restore".into());
             }
-            c.args(["download", "--fid", remote, "--output", local])
+            if directory_output {
+                c.args(["download", "--fid", remote, "--output-dir", "."])
+            } else {
+                c.args(["download", "--fid", remote, "--output", local])
+            }
         }
         _ => unreachable!(),
     };
-    if !c.status()?.success() {
+    if !c.stdout(Stdio::null()).status()?.success() {
         return Err("download failed".into());
     }
-    let file = root.path().join(local);
+    let file = if directory_output {
+        let mut entries = std::fs::read_dir(root.path())?;
+        let path = entries.next().ok_or("no downloaded file")??.path();
+        if entries.next().is_some() {
+            return Err("multiple output files".into());
+        }
+        path
+    } else {
+        root.path().join(local)
+    };
     if !file.symlink_metadata()?.is_file() {
         return Err("expected regular snapshot file".into());
+    }
+    if let Some(expected) = expected
+        && checksum(&file)? != expected
+    {
+        return Err("uploaded and downloaded snapshots differ".into());
     }
     backup::restore(file, target, password)
 }
@@ -131,4 +237,20 @@ fn identifiers_exclude_paths_flags_and_urls() {
     }
     assert!(remote_id("id_1-2.gewu").is_ok());
     assert!(cli("third-party").is_err());
+}
+
+#[test]
+fn reject_partial_or_misleading_receipts() {
+    assert!(
+        receipt(
+            "quark",
+            br#"{"type":"list","code":0,"data":{"fids":["one"]}}"#
+        )
+        .is_err()
+    );
+    assert!(receipt("quark",br#"{"action":"upload","type":"result","code":31003,"data":{"fids":["one"],"failedCount":1}}"#).is_err());
+    assert!(receipt("baidu", br#"{"code":1,"data":{"remote":"test.gewu"}}"#).is_err());
+    assert!(receipt("google", br#"{"error":{"message":"quota"},"id":"wrong"}"#).is_err());
+    assert!(receipt("lark", br#"{"ok":false,"data":{"file_token":"wrong"}}"#).is_err());
+    assert!(receipt("google", br#"{"id":"../path"}"#).is_err());
 }

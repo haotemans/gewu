@@ -27,6 +27,7 @@ fn main() -> Result<()> {
         "backup"
             | "backup-every"
             | "push"
+            | "push-verified"
             | "export"
             | "query"
             | "reindex"
@@ -42,8 +43,13 @@ fn main() -> Result<()> {
     let mut engine = Engine::open(db)?;
     let result = match (op.as_str(), rest) {
         #[cfg(feature = "backup")]
-        ("push", [provider]) => {
-            return cloud::push(&engine, provider, &std::env::var("GEWU_BACKUP_PASSWORD")?);
+        ("push" | "push-verified", [provider]) => {
+            return cloud::push(
+                &engine,
+                provider,
+                &std::env::var("GEWU_BACKUP_PASSWORD")?,
+                op == "push-verified",
+            );
         }
         ("reindex", []) => {
             engine.reindex()?;

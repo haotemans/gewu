@@ -54,7 +54,7 @@ ai 立即运行，enqueue 仅入队，work 领取一项，jobs 查看状态。tu
 
 ## 备份
 
-启用 backup 后设置 GEWU_BACKUP_PASSWORD 为独立高强度口令。使用 `gewu-engine local.sqlite backup snapshot.gewu` 创建加密快照，`gewu-engine copy.sqlite restore snapshot.gewu` 仅恢复到不存在的新路径。详见[网盘及恢复说明](../../docs/CLOUD-STORAGE.md)。本地数据库、WAL 和临时快照为明文，应使用受保护的系统用户目录。口令遗失无法恢复。
+启用 backup 后设置 GEWU_BACKUP_PASSWORD 为独立高强度口令。使用 `gewu-engine local.sqlite backup snapshot.gewu` 创建加密快照，`gewu-engine copy.sqlite restore snapshot.gewu` 仅恢复到不存在的新路径。用 push-verified 上传并回下载验证时，只有密文摘要一致且恢复成功才会返回 verified=true。详见[网盘及恢复说明](../../docs/CLOUD-STORAGE.md)。本地数据库、WAL 和临时快照为明文，应使用受保护的系统用户目录。口令遗失无法恢复。
 
 ## 可选登录、学习建议和定时备份
 

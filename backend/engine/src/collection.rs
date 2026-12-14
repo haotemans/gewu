@@ -31,6 +31,7 @@ pub struct Entry {
     size: usize,
 }
 impl Entry {
+    #[cfg(feature = "sync")]
     fn key(&self) -> (Uuid, String) {
         (self.origin, self.hash.clone())
     }
