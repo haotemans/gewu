@@ -30,6 +30,6 @@ keyring = { version = "3.6", default-features = false }
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
 [workspace]
-members = ["progress"]
-default-members = [".", "progress"]
+members = ["progress", "core"]
+default-members = [".", "progress", "core"]
 resolver = "3"

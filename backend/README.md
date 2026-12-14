@@ -4,10 +4,10 @@
 
 ## 进程内调用（默认）
 
-在 backend 目录执行 `cargo build --locked --lib`。宿主在 Tokio 运行时内复用一个 ChatClient，调用 `chat(request).await`，消费 Delta、Done 和 Incomplete 事件。这里不启动格物服务，不需要 `GEWU_API_TOKEN`。示例从标准输入读取一次请求，需提前设置对应供应商密钥。发送请求可能产生费用。
+在 backend 目录执行 `cargo build -p gewu-chat --locked --lib`。宿主在 Tokio 运行时内复用一个 ChatClient，调用 `chat(request).await`，消费 Delta、Done 和 Incomplete 事件。这里不启动格物服务，不需要 `GEWU_API_TOKEN`。示例从标准输入读取一次请求，需提前设置对应供应商密钥。发送请求可能产生费用。
 
 ```bash
-echo '{"provider":"deepseek","model":"deepseek-v4-flash","messages":[{"role":"user","content":"请用一句话解释导数。"}]}' | cargo run --locked --example embedded
+echo '{"provider":"deepseek","model":"deepseek-v4-flash","messages":[{"role":"user","content":"请用一句话解释导数。"}]}' | cargo run -p gewu-chat --locked --example embedded
 ```
 
 ### 单机密钥与发送范围
@@ -21,7 +21,7 @@ Windows 示例默认使用系统凭据管理器。在「控制面板 → 凭据�
 
 Windows 宿主调用 `DesktopKeys::windows()` 创建凭据入口，使用异步 `save` 更新或 `remove` 删除指定供应商的密钥，再用 `ChatClient::from_desktop_keys(keys)` 构建客户端。每次请求仅读取选定供应商的凭据。删除后下一次请求返回 NotConfigured，进行中的请求不会被撤回。凭据管理器的漫游行为遵循 Windows 账户策略。
 
-Windows 开发者可以显式运行 `cargo run --locked --example embedded -- --env` 改用环境变量。其他平台的示例与独立服务均使用 `ChatClient::from_env()`，按需设置 OPENAI_API_KEY 或 DEEPSEEK_API_KEY。两种来源互不回退。
+Windows 开发者可以显式运行 `cargo run -p gewu-chat --locked --example embedded -- --env` 改用环境变量。其他平台的示例与独立服务均使用 `ChatClient::from_env()`，按需设置 OPENAI_API_KEY 或 DEEPSEEK_API_KEY。两种来源互不回退。
 
 聊天请求只向选定的官方端点发送模型 ID、流式标记和 messages，密钥仅用于授权头。模块不会读取本地文档或拼接附件。调用方负责在构造 messages 前向用户说明并确认上下文，已经写入消息的文本会发送给供应商。单机运行仍需联网才能使用云端模型。
 
@@ -35,7 +35,7 @@ Windows 开发者可以显式运行 `cargo run --locked --example embedded -- --
 export GEWU_API_TOKEN="$(openssl rand -hex 32)"
 read -rsp 'DeepSeek API Key: ' DEEPSEEK_API_KEY
 export DEEPSEEK_API_KEY
-cargo build --locked --features server --bin gewu-server
+cargo build -p gewu-chat --locked --features server --bin gewu-server
 ./target/debug/gewu-server &
 server_pid=$!
 ```
@@ -60,7 +60,7 @@ curl -N http://127.0.0.1:8787/api/chat \
 
 ## 测试
 
-`cargo test --locked` 验证进程内调用，`cargo test --locked --all-features` 同时验证 HTTP 接口。测试使用回环地址的模拟服务，不需要供应商密钥，不消耗额度。
+`cargo test -p gewu-chat --locked` 验证进程内调用，`cargo test -p gewu-chat --locked --all-features` 同时验证 HTTP 接口。测试使用回环地址的模拟服务，不需要供应商密钥，不消耗额度。
 
 ## 独立学习进度组件
 
