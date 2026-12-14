@@ -22,6 +22,23 @@ fn main() -> Result<()> {
             &std::env::var("GEWU_BACKUP_PASSWORD")?,
         );
     }
+    if matches!(
+        op.as_str(),
+        "backup"
+            | "backup-every"
+            | "push"
+            | "export"
+            | "query"
+            | "reindex"
+            | "ai"
+            | "work"
+            | "enqueue"
+            | "jobs"
+            | "reset"
+    ) && !std::path::Path::new(db).is_file()
+    {
+        return Err("workspace does not exist".into());
+    }
     let mut engine = Engine::open(db)?;
     let result = match (op.as_str(), rest) {
         #[cfg(feature = "backup")]
@@ -51,6 +68,29 @@ fn main() -> Result<()> {
             f.write_all(&bytes)?;
             f.sync_all()?;
             return Ok(());
+        }
+        #[cfg(feature = "backup")]
+        ("backup-every", [directory, seconds]) => {
+            let interval: u64 = seconds.parse()?;
+            if interval < 60 {
+                return Err("minimum interval 60 seconds".into());
+            }
+            let password = std::env::var("GEWU_BACKUP_PASSWORD")?;
+            loop {
+                let name = format!(
+                    "gewu-{}-{}.gewu",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs(),
+                    gewu_engine::Uuid::new_v4()
+                );
+                let path = std::path::Path::new(directory).join(name);
+                engine.backup(&path, &password)?;
+                let test = tempfile::tempdir()?;
+                gewu_engine::backup::restore(&path, test.path().join("verify.sqlite"), &password)?;
+                eprintln!("verified {}", path.display());
+                std::thread::sleep(std::time::Duration::from_secs(interval));
+            }
         }
         #[cfg(feature = "backup")]
         ("backup", [path]) => {

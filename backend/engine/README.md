@@ -55,3 +55,11 @@ ai 立即运行，enqueue 仅入队，work 领取一项，jobs 查看状态。tu
 ## 备份
 
 启用 backup 后设置 GEWU_BACKUP_PASSWORD 为独立高强度口令。使用 `gewu-engine local.sqlite backup snapshot.gewu` 创建加密快照，`gewu-engine copy.sqlite restore snapshot.gewu` 仅恢复到不存在的新路径。详见[网盘及恢复说明](../../docs/CLOUD-STORAGE.md)。本地数据库、WAL 和临时快照为明文，应使用受保护的系统用户目录。口令遗失无法恢复。
+
+## 可选登录、学习建议和定时备份
+
+工作空间服务支持[个人账号登录](../progress/README.md)，不配置账号时仍可在主机单独签发设备令牌。令牌持续有效至撤销或轮换。进度服务令牌不能用于工作空间服务。
+
+向 query 发送 `{"op":"plan"}` 查看本地前 100 条学习建议，指定 book 可限制到一本。按来源已变化、错题、待练习、已答对的顺序展示。每条都带来源笔记、版本号及最近一次作答结果。建议不修改原计划，不推断长期掌握度。已归档题目和已归档笔记本不会进入建议。
+
+启用 backup 后可用 `gewu-engine local.sqlite backup-every EXISTING_DIRECTORY 3600` 定时创建本地完整快照，每次在临时目录恢复并校验一次。首次立即执行，最小间隔 60 秒。前台运行，出错退出，不自动清理旧文件。请关注磁盘空间。不会自动上传网盘。

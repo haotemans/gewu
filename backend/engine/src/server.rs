@@ -44,6 +44,14 @@ pub async fn serve(engine: Engine) -> Result<()> {
         .into();
     let router = Router::new()
         .route(
+            "/v1/session",
+            post(
+                |State(app): State<App>, Json(login): Json<gewu_progress::devices::Login>| {
+                    gewu_progress::devices::session(Some(app.registry), login, "workspace")
+                },
+            ),
+        )
+        .route(
             "/v1/note",
             post(
                 |State(a), h: HeaderMap, Json(id): Json<gewu_engine::Uuid>| {

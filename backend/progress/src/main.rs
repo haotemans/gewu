@@ -7,6 +7,15 @@ fn main() -> Result<()> {
     };
     #[cfg(feature = "server")]
     match cmd {
+        [op, name] if op == "account" => {
+            let mut password = String::new();
+            std::io::stdin().read_line(&mut password)?;
+            return gewu_progress::devices::setup(
+                path.as_ref(),
+                name,
+                password.trim_end_matches(['\r', '\n']),
+            );
+        }
         [op, name, scope] if op == "issue" => {
             println!(
                 "{}",
@@ -32,6 +41,19 @@ fn main() -> Result<()> {
         [op] if op == "show" => println!("{:?}", h.summary(None)?),
         [op, book] if op == "show" => println!("{:?}", h.summary(Some(book.parse()?))?),
         [op] if op == "new-id" => println!("{}", Uuid::new_v4()),
+        #[cfg(feature = "sync")]
+        [op, book, url, seconds] if op == "sync-every" => {
+            let interval: u64 = seconds.parse()?;
+            if interval < 60 {
+                return Err("minimum interval 60 seconds".into());
+            }
+            let token = std::env::var("GEWU_PROGRESS_TOKEN")?;
+            let rt = tokio::runtime::Runtime::new()?;
+            loop {
+                rt.block_on(h.sync(book.parse()?, url, &token))?;
+                std::thread::sleep(std::time::Duration::from_secs(interval));
+            }
+        }
         #[cfg(feature = "sync")]
         [op, book, url] if op == "sync" => {
             let token = std::env::var("GEWU_PROGRESS_TOKEN")?;

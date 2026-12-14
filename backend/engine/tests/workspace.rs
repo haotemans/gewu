@@ -274,6 +274,10 @@ fn answer_drives_review_and_progress() -> Result<()> {
         ),
     )?;
     let key = id();
+    assert_eq!(
+        e.query(Query::Plan { book: Some(book) })?[0]["step"],
+        "practice"
+    );
     for _ in 0..2 {
         e.run(Request {
             request: key,
@@ -284,6 +288,7 @@ fn answer_drives_review_and_progress() -> Result<()> {
         e.query(Query::Progress { book: None })?["review"],
         json!([quiz])
     );
+    assert_eq!(e.query(Query::Plan { book: None })?[0]["step"], "review");
     run(&mut e, Command::Answer { quiz, choice: 0 })?;
     assert_eq!(
         e.query(Query::Progress { book: Some(book) })?,
@@ -294,6 +299,19 @@ fn answer_drives_review_and_progress() -> Result<()> {
             .summary(Some(book))?
             .attempts,
         2
+    );
+    assert_eq!(e.query(Query::Plan { book: None })?[0]["step"], "advance");
+    change(
+        &mut e,
+        Change::Edit {
+            id: n,
+            rev: 1,
+            text: "修订".into(),
+        },
+    )?;
+    assert_eq!(
+        e.query(Query::Plan { book: None })?[0]["step"],
+        "check_source"
     );
     Ok(())
 }
@@ -337,12 +355,24 @@ fn encrypted_roundtrip_and_tamper() -> Result<()> {
     let file = root.path().join("safe");
     let restored = root.path().join("restored");
     let pass = "test-very-long-passphrase";
+    #[cfg(feature = "ai")]
+    let mut e = e;
+    #[cfg(feature = "ai")]
+    e.enqueue(&serde_json::from_value(json!({
+     "request":id(),"source":n,"revision":1,"provider":"openai","model":"mock","prompt":"test",
+     "task":{"role":"tutor"},"allow_cloud":true
+    }))?)?;
     e.backup(&file, pass)?;
     assert!(e.backup(&file, pass).is_err());
     assert!(gewu_engine::backup::restore(&file, &restored, "not-the-password").is_err());
     assert!(!restored.exists());
     gewu_engine::backup::restore(&file, &restored, pass)?;
     let copy = Engine::open(&restored)?;
+    #[cfg(feature = "ai")]
+    {
+        assert_eq!(copy.jobs()?[0]["state"], "failed");
+        assert_eq!(e.jobs()?[0]["state"], "queued");
+    }
     assert_eq!(
         copy.query(Query::Search {
             book: None,

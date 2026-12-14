@@ -120,6 +120,31 @@ with tempfile.TemporaryDirectory() as tmp:
         run(PROGRESS, registry, "revoke", "desktop")
         assert status(token) == 401
         print("PASS: live server denied progress-only and revoked devices")
+
+        def password(value):
+            subprocess.run([PROGRESS,registry,"account","owner"],env=env,check=True,
+                           input=value.encode(),timeout=30)
+
+        def login(value):
+            request = urllib.request.Request("http://127.0.0.1:8790/v1/session",
+                data=json.dumps(dict(account="owner",device="tablet",password=value)).encode(),
+                headers={"Content-Type":"application/json"})
+            with client.open(request,timeout=20) as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                return response.read().decode()
+
+        password("local-test-password")
+        try:
+            login("invalid-password")
+            raise AssertionError("wrong password accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+        owner = login("local-test-password")
+        assert status(owner)==200
+        password("rotated-test-password")
+        assert status(owner)==401
+        assert status(login("rotated-test-password"))==200
+        print("PASS: optional account login and invalidation on password rotation")
     finally:
         server.terminate()
         server.wait(timeout=5)

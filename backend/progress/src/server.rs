@@ -60,6 +60,14 @@ async fn main() -> Result<()> {
 
 fn router(token: String, history: History, registry: Option<std::path::PathBuf>) -> Router {
     Router::new()
+        .route(
+            "/v1/session",
+            post(
+                |State(app): State<App>, Json(login): Json<gewu_progress::devices::Login>| {
+                    gewu_progress::devices::session(app.registry, login, "progress")
+                },
+            ),
+        )
         .route("/v1/progress", post(exchange))
         .route("/v2/progress", post(exchange))
         .route("/v2/progress/manifest", post(manifest))

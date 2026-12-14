@@ -26,6 +26,9 @@ pub enum Query {
         archived: bool,
         after: Option<Uuid>,
     },
+    Plan {
+        book: Option<Uuid>,
+    },
     Progress {
         book: Option<Uuid>,
     },
@@ -90,6 +93,36 @@ impl Engine {
                 sql.push_str("ORDER BY id LIMIT 100");
                 let mut stmt = db.prepare(&sql)?;
                 let rows=stmt.query_map(params![book.map(|x|x.to_string()),archived,needle,after.map(|x|x.to_string()).unwrap_or_default()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,"rev":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?})))?;
+                json!(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            }
+            Plan { book } => {
+                // Preserve the evidence for each recommendation. Historical answers
+                // remain immutable when a user revises their underlying note.
+                let mut stmt=db.prepare("
+                    WITH quiz AS (
+                        SELECT h.id,h.book,
+                          json_extract(v.data,'$.content.source') source,
+                          json_extract(v.data,'$.content.source_rev') source_rev
+                        FROM heads h JOIN versions v ON v.id=h.id AND v.rev=h.rev
+                        JOIN heads b ON b.id=h.book
+                        WHERE h.archived=0 AND b.archived=0 AND (?1 IS NULL OR h.book=?1)
+                        AND json_extract(v.data,'$.content.kind')='quiz'
+                    )
+                    SELECT q.id,q.book,q.source,q.source_rev,a.correct,
+                       CASE WHEN n.archived OR n.book!=q.book OR n.rev!=q.source_rev THEN 'check_source'
+                         WHEN a.correct=0 THEN 'review' WHEN a.correct IS NULL THEN 'practice'
+                         ELSE 'advance' END AS step
+                    FROM quiz q JOIN heads n ON n.id=q.source
+                    LEFT JOIN answers a ON a.rowid=(SELECT max(rowid) FROM answers WHERE quiz=q.id)
+                    ORDER BY CASE step WHEN 'check_source' THEN 0 WHEN 'review' THEN 1
+                       WHEN 'practice' THEN 2 ELSE 3 END,q.id LIMIT 100")?;
+                let rows = stmt.query_map([book.map(|b| b.to_string())], |r| {
+                    Ok(json!({
+                        "quiz":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,
+                        "source":r.get::<_,String>(2)?,"source_rev":r.get::<_,i64>(3)?,
+                        "last_correct":r.get::<_,Option<bool>>(4)?,"step":r.get::<_,String>(5)?
+                    }))
+                })?;
                 json!(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             }
             Progress { book } => {

@@ -47,3 +47,13 @@ v2 按 UUID 首位分 16 组比较 SHA-256，只交换发生变化的组，每�
 ## 验证
 
 在 backend 目录运行 `cargo test --locked -p gewu-progress --all-features`。本地回环测试覆盖两台设备、多页同步、重复提交、身份验证及私有笔记本隔离。用 `cargo tree -p gewu-progress -e normal` 核对单机构建的依赖。
+
+## 可选的个人账号
+
+仍然可以只使用独立设备令牌。希望用密码在其他设备登录时，在自托管主机通过受保护的标准输入向 `gewu-progress devices.sqlite account OWNER` 传入一行独立密码。至少 12 个字符，最多 1024 字节。避免在命令参数和 shell 历史中写入密码。使用同一 OWNER 再次设置会轮换密码并撤销该设备库的全部令牌。账号只可在主机初始化，每个设备库只有一个所有者。
+
+启用 GEWU_DEVICES 后，可通过 HTTPS 向目标服务 POST /v1/session，提交 JSON 字段 account、password 和 device。成功以 text/plain 返回一次设备令牌，禁止写入日志。设备名应唯一。同名同权限再次登录会轮换原令牌。进度服务签发 progress 权限，工作空间服务签发 workspace 权限。令牌一直有效至撤销或轮换。仅向可信的个人服务器发送密码。连续失败五次后暂停验证一分钟。需要隔离所有者或登录密码时使用不同实例及设备库。
+
+## 定时同步
+
+运行 `gewu-progress local.sqlite sync-every BOOK_UUID https://your-host.example/v2/progress 600` 立即同步指定笔记本，完成后等待 600 秒再运行。最小间隔 60 秒。以前台进程运行，退出即停止。发生错误时返回非零状态，由宿主提示重新授权或安排重试。
