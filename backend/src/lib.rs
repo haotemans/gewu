@@ -1,4 +1,8 @@
 //! In-process cloud chat client. The optional server adapter owns authentication and SSE.
+#[cfg(any(windows, test))]
+mod credentials;
+#[cfg(any(windows, test))]
+pub use credentials::DesktopKeys;
 use std::{env, time::Duration};
 #[cfg(feature = "server")]
 pub mod server;
@@ -15,10 +19,10 @@ struct Provider {
 }
 
 impl Provider {
-    fn new(url: &str, variable: &str) -> Self {
+    fn new(url: &str, key: Option<String>) -> Self {
         Self {
             url: url.into(),
-            key: env::var(variable).ok().filter(|v| !v.trim().is_empty()),
+            key,
         }
     }
 }
@@ -28,9 +32,11 @@ pub struct ChatClient {
     http: Client,
     openai: Provider,
     deepseek: Provider,
+    #[cfg(any(windows, test))]
+    desktop_keys: Option<DesktopKeys>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vendor {
     Openai,
@@ -63,6 +69,8 @@ pub struct Chat {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChatError {
     InvalidChat,
+    InvalidKey,
+    CredentialStore,
     NotConfigured,
     Timeout,
     Unreachable,
@@ -83,7 +91,22 @@ pub enum ChatEvent {
 impl ChatClient {
     /// Only provider credentials are read here. No listener or local API token is needed.
     pub fn from_env() -> Result<Self, reqwest::Error> {
+        let key = |name: &str| env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::new(key("OPENAI_API_KEY"), key("DEEPSEEK_API_KEY"))
+    }
+
+    /// Desktop requests consult only the selected Windows credential on each call.
+    #[cfg(any(windows, test))]
+    pub fn from_desktop_keys(keys: DesktopKeys) -> Result<Self, reqwest::Error> {
+        let mut client = Self::new(None, None)?;
+        client.desktop_keys = Some(keys);
+        Ok(client)
+    }
+
+    fn new(openai: Option<String>, deepseek: Option<String>) -> Result<Self, reqwest::Error> {
         Ok(Self {
+            #[cfg(any(windows, test))]
+            desktop_keys: None,
             http: Client::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
@@ -91,15 +114,17 @@ impl ChatClient {
                 .read_timeout(Duration::from_secs(120))
                 .timeout(Duration::from_secs(600))
                 .build()?,
-            openai: Provider::new(
-                "https://api.openai.com/v1/chat/completions",
-                "OPENAI_API_KEY",
-            ),
-            deepseek: Provider::new(
-                "https://api.deepseek.com/chat/completions",
-                "DEEPSEEK_API_KEY",
-            ),
+            openai: Provider::new("https://api.openai.com/v1/chat/completions", openai),
+            deepseek: Provider::new("https://api.deepseek.com/chat/completions", deepseek),
         })
+    }
+
+    async fn resolve_key(&self, _vendor: Vendor, provider: &Provider) -> Result<String, ChatError> {
+        #[cfg(any(windows, test))]
+        if let Some(keys) = &self.desktop_keys {
+            return keys.read(_vendor).await;
+        }
+        provider.key.clone().ok_or(ChatError::NotConfigured)
     }
 
     /// Drop the returned stream to stop forwarding the response.
@@ -119,7 +144,7 @@ impl ChatClient {
             Vendor::Openai => &self.openai,
             Vendor::Deepseek => &self.deepseek,
         };
-        let key = provider.key.as_deref().ok_or(ChatError::NotConfigured)?;
+        let key = self.resolve_key(input.provider, provider).await?;
         let response = self
             .http
             .post(provider.url.as_str())

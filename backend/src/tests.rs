@@ -19,9 +19,10 @@ async fn mock(
     Json(body): Json<Value>,
 ) -> (StatusCode, String) {
     assert_eq!(headers[AUTHORIZATION], format!("Bearer key-{provider}"));
-    assert_eq!(body["stream"], true);
-    assert_eq!(body["messages"][0]["content"], "你好");
-    assert!(body.get("provider").is_none());
+    assert_eq!(
+        body,
+        json!({"model":body["model"],"stream":true,"messages":[{"role":"user","content":"你好"}]})
+    );
     match body["model"].as_str().unwrap() {
         "limit" => (StatusCode::TOO_MANY_REQUESTS, "secret error details".into()),
         "broken" => (
@@ -44,6 +45,7 @@ async fn mock(
 async fn client(deepseek_enabled: bool) -> ChatClient {
     let url = serve(Router::new().route("/{provider}", post(mock))).await;
     ChatClient {
+        desktop_keys: None,
         http: Client::builder().no_proxy().build().unwrap(),
         openai: Provider {
             url: format!("{url}/openai"),
@@ -158,4 +160,60 @@ mod http {
         assert!(body.contains("partial") && body.contains("incomplete_stream"));
         assert!(!body.contains("done"));
     }
+}
+
+#[tokio::test]
+async fn desktop_isolates_providers_and_picks_up_key_changes() {
+    let keys = DesktopKeys::mock();
+    let mut desktop = ChatClient::from_desktop_keys(keys.clone()).unwrap();
+    let local = client(true).await;
+    desktop.http = local.http;
+    desktop.openai.url = local.openai.url;
+    desktop.deepseek.url = local.deepseek.url;
+    let request = |vendor| Chat {
+        provider: vendor,
+        model: "openai".into(),
+        messages: vec![Message {
+            role: Role::User,
+            content: "你好".into(),
+        }],
+    };
+    assert_eq!(
+        keys.save(Vendor::Openai, "invalid\nkey".into()).await,
+        Err(ChatError::InvalidKey)
+    );
+    keys.save(Vendor::Openai, "old".into()).await.unwrap();
+    keys.save(Vendor::Openai, "key-openai".into())
+        .await
+        .unwrap();
+    assert!(matches!(
+        desktop.chat(request(Vendor::Deepseek)).await,
+        Err(ChatError::NotConfigured)
+    ));
+    let events = desktop
+        .chat(request(Vendor::Openai))
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(events.last(), Some(&ChatEvent::Done("stop".into())));
+    keys.remove(Vendor::Openai).await.unwrap();
+    keys.remove(Vendor::Openai).await.unwrap();
+    assert!(matches!(
+        desktop.chat(request(Vendor::Openai)).await,
+        Err(ChatError::NotConfigured)
+    ));
+}
+
+#[test]
+fn rejects_implicit_context_and_credentials() {
+    let mut input =
+        json!({"provider":"openai","model":"test","messages":[{"role":"user","content":"你好"}]});
+    for field in ["notebook", "attachments", "api_key", "base_url"] {
+        let mut bad = input.clone();
+        bad[field] = json!("untrusted");
+        assert!(serde_json::from_value::<Chat>(bad).is_err());
+    }
+    input["messages"][0]["path"] = json!("notes.md");
+    assert!(serde_json::from_value::<Chat>(input).is_err());
 }

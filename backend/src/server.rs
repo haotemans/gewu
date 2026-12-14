@@ -17,6 +17,9 @@ struct App {
 type Failure = (StatusCode, &'static str);
 fn failure(error: ChatError) -> Failure {
     match error {
+        ChatError::InvalidKey | ChatError::CredentialStore => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "credential_error")
+        }
         ChatError::InvalidChat => (StatusCode::BAD_REQUEST, "invalid_chat"),
         ChatError::NotConfigured => (StatusCode::SERVICE_UNAVAILABLE, "provider_not_configured"),
         ChatError::Timeout => (StatusCode::GATEWAY_TIMEOUT, "provider_timeout"),

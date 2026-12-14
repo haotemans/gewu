@@ -6,6 +6,14 @@ use std::io::{self, Write};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request: Chat = serde_json::from_reader(io::stdin())?;
+    #[cfg(windows)]
+    let client = if std::env::args().nth(1).as_deref() == Some("--env") {
+        ChatClient::from_env()?
+    } else {
+        let keys = gewu_chat::DesktopKeys::windows().map_err(|e| format!("{e:?}"))?;
+        ChatClient::from_desktop_keys(keys)?
+    };
+    #[cfg(not(windows))]
     let client = ChatClient::from_env()?;
     let stream = client.chat(request).await.map_err(|e| format!("{e:?}"))?;
     futures_util::pin_mut!(stream);
