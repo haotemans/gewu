@@ -14,4 +14,4 @@
 
 项目处于早期开发阶段，以上是设计目标。技术路线采用 [Longbridge Native Shell](https://nsh.dev/zh-CN/)、TypeScript（TS/TSX）与 Rust 混合前端，核心使用 Rust + Tokio。
 
-[品牌与应用图标](assets/brand/README.md) · [MIT 许可证](LICENSE)
+[架构决策](ARCHITECTURE.md) · [云端聊天接入](backend/README.md) · [品牌与应用图标](assets/brand/README.md) · [MIT 许可证](LICENSE)

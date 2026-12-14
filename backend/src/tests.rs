@@ -1,5 +1,10 @@
 use super::*;
-use axum::extract::Path;
+use axum::{
+    Json, Router,
+    extract::Path,
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    routing::post,
+};
 
 async fn serve(routes: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -36,11 +41,10 @@ async fn mock(
     }
 }
 
-async fn setup(deepseek_enabled: bool) -> String {
+async fn client(deepseek_enabled: bool) -> ChatClient {
     let url = serve(Router::new().route("/{provider}", post(mock))).await;
-    let app = App {
+    ChatClient {
         http: Client::builder().no_proxy().build().unwrap(),
-        token: "gewu-test".into(),
         openai: Provider {
             url: format!("{url}/openai"),
             key: Some("key-openai".into()),
@@ -49,76 +53,109 @@ async fn setup(deepseek_enabled: bool) -> String {
             url: format!("{url}/deepseek"),
             key: deepseek_enabled.then(|| "key-deepseek".into()),
         },
-    };
-    format!("{}/api/chat", serve(router(app)).await)
-}
-
-fn request(url: &str, provider: &str, model: &str) -> reqwest::RequestBuilder {
-    Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(url)
-        .json(&json!({
-            "provider":provider,"model":model,"messages":[{"role":"user","content":"你好"}]
-        }))
+    }
 }
 
 #[tokio::test]
-async fn routes_and_normalizes_both_providers() {
-    let url = setup(true).await;
+async fn embedded_chat_without_server_token() {
+    let client = client(true).await;
     for vendor in ["openai", "deepseek"] {
-        let response = request(&url, vendor, vendor)
+        let request = serde_json::from_value(
+            json!({"provider":vendor,"model":vendor,"messages":[{"role":"user","content":"你好"}]}),
+        )
+        .unwrap();
+        let events = client
+            .chat(request)
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Delta("格".into()),
+                ChatEvent::Delta("物".into()),
+                ChatEvent::Done("stop".into())
+            ]
+        );
+    }
+}
+
+#[cfg(feature = "server")]
+mod http {
+    use super::*;
+    async fn setup(deepseek_enabled: bool) -> String {
+        let routes = server::router(client(deepseek_enabled).await, "gewu-test".into());
+        format!("{}/api/chat", serve(routes).await)
+    }
+
+    fn request(url: &str, provider: &str, model: &str) -> reqwest::RequestBuilder {
+        Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .json(&json!({
+                "provider":provider,"model":model,"messages":[{"role":"user","content":"你好"}]
+            }))
+    }
+
+    #[tokio::test]
+    async fn routes_and_normalizes_both_providers() {
+        let url = setup(true).await;
+        for vendor in ["openai", "deepseek"] {
+            let response = request(&url, vendor, vendor)
+                .bearer_auth("gewu-test")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let mut events = response.bytes_stream().eventsource();
+            for (event, data) in [
+                ("delta", r#"{"text":"格"}"#),
+                ("delta", r#"{"text":"物"}"#),
+                ("done", "stop"),
+            ] {
+                let item = events.next().await.unwrap().unwrap();
+                assert_eq!(item.event, event);
+                assert_eq!(item.data, data);
+            }
+            assert!(events.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_unauthorized_missing_and_invalid_requests() {
+        let url = setup(false).await;
+        for (provider, model, token, status) in [
+            ("openai", "openai", "wrong", 401),
+            ("deepseek", "deepseek", "gewu-test", 503),
+            ("openai", " ", "gewu-test", 400),
+            ("other", "openai", "gewu-test", 422),
+            ("openai", "limit", "gewu-test", 429),
+        ] {
+            let response = request(&url, provider, model)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            assert!(!response.text().await.unwrap().contains("secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_text_is_not_a_success() {
+        let url = setup(true).await;
+        let body = request(&url, "openai", "broken")
             .bearer_auth("gewu-test")
             .send()
             .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let mut events = response.bytes_stream().eventsource();
-        for (event, data) in [
-            ("delta", r#"{"text":"格"}"#),
-            ("delta", r#"{"text":"物"}"#),
-            ("done", "stop"),
-        ] {
-            let item = events.next().await.unwrap().unwrap();
-            assert_eq!(item.event, event);
-            assert_eq!(item.data, data);
-        }
-        assert!(events.next().await.is_none());
-    }
-}
-
-#[tokio::test]
-async fn rejects_unauthorized_missing_and_invalid_requests() {
-    let url = setup(false).await;
-    for (provider, model, token, status) in [
-        ("openai", "openai", "wrong", 401),
-        ("deepseek", "deepseek", "gewu-test", 503),
-        ("openai", " ", "gewu-test", 400),
-        ("other", "openai", "gewu-test", 422),
-        ("openai", "limit", "gewu-test", 429),
-    ] {
-        let response = request(&url, provider, model)
-            .bearer_auth(token)
-            .send()
+            .unwrap()
+            .text()
             .await
             .unwrap();
-        assert_eq!(response.status(), status);
-        assert!(!response.text().await.unwrap().contains("secret"));
+        assert!(body.contains("partial") && body.contains("incomplete_stream"));
+        assert!(!body.contains("done"));
     }
-}
-
-#[tokio::test]
-async fn partial_text_is_not_a_success() {
-    let url = setup(true).await;
-    let body = request(&url, "openai", "broken")
-        .bearer_auth("gewu-test")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(body.contains("partial") && body.contains("incomplete_stream"));
-    assert!(!body.contains("done"));
 }

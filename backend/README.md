@@ -1,8 +1,18 @@
 # 格物云端聊天 API
 
-独立 Rust 服务，只监听 `127.0.0.1:8787`。支持 [DeepSeek](https://api-docs.deepseek.com/) 和 [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) 的 Chat Completions 文本流。无需本地模型。服务不读取笔记本、不保存聊天记录，也不会自动切换供应商。
+默认构建 Rust 库 `gewu-chat`，可选构建独立服务 `gewu-server`。支持 [DeepSeek](https://api-docs.deepseek.com/) 和 [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) 的 Chat Completions 文本流。无需本地模型。服务不读取笔记本、不保存聊天记录，也不会自动切换供应商。
 
-## 本机试用
+## 进程内调用（默认）
+
+在 backend 目录执行 `cargo build --locked --lib`。宿主在 Tokio 运行时内复用 `ChatClient::from_env()?`，调用 `chat(request).await`，消费 Delta、Done 和 Incomplete 事件。这里不启动格物服务，不需要 `GEWU_API_TOKEN`。示例从标准输入读取一次请求，需提前设置对应供应商密钥。发送请求可能产生费用。
+
+```bash
+echo '{"provider":"deepseek","model":"deepseek-v4-flash","messages":[{"role":"user","content":"请用一句话解释导数。"}]}' | cargo run --locked --example embedded
+```
+
+## 独立服务（可选）
+
+本版仅监听 `127.0.0.1:8787`。
 
 在 backend 目录使用 Rust stable。下列 Bash 示例通过隐藏输入读取一个供应商的密钥。不要将密钥写入仓库、前端包或聊天记录。
 
@@ -10,7 +20,7 @@
 export GEWU_API_TOKEN="$(openssl rand -hex 32)"
 read -rsp 'DeepSeek API Key: ' DEEPSEEK_API_KEY
 export DEEPSEEK_API_KEY
-cargo build --locked
+cargo build --locked --features server --bin gewu-server
 ./target/debug/gewu-server &
 server_pid=$!
 ```
@@ -35,4 +45,4 @@ curl -N http://127.0.0.1:8787/api/chat \
 
 ## 测试
 
-`cargo test --locked` 使用回环地址的模拟服务，不需要供应商密钥，不消耗额度。
+`cargo test --locked` 验证进程内调用，`cargo test --locked --all-features` 同时验证 HTTP 接口。测试使用回环地址的模拟服务，不需要供应商密钥，不消耗额度。
