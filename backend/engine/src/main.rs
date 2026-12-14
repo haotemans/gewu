@@ -50,6 +50,20 @@ fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "sync")]
+        ("sync-collection", [book, kind, server]) => {
+            let selected = match kind.as_str() {
+                "files" => gewu_engine::collection::Kind::Files,
+                "chats" => gewu_engine::collection::Kind::Chats,
+                _ => return Err("select files or chats".into()),
+            };
+            tokio::runtime::Runtime::new()?.block_on(engine.sync_collection(
+                book.parse()?,
+                selected,
+                server,
+                &std::env::var("GEWU_WORKSPACE_TOKEN")?,
+            ))?
+        }
+        #[cfg(feature = "sync")]
         ("sync-note", [id, server]) => tokio::runtime::Runtime::new()?.block_on(
             engine.sync_note(id.parse()?, server, &std::env::var("GEWU_WORKSPACE_TOKEN")?),
         )?,

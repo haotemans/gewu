@@ -11,10 +11,10 @@
 | [gewu-engine](backend/engine/src/lib.rs) | SQLite 事务、统一命令、笔记本、Markdown、附件原件、版本、归档、全文检索和事件时间线 | Native Shell 和 Web 界面、外部目录双向监听、Office 正文解析与预览 |
 | [gewu-core](backend/core/src/lib.rs) | PDF 精确引用、哈希校验、相对链接，Engine 管理正反向引用 | 真实阅读器选区、高亮、页面渲染 |
 | [gewu-chat](backend/src/lib.rs) | OpenAI 和 DeepSeek 流式文本，Windows 凭据接口，可选本机聊天服务 | 真实付费 API 和 Windows 实机验收 |
-| [任务与复判](backend/engine/src/ai.rs) | 教学、出题、标题整理、冲突仲裁四种任务，持久队列，按本授权和人工复判 | 自主拆解复杂目标、跨 Agent 规划、外部 MCP |
+| [任务与复判](backend/engine/src/ai.rs) | 教学、出题、标题整理、冲突仲裁及教学后自动出题，持久队列，按本授权和人工复判 | 自主拆解复杂目标、跨 Agent 规划、外部 MCP |
 | [gewu-progress](backend/progress/README.md) | 全局与分本得分，提交一次只计一次，个人账号、设备令牌、分组增量及定时同步 | 多用户账号、设备配对界面、端到端加密同步 |
 | [Studio](backend/engine/src/write.rs) | 有来源版本的单选题、评分、解析、错题复习队列、来源修订提示，根据累计分数出题 | 自主课程编排、知识点掌握模型、教师纠错界面 |
-| [工作空间服务](backend/engine/src/server.rs) | 命令与查询、手动单篇 Markdown 正文同步和三方合并 | 附件、引用库、聊天树的离线多端合并，实时协作 |
+| [工作空间服务](backend/engine/src/server.rs) | 命令与查询、单篇 Markdown 三方合并、按本同步附件和问答 | 引用库、多轮聊天树的离线多端合并，实时协作 |
 | [备份](docs/CLOUD-STORAGE.md) | 加密一致性快照、定时本地备份与恢复到新库、四家官方 CLI 调用入口 | 真实云盘往返、无人值守云端备份、分块增量备份 |
 
 ## Engine 的写入规则
@@ -40,13 +40,15 @@
 | --- | --- | --- |
 | POST /api/chat | 8787 | GEWU_API_TOKEN，只用于现有聊天服务 |
 | POST /v2/progress 与 /v2/progress/manifest | 8789 | GEWU_PROGRESS_TOKEN，建议启用独立设备库 |
-| POST /v1/run、/v1/query、/v1/note | 8790 | GEWU_WORKSPACE_TOKEN，服务端必须配置 GEWU_DEVICES |
+| POST /v1/run、/v1/query、/v1/note、/v1/collection | 8790 | GEWU_WORKSPACE_TOKEN，服务端必须配置 GEWU_DEVICES |
 
 ## 同步和备份
 
 进度 v2 依据事件 UUID 首位分组，双方比较 16 个 SHA-256 摘要，只传变化组，分页最多 128 条。旧版 v1 仍可使用。不同得分占用同一事件 ID 时拒绝当前批次。不会让模型更改客观得分。
 
 笔记同步记录上次同步版本。非重叠修改自动合并。重叠修改保留两端和共同版本。可请求仲裁任务生成带理由的第三稿，由人类确定最终文本。复判仅适用于原服务、原文档、对应版本和远端文本摘要，后续远端改动仍需比较。不同步删除。不要把活动 WAL 数据库放进通用文件同步目录。
+
+[附件和问答](backend/engine/src/collection.rs)按笔记本与类型分别同步。双端交换记录清单，仅补齐缺少的内容。同一原始 ID 出现不同内容时双方保留两个版本。接收端校验完整内容后才发布。归档、移动与删除不会随之传播。
 
 备份使用 SQLite 一致性副本，移除搜索缓存并暂停队列任务。Zstandard 压缩，Argon2id 派生密钥，XChaCha20-Poly1305 认证加密。恢复使用新路径，校验数据库并重建索引。活跃库和临时文件依靠本机权限和磁盘加密保护。
 

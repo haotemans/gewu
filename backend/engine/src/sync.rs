@@ -2,7 +2,13 @@
 use super::*;
 use reqwest::{Client, Url};
 
-async fn post(client: &Client, url: &Url, path: &str, token: &str, body: Value) -> Result<Value> {
+pub(super) async fn post(
+    client: &Client,
+    url: &Url,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> Result<Value> {
     let res = client
         .post(url.join(path)?)
         .bearer_auth(token)
@@ -14,26 +20,30 @@ async fn post(client: &Client, url: &Url, path: &str, token: &str, body: Value) 
     }
     Ok(res.json().await?)
 }
+pub(super) fn connect(server: &str, token: &str) -> Result<(Client, Url)> {
+    let url = Url::parse(server)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || token.len() != 64
+        || !(url.scheme() == "https"
+            || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))))
+    {
+        return Err("invalid server origin or credential".into());
+    }
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok((client, url))
+}
 impl Engine {
     pub async fn sync_note(&mut self, id: Uuid, server: &str, token: &str) -> Result<Value> {
-        let url = Url::parse(server)?;
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.path() != "/"
-            || token.len() != 64
-            || !(url.scheme() == "https"
-                || (url.scheme() == "http"
-                    && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))))
-        {
-            return Err("invalid server origin or credential".into());
-        }
+        let (client, url) = connect(server, token)?;
         let endpoint = url.as_str();
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
         let remote = post(&client, &url, "v1/note", token, json!(id)).await?;
         let local = self
             .db

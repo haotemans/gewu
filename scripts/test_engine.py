@@ -117,6 +117,44 @@ with tempfile.TemporaryDirectory() as tmp:
         assert sync()["state"] == "synced"
         assert json.loads(run(ENGINE,db,"query",data=dict(op="get",id=note)))["content"]["text"] == "复判"
         print("PASS: two workspaces, overlapping edits, manual verdict, resync")
+        def collection(kind):
+            return json.loads(run(ENGINE, peer, "sync-collection", book, kind, "http://127.0.0.1:8790"))
+
+        def documents(path):
+            return json.loads(run(ENGINE, path, "query", data=dict(op="search")))
+
+        private = str(uuid4())
+        apply(peer, dict(op="create", book=private, id=private, title="private", content=dict(kind="book")))
+        chat = str(uuid4())
+        for path, message in [(peer,"one"),(db,"two")]:
+            apply(path, dict(op="create",book=book,id=chat,title="chat",
+                             content=dict(kind="chat",prompt="q",response=message)))
+        large = root / "large.bin"
+        large.write_bytes(bytes(range(256))*4100)
+        file_id = str(uuid4())
+        run(ENGINE, peer, "import", str(uuid4()), file_id, book, "large", large)
+        run(ENGINE, peer, "import", str(uuid4()), str(uuid4()), private, "private", large)
+        assert collection("files")["uploaded"] == 1
+        assert len([d for d in documents(db) if d["title"].startswith("chat")]) == 1
+        out = root / "downloaded.bin"
+        run(ENGINE, db, "export",file_id,out)
+        assert out.read_bytes()==large.read_bytes()
+        empty = root / "empty"
+        empty.touch()
+        empty_id = str(uuid4())
+        run(ENGINE,db,"import",str(uuid4()),empty_id,book,"empty",empty)
+        assert collection("files")["downloaded"] == 1
+        assert collection("files")["uploaded"] == 0
+        assert collection("chats")["downloaded"] == 1
+        again=collection("chats")
+        assert again["uploaded"] == again["downloaded"] == 0
+        assert not any(d["title"]=="private" for d in documents(db))
+        for path in [db,peer]:
+            chats=[d for d in documents(path) if d["title"].startswith("chat")]
+            assert len(chats)==2
+            assert {json.loads(run(ENGINE,path,"query",data=dict(op="get",id=d["id"])))["content"]["response"]
+                    for d in chats}=={"one","two"}
+        print("PASS: selected collections, multi-chunk and empty files, divergent chats, repeat sync")
         run(PROGRESS, registry, "revoke", "desktop")
         assert status(token) == 401
         print("PASS: live server denied progress-only and revoked devices")

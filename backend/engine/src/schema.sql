@@ -39,4 +39,5 @@ END;
 CREATE TABLE IF NOT EXISTS sync_base(endpoint TEXT,id TEXT,rev INTEGER NOT NULL,PRIMARY KEY(endpoint,id));
 CREATE TABLE IF NOT EXISTS conflicts(proposal TEXT PRIMARY KEY,endpoint TEXT,id TEXT,base INTEGER,incoming TEXT,local_rev INTEGER,resolved INTEGER);
 CREATE TABLE IF NOT EXISTS verdicts(proposal TEXT PRIMARY KEY,original TEXT);
+CREATE TABLE IF NOT EXISTS replica_ids(local TEXT PRIMARY KEY,origin TEXT NOT NULL);
 COMMIT;
