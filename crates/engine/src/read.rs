@@ -1,0 +1,113 @@
+use super::*;
+pub(crate) fn bytes(db: &Connection, d: &Document) -> Result<Vec<u8>> {
+    let Content::File { digest: hash } = &d.content else {
+        return Err("file required".into());
+    };
+    let bytes: Vec<u8> = db.query_row("SELECT bytes FROM blobs WHERE digest=?", [hash], |r| {
+        r.get(0)
+    })?;
+    if digest(&bytes) != *hash {
+        return Err("damaged original".into());
+    }
+    Ok(bytes)
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Query {
+    Get {
+        id: Uuid,
+        version: Option<i64>,
+    },
+    References {
+        id: Uuid,
+    },
+    History {
+        id: Uuid,
+        before: Option<i64>,
+    },
+    Search {
+        book: Option<Uuid>,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        archived: bool,
+        after: Option<Uuid>,
+    },
+    Plan {
+        book: Option<Uuid>,
+    },
+    Progress {
+        book: Option<Uuid>,
+    },
+    Timeline {
+        #[serde(default)]
+        after: i64,
+    },
+    Proposals {
+        book: Uuid,
+    },
+    Links {
+        id: Uuid,
+    },
+    Resolve {
+        link: Uuid,
+    },
+}
+impl Engine {
+    pub fn find_note(&self, id: Uuid) -> Result<Option<Document>> {
+        match document(&self.db, id, None) {
+            Ok(d) if matches!(d.content, Content::Note { .. }) => Ok(Some(d)),
+            Ok(_) => Err("expected note".into()),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<rusqlite::Error>(),
+                    Some(rusqlite::Error::QueryReturnedNoRows)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn reindex(&mut self) -> Result<()> {
+        gewu_storage::reindex(&mut self.db)
+    }
+    pub fn export(&self, id: Uuid) -> Result<Vec<u8>> {
+        let d = document(&self.db, id, None)?;
+        if let Content::Note { text } = d.content {
+            return Ok(text.into_bytes());
+        }
+        bytes(&self.db, &d)
+    }
+    pub fn query(&self, q: Query) -> Result<Value> {
+        use Query::*;
+        let db = &self.db;
+        Ok(match q {
+            References { id } => gewu_storage::references_for(db, id)?,
+            History { id, before } => gewu_storage::history(db, id, before)?,
+            Get { id, version } => json!(document(db, id, version)?),
+            Search {
+                book,
+                text,
+                archived,
+                after,
+            } => gewu_storage::views::search(db, book, text, archived, after)?,
+            Plan { book } => gewu_studio::plan(db, book)?,
+            Progress { book } => gewu_studio::progress(db, book)?,
+            Timeline { after } => gewu_storage::views::timeline(db, after)?,
+            Proposals { book } => gewu_storage::views::proposals(db, book)?,
+            Links { id } => gewu_storage::views::links(db, id)?,
+            Resolve { link } => {
+                let (src, citation) = db.query_row(
+                    "SELECT l.source,l.citation FROM links l JOIN heads h ON h.id=l.note
+                    WHERE l.id=? AND instr(h.body,'<!-- gewu:'||l.id||' -->')",
+                    [link.to_string()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
+                let c: PdfCitation = serde_json::from_str(&citation)?;
+                let data = bytes(db, &document(db, src.parse()?, None)?)?;
+                json!(c.resolve(&data)?)
+            }
+        })
+    }
+}

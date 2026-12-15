@@ -1,0 +1,50 @@
+//! SQLite setup shared by the progress-only client and the full workspace.
+use rusqlite::Connection;
+use std::{path::Path, time::Duration};
+#[cfg(feature = "workspace")]
+mod workspace;
+#[cfg(feature = "workspace")]
+pub use workspace::*;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn connect(path: impl AsRef<Path>) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN ('devices','owner'))",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err("device registry cannot be a workspace".into());
+    }
+    validate_version(&db)?;
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+    Ok(db)
+}
+
+pub fn validate_version(db: &Connection) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(0..=1).contains(&version) {
+        return Err(format!("unsupported database version {version}").into());
+    }
+    Ok(())
+}
+
+const ATTEMPTS: &str = "CREATE TABLE IF NOT EXISTS attempts(
+            book TEXT NOT NULL, id TEXT NOT NULL, earned INTEGER NOT NULL,
+            possible INTEGER NOT NULL, PRIMARY KEY(book,id)
+          ) WITHOUT ROWID;";
+
+pub fn progress(path: impl AsRef<Path>) -> Result<Connection> {
+    let db = connect(path)?;
+    db.execute_batch(ATTEMPTS)?;
+    Ok(db)
+}
+
+#[cfg(feature = "workspace")]
+mod knowledge;
+#[cfg(feature = "workspace")]
+pub use knowledge::references_for;
+
+#[cfg(feature = "workspace")]
+pub mod views;

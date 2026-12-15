@@ -1,0 +1,10 @@
+[package]
+name = "gewu-document"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+uuid.workspace = true
+serde.workspace = true
+gewu-core = { path = "../citation" }

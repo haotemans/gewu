@@ -1,0 +1,18 @@
+[package]
+name = "gewu-storage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-knowledge = {path = "../knowledge", optional = true}
+rusqlite.workspace = true
+serde_json = {workspace = true, optional = true}
+uuid = {workspace = true, optional = true}
+gewu-document = { path = "../document", optional = true }
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = ["workspace"]
+workspace = ["dep:gewu-knowledge","dep:uuid","dep:serde_json","dep:gewu-document"]

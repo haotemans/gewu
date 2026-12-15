@@ -15,7 +15,7 @@
 
 ## 当前备份实现
 
-[工作空间命令](../backend/engine/README.md)启用 backup 后可调用官方工具。仅在可信 PATH 中安装并登录官方客户端，格物不会安装客户端或接管登录流程。上传通过 `gewu-engine local.sqlite push PROVIDER` 显式发起，恢复使用 `gewu-engine new.sqlite pull PROVIDER REMOTE_ID`。上传默认使用官方工具的默认目录，首次操作请核对目录、配额及组织权限。
+[工作空间命令](../crates/engine/README.md)启用 backup 后可调用官方工具。仅在可信 PATH 中安装并登录官方客户端，格物不会安装客户端或接管登录流程。上传通过 `gewu-engine local.sqlite push PROVIDER` 显式发起，恢复使用 `gewu-engine new.sqlite pull PROVIDER REMOTE_ID`。上传默认使用官方工具的默认目录，首次操作请核对目录、配额及组织权限。
 
 | PROVIDER | 恢复使用的标识 | 验证边界 |
 | --- | --- | --- |

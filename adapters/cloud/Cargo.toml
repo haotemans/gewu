@@ -1,0 +1,11 @@
+[package]
+name = "gewu-cloud"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-engine = { path = "../../crates/engine", features = ["backup"] }
+serde_json.workspace = true
+tempfile = "3"
+sha2 = "0.10"

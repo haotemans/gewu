@@ -1,0 +1,23 @@
+[package]
+name = "gewu-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-engine = { path = "../../crates/engine" }
+gewu-server-host = { path = "../server", optional = true }
+gewu-cloud = { path = "../../adapters/cloud", optional = true }
+serde_json.workspace = true
+tempfile = { version = "3", optional = true }
+tokio = { workspace = true, optional = true }
+
+[[bin]]
+name = "gewu-engine"
+path = "src/main.rs"
+
+[features]
+backup = ["gewu-engine/backup", "dep:gewu-cloud", "dep:tempfile"]
+server = ["dep:gewu-server-host"]
+sync = ["gewu-engine/sync", "dep:tokio"]
+ai = ["gewu-engine/ai", "dep:tokio"]

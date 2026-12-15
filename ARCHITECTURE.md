@@ -4,24 +4,42 @@
 
 ## 当前实现
 
-[Cargo 工作区](backend/Cargo.toml)中的四个包可分别构建。[Engine 使用手册](backend/engine/README.md)包含离线示例、命令、协议与权限边界。
+[Cargo 工作区](Cargo.toml)中的包可分别构建。[Engine 使用手册](crates/engine/README.md)包含离线示例、命令、协议与权限边界。
 
 | 模块 | 已实现的后端能力 | 仍缺少或需要实测 |
 | --- | --- | --- |
-| [gewu-engine](backend/engine/src/lib.rs) | SQLite 事务、统一命令、笔记本、Markdown、附件原件、版本、归档、全文检索和事件时间线 | Native Shell 和 Web 界面、外部目录双向监听、Office 正文解析与预览 |
-| [gewu-core](backend/core/src/lib.rs) | PDF 精确引用、哈希校验、相对链接，Engine 管理正反向引用 | 真实阅读器选区、高亮、页面渲染 |
-| [gewu-chat](backend/src/lib.rs) | OpenAI 和 DeepSeek 流式文本，Windows 凭据接口，可选本机聊天服务 | 真实付费 API 和 Windows 实机验收 |
-| [任务与复判](backend/engine/src/ai.rs) | 教学、出题、标题整理、冲突仲裁及教学后自动出题，持久队列，按本授权和人工复判 | 自主拆解复杂目标、跨 Agent 规划、外部 MCP |
-| [gewu-progress](backend/progress/README.md) | 全局与分本得分，提交一次只计一次，个人账号、设备令牌、分组增量及定时同步 | 多用户账号、设备配对界面、端到端加密同步 |
-| [Studio](backend/engine/src/write.rs) | 有来源版本的单选题、评分、解析、错题复习队列、来源修订提示，根据累计分数出题 | 自主课程编排、知识点掌握模型、教师纠错界面 |
-| [工作空间服务](backend/engine/src/server.rs) | 命令与查询、单篇 Markdown 三方合并、按本同步附件和问答、按篇交换精确引用 | 多轮聊天树的离线多端合并，实时协作 |
+| [gewu-engine](crates/engine/src/lib.rs) | 统一命令、跨模块事务编排、笔记本、Markdown、附件原件、版本历史、笔记双链、归档、全文检索和事件时间线 | Native Shell 和 Web 界面、外部目录双向监听、Office 正文解析与预览 |
+| [gewu-core](crates/citation/src/lib.rs) | PDF 精确引用、哈希校验、相对链接，Engine 管理正反向引用 | 真实阅读器选区、高亮、页面渲染 |
+| [gewu-chat](crates/provider/src/lib.rs) | OpenAI 和 DeepSeek 流式文本，Windows 凭据接口，可选本机聊天服务 | 真实付费 API 和 Windows 实机验收 |
+| [任务与复判](crates/engine/src/ai.rs) | 教学、出题、标题整理、冲突仲裁及教学后自动出题，持久队列与任务取消，按本授权和人工复判 | 自主拆解复杂目标、跨 Agent 规划、外部 MCP |
+| [身份认证](crates/identity/src/lib.rs) | 个人账号、设备令牌、按服务分权和撤销 | 多用户隔离与设备配对界面 |
+| [gewu-progress](crates/progress/README.md) | 全局与分本得分，提交一次只计一次，分组增量及定时同步 | 端到端加密同步 |
+| [Studio](crates/studio/src/lib.rs) | 有来源版本的单选题、评分、解析、错题复习队列、来源修订提示，根据累计分数出题 | 自主课程编排、知识点掌握模型、教师纠错界面 |
+| [工作空间服务](apps/server/src/lib.rs) | 命令与查询、可续接的事件流、单篇 Markdown 三方合并、按本同步附件和问答、按篇交换精确引用 | 多轮聊天树的离线多端合并，实时协作 |
 | [备份](docs/CLOUD-STORAGE.md) | 加密一致性快照、定时本地备份与恢复到新库、四家官方 CLI 回执解析与下载恢复校验 | 真实云盘往返、无人值守云端备份、分块增量备份 |
+
+## 目录与依赖方向
+
+从根目录运行 `cargo build --locked` 只构建离线 CLI 及其依赖。安装命令已从旧的 backend 目录迁到根目录，二进制文件名、请求格式和数据库路径保持兼容。
+
+| 目录 | 职责 |
+| --- | --- |
+| [apps/cli](apps/cli/src/main.rs)、[apps/server](apps/server/src/lib.rs) | 解析命令行、选择运行时、校验工作空间令牌和提供 HTTP 事件订阅 |
+| [adapters/cloud](adapters/cloud/src/lib.rs) | 调用官方 CLI，核对密文回执与下载结果 |
+| [engine](crates/engine/src/lib.rs) | 从宿主接收指令，检查文档版本和笔记本范围，协调审批、合并、引用和模型结果落库 |
+| [document](crates/document/src/lib.rs)、[citation](crates/citation/src/lib.rs)、[knowledge](crates/knowledge/src/lib.rs) | 定义文档变更、验证 PDF 选区、解析 Markdown 双链，均可脱离数据库使用 |
+| [storage](crates/storage/src/workspace.rs) | 建表与升级、幂等事务、版本、事件、全文及双链索引。进度客户端只启用基础连接和作答表 |
+| [studio](crates/studio/src/lib.rs)、[progress](crates/progress/src/lib.rs) | Studio 评分并推荐下一步，Progress 负责独立的分数记录与同步 |
+| [permission](crates/permission/src/lib.rs)、[agent](crates/agent/src/lib.rs)、[provider](crates/provider/src/lib.rs) | 分别决定自动放行范围、管理队列领取和取消、调用模型。队列不依赖模型 SDK |
+| [identity](crates/identity/src/lib.rs)、[sync](crates/sync/src/lib.rs)、[backup](crates/backup/src/lib.rs) | 独立设备库与账号、工作空间同步 HTTP 客户端、加密快照和恢复 |
+
+Engine 仍在同一 SQLite 事务内直接访问提案、冲突、附件和引用表。模型调用、同步传输和等待订阅消息均不持有写事务。进度和聊天服务继续保留各自的独立入口。新增模块时运行 [依赖检查](scripts/check-boundaries.py)，检查生产依赖方向、可选依赖和三个离线构建。
 
 ## Engine 的写入规则
 
 1. 宿主生成请求 UUID。命令在 SQLite IMMEDIATE 事务内比较请求摘要与预期版本，写入文档版本、当前状态、索引及事件。同一请求重放返回首次结果。相同 ID 携带不同命令会被拒绝。
 2. 原件按 SHA-256 去重。笔记以 UTF-8 Markdown 导入导出，保留 LaTeX 和原有链接。引用关联原件、物理页、文字与矩形；撤销含标记的笔记修改时反向链接随当前版本改变。历史仍保留。转移至外部目录时需要同时导出引用的 PDF。
-3. 读接口支持版本查询及时间线游标。后台修改与宿主操作使用同一个数据库。界面可按序列号拉取变更后刷新文档。尚未提供实时推送。
+3. 读接口支持版本查询及时间线游标。后台修改与宿主操作使用同一个数据库。界面可按序列号拉取变更后刷新文档。启用工作空间服务后可通过 SSE 订阅相同的时间线。
 4. 每次作答和进度事件在同一事务内提交。恢复单篇笔记不回滚独立作答。同步的分数只改变累计统计，设备上不会凭空产生未下载的练习题。
 5. 搜索使用可重建的 FTS5 索引，一两个字符的查询走子串匹配。索引不解析 PDF、Office 和图片。AI 和全文检索相互独立。
 
@@ -40,7 +58,7 @@
 | --- | --- | --- |
 | POST /api/chat | 8787 | GEWU_API_TOKEN，只用于现有聊天服务 |
 | POST /v2/progress 与 /v2/progress/manifest | 8789 | GEWU_PROGRESS_TOKEN，建议启用独立设备库 |
-| POST /v1/run、/v1/query、/v1/note、/v1/collection、/v1/links | 8790 | GEWU_WORKSPACE_TOKEN，服务端必须配置 GEWU_DEVICES |
+| POST /v1/run、/v1/query、/v1/note、/v1/collection、/v1/links 和 GET /v1/events | 8790 | GEWU_WORKSPACE_TOKEN，服务端必须配置 GEWU_DEVICES |
 
 ## 同步和备份
 
@@ -48,9 +66,9 @@
 
 笔记同步记录上次同步版本。非重叠修改自动合并。重叠修改保留两端和共同版本。可请求仲裁任务生成带理由的第三稿，由人类确定最终文本。复判仅适用于原服务、原文档、对应版本和远端文本摘要，后续远端改动仍需比较。不同步删除。不要把活动 WAL 数据库放进通用文件同步目录。
 
-[精确引用](backend/engine/src/links.rs)独立于正文和附件传输。双方必须有同本、同文和同一原件。只有当前笔记仍保留原摘录及标记时才交换选区。文件校验结果只在单次数据库事务内复用。
+[精确引用](crates/engine/src/links.rs)独立于正文和附件传输。双方必须有同本、同文和同一原件。只有当前笔记仍保留原摘录及标记时才交换选区。文件校验结果只在单次数据库事务内复用。
 
-[附件和问答](backend/engine/src/collection.rs)按笔记本与类型分别同步。双端交换记录清单，仅补齐缺少的内容。同一原始 ID 出现不同内容时双方保留两个版本。接收端校验完整内容后才发布。归档、移动与删除不会随之传播。
+[附件和问答](crates/engine/src/collection.rs)按笔记本与类型分别同步。双端交换记录清单，仅补齐缺少的内容。同一原始 ID 出现不同内容时双方保留两个版本。接收端校验完整内容后才发布。归档、移动与删除不会随之传播。
 
 备份使用 SQLite 一致性副本，移除搜索缓存并暂停队列任务。Zstandard 压缩，Argon2id 派生密钥，XChaCha20-Poly1305 认证加密。恢复使用新路径，校验数据库并重建索引。活跃库和临时文件依靠本机权限和磁盘加密保护。
 

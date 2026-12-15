@@ -12,10 +12,9 @@
 仓库中的测试用 Python 标准库产生一份两页 PDF，两页同一句话但位置不同。Poppler 只用于测试提取真实文本矩形，不随应用分发，也不是 Rust 内核依赖。测试启动两个独立进程，确认重开与移动目录后可以恢复第二页的两个矩形；原路径换成文本完全相同的新文件后失败，不会跳错位置。
 
 ```sh
-cd backend
 cargo test -p gewu-core --locked
 cargo build -p gewu-core --locked
-python3 ../scripts/test_pdf_citation.py target/debug/gewu-citation
+python3 scripts/test_pdf_citation.py target/debug/gewu-citation
 ```
 
 尚未接入工作台选区、真实绘制高亮、自动保存、PDF.js/PDFium、Web 或 Windows 窗口。测试工具的 JSON 输入不是公开 API。

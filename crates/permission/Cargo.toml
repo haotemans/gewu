@@ -1,0 +1,10 @@
+[package]
+name = "gewu-permission"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-document = { path = "../document" }
+serde.workspace = true
+uuid.workspace = true

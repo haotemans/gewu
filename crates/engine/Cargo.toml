@@ -1,0 +1,35 @@
+[package]
+name = "gewu-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-studio = { path = "../studio" }
+gewu-agent = { path = "../agent", optional = true }
+gewu-permission = { path = "../permission" }
+gewu-core = { path = "../citation" }
+gewu-document = { path = "../document" }
+gewu-storage = { path = "../storage" }
+gewu-chat = { path = "../provider", optional = true }
+gewu-sync = { path = "../sync", optional = true }
+gewu-backup = { path = "../backup", optional = true }
+base64 = { version = "0.22", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+rusqlite.workspace = true
+sha2 = "0.10"
+diffy = "0.4"
+futures-util = { version = "0.3", optional = true }
+
+[features]
+sync = ["dep:base64", "dep:gewu-sync"]
+ai = ["dep:gewu-agent", "dep:gewu-chat", "dep:futures-util"]
+backup = ["dep:gewu-backup"]
+server = ["dep:base64"]
+
+[dev-dependencies]
+gewu-progress = { path = "../progress" }
+gewu-identity = { path = "../identity" }
+tempfile = "3"

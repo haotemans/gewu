@@ -1,0 +1,11 @@
+[package]
+name = "gewu-agent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-storage = { path = "../storage", default-features = false }
+uuid.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true

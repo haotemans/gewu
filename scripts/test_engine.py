@@ -131,7 +131,30 @@ with tempfile.TemporaryDirectory() as tmp:
         def sync():
             return json.loads(run(ENGINE,peer,"sync-note",note,"http://127.0.0.1:8790"))
 
-        apply(db, dict(op="create", book=book, id=note, title="测试",content=dict(kind="note",text="旧")))
+        def events(key, cursor):
+            req = urllib.request.Request("http://127.0.0.1:8790/v1/events",
+                headers={"Authorization": "Bearer " + key, "Last-Event-ID": str(cursor)})
+            return client.open(req, timeout=5)
+
+        def receive(stream):
+            while line := stream.readline():
+                if line.startswith(b"data:"):
+                    return json.loads(line[5:])
+            raise AssertionError("unexpected end of event stream")
+
+        try:
+            events(limited, 0)
+            raise AssertionError("progress credential accessed workspace events")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+        cursor = json.loads(run(ENGINE, db, "query", data=dict(op="timeline")))[-1]["seq"]
+        with events(token, cursor) as stream:
+            apply(db, dict(op="create", book=book, id=note, title="测试",content=dict(kind="note",text="旧")))
+            row = receive(stream)
+            assert row["seq"] > cursor and row["result"]["id"] == note
+        with events(token, cursor) as stream:
+            assert receive(stream) == row
+        print("PASS: authenticated event stream sees CLI writes and resumes by sequence")
         sync()
         apply(db, dict(op="edit",id=note,rev=1,text="云"))
         apply(peer,dict(op="edit",id=note,rev=1,text="本机"))
@@ -232,7 +255,10 @@ with tempfile.TemporaryDirectory() as tmp:
         sync_links(expect_failure=True)
         assert not any(r["link"]==new_link for r in query(db,"links",id=note))
         print("PASS: two-way exact PDF locations, missing and mismatched originals rejected")
-        run(PROGRESS, registry, "revoke", "desktop")
+        last = query(db, "timeline")[-1]["seq"]
+        with events(token, last) as stream:
+            run(PROGRESS, registry, "revoke", "desktop")
+            assert stream.readline() == b""
         assert status(token) == 401
         print("PASS: live server denied progress-only and revoked devices")
 

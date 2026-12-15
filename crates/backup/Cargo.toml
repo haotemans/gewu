@@ -1,0 +1,13 @@
+[package]
+name = "gewu-backup"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-storage = { path = "../storage" }
+rusqlite = { workspace = true, features = ["backup"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+tempfile = "3"
+zstd = "0.13"

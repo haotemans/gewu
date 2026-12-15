@@ -1,0 +1,13 @@
+[package]
+name = "gewu-server-host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-engine = { path = "../../crates/engine", features = ["server"] }
+gewu-identity = { path = "../../crates/identity" }
+serde_json.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
+async-stream = "0.3"
