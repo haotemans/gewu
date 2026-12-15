@@ -127,3 +127,44 @@ test("restore a local checkpoint to a new note without editing the source", asyn
   expect(action).toBe("publish,old,7,true,a");
   expect(app.texts()).toContain("求导（恢复副本）");
 });
+
+test("pair a PDF and a note, then close only the PDF", async () => {
+  const book = { id: "a", book: "a", title: "微积分", kind: "book", rev: 1 };
+  const file = { id: "f", book: "a", title: "paper.pdf", kind: "file", rev: 1 };
+  const note = { id: "n", book: "a", title: "推导笔记", kind: "note", rev: 1 };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: {
+        body: {
+          cursor: "0",
+          books: [book],
+          items: [file, note],
+          drafts: [],
+          plan: [],
+          progress: { attempts: 0, earned: 0, possible: 0 },
+        },
+      },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        const d = req.id === "f" ? file : note;
+        return { body: req.op === "links" ? [] : { ...d, content: { kind: d.kind, text: "原笔记" } } };
+      },
+      ["POST " + endpoint + "page"]: {
+        body: { index: 0, pages: 2, width: 612, height: 792, rotation: 0, words: [], src: "" },
+      },
+    },
+  });
+  await app.waitFor("paper.pdf");
+  await app.press("paper.pdf");
+  await app.waitFor("并排写作");
+  await app.press("推导笔记 >> nth=1");
+  await app.waitFor("结束分屏");
+  await app.press("结束分屏");
+  await app.waitFor("引用 0");
+  expect(app.texts()).toContain("推导笔记");
+});

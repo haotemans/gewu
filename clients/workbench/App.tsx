@@ -276,27 +276,31 @@ function App() {
         void checkpoint();
       }, autosaveMs);
   }
+  async function publishNote() {
+    if (!dirty()) return;
+    clearTimer();
+    await checkpoint();
+    if (!saved || persisted !== body()) throw Error("无法写入草稿，请先复制正文，检查本地服务与磁盘空间");
+    const d = note()!;
+    // Force a fresh checkpoint on retry if another window consumed it.
+    persisted = undefined;
+    const result = await api.publish(
+      slot,
+      saved,
+      conflict(),
+      books().some((b) => b.id === d.book) ? d.book : scope(),
+    );
+    const copy = conflict();
+    resetDraft();
+    note.set({ ...d, id: result.id, rev: result.rev, book: result.book });
+    if (copy) await read(note()!);
+  }
   function save() {
     if (!dirty()) return;
     safe(async () => {
       publishing.set(true);
-      clearTimer();
       try {
-        await checkpoint();
-        if (!saved || persisted !== body()) throw Error("无法写入草稿，请先复制正文，检查本地服务与磁盘空间");
-        const d = note()!;
-        // Force a fresh checkpoint on retry if another window consumed it.
-        persisted = undefined;
-        const result = await api.publish(
-          slot,
-          saved,
-          conflict(),
-          books().some((b) => b.id === d.book) ? d.book : scope(),
-        );
-        const copy = conflict();
-        resetDraft();
-        note.set({ ...d, id: result.id, rev: result.rev, book: result.book });
-        if (copy) await read(note()!);
+        await publishNote();
         await refresh();
       } finally {
         publishing.set(false);
@@ -407,11 +411,59 @@ function App() {
       .map((w, i, a) => (i ? (a[i - 1].line === w.line ? " " : "\n") : "") + w.text)
       .join("");
   let request = "";
+  const pinned = signal<Doc | undefined>(undefined),
+    ratio = signal(0.5);
+  const paired = () => mode() === "阅读" && !!pinned() && !!page();
+  const singlePage = () => !!page() && !paired();
+  function pair(target: Doc) {
+    if (!leave() || !page()) return;
+    safe(() => read(target, undefined, false, note()));
+  }
+  function unpin() {
+    if (busy()) return;
+    page.set(undefined);
+    pinned.set(undefined);
+    pick(-1);
+  }
+  function appendSelection() {
+    if (!range().length || !paired()) return;
+    if (conflict()) {
+      error.set("请先将冲突的笔记另存为副本");
+      return;
+    }
+    if (selectedWords().length > 1024) {
+      error.set("单条引用最多选择 1024 个词块");
+      return;
+    }
+    safe(async () => {
+      publishing.set(true);
+      try {
+        const hasEdits = dirty();
+        await publishNote();
+        const link = request;
+        try {
+          await reader.cite(pinned()!.id, page()!, first(), last(), note()!, link);
+        } catch (e) {
+          if (hasEdits) throw Error("正文已保存，引用尚未确认。请检查后重试。" + String(e));
+          throw e;
+        }
+        pick(-1);
+        await refresh();
+        rendered.set(true);
+        focusLink.set(link);
+        anchor.set(await reader.resolve(link));
+      } finally {
+        publishing.set(false);
+      }
+    });
+  }
   function pick(i: number) {
+    if (i >= 0 && busy()) return;
+    if (paired()) focusLink.set("");
     anchor.set(undefined);
     range.set(i < 0 ? [] : range().length === 1 ? [range()[0], i] : [i]);
     request = crypto.randomUUID();
-    if (i >= 0 && studio() !== "文档引用") {
+    if (i >= 0 && !paired() && studio() !== "文档引用") {
       studio.set("文档引用");
       if (!narrow()) showR.set(true);
     }
@@ -420,7 +472,7 @@ function App() {
     const p = page();
     if (!p || p.index + delta < 0 || p.index + delta >= p.pages) return;
     safe(async () => {
-      const next = await reader.page(note()!.id, p.index + delta);
+      const next = await reader.page((paired() ? pinned()! : note()!).id, p.index + delta);
       pick(-1);
       page.set(next);
     });
@@ -463,6 +515,17 @@ function App() {
     ].filter((x) => x.value.trim());
   }
   function jump(c: Citation) {
+    if (!busy() && paired() && c.active && c.source === pinned()?.id) {
+      safe(async () => {
+        const loc = await reader.resolve(c.link);
+        const next = await reader.page(c.source, loc.page_index);
+        pick(-1);
+        page.set(next);
+        anchor.set(loc);
+        focusLink.set(c.link);
+      });
+      return;
+    }
     if (!leave()) return;
     if (!c.active) {
       error.set("引用来源已移动或归档");
@@ -490,7 +553,7 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc, loc?: Location, render = false) {
+  async function read(d: Doc, loc?: Location, render = false, beside?: Doc) {
     const v = await api.get(d.id);
     let text = v.content.text;
     const citations = await reader.links(d.id);
@@ -521,6 +584,12 @@ function App() {
     focusLink.set("");
     links.set(citations);
     rendered.set(render);
+    pinned.set(beside);
+    if (beside) {
+      studio.set("");
+      mode.set("阅读");
+      return;
+    }
     range.set([]);
     anchor.set(loc);
     page.set(pdf);
@@ -726,6 +795,26 @@ function App() {
     }
     studio.set(tools[i]);
   }
+  function Divider() {
+    let start = 0,
+      initial = 0;
+    return (
+      <View
+        style={{ width: 14, alignItems: "center", justifyContent: "center" }}
+        hoverStyle={{ backgroundColor: pale }}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={(e) => {
+          start = e.pageX;
+          initial = ratio();
+        }}
+        onResponderMove={(e) =>
+          ratio.set(Math.max(0.42, Math.min(0.58, initial + (e.pageX - start) / (width() - 46))))
+        }
+      >
+        <View style={{ width: 4, height: 42, borderRadius: 2, backgroundColor: "#ccd0e4" }} />
+      </View>
+    );
+  }
   function Grip(p: { right: boolean }) {
     let x = 0,
       initial = 0;
@@ -757,8 +846,8 @@ function App() {
     });
   }
   const narrow = () => width() < 930;
-  const leftOn = () => showL() && (!narrow() || !showR()),
-    rightOn = () => showR() && (!narrow() || !showL());
+  const leftOn = () => !paired() && showL() && (!narrow() || !showR()),
+    rightOn = () => !paired() && showR() && (!narrow() || !showL());
   const solo = () => width() < 640 && (leftOn() || rightOn());
   const suggestions = () =>
     archived()
@@ -842,7 +931,7 @@ function App() {
           </Text>
           <View style={{ width: 8 }} />
         </If>
-        <If when={!leftOn()}>
+        <If when={!paired() && !leftOn()}>
           <Button
             icon="panel-left"
             action={() => {
@@ -851,7 +940,7 @@ function App() {
             }}
           />
         </If>
-        <If when={!rightOn()}>
+        <If when={!paired() && !rightOn()}>
           <Button
             icon="panel-right"
             action={() => {
@@ -1002,11 +1091,42 @@ function App() {
           </View>
           <Grip right={false} />
         </If>
+        <If when={paired() && !narrow()}>
+          <View style={{ ...panel, width: (width() - 46) * ratio() }}>
+            <View style={h}>
+              <Icon name="book-open" color={violet} size={21} />
+              <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
+              <Button icon="x" label="结束分屏" action={unpin} />
+            </View>
+            <View style={{ flex: 1, paddingHorizontal: 18, paddingBottom: 18, gap: 12 }}>
+              <Paper page={page()!} highlights={highlights()} pick={pick} />
+              <Text style={{ ...small, color: range().length ? ink : muted }}>
+                {excerpt().replace(/\s+/g, " ").slice(0, 64) ||
+                  (page()?.words.length ? "依次点击首词和末词，选取要引用的文字" : "本页只读")}
+              </Text>
+              <View style={row}>
+                <Button icon="minus" action={() => navigate(-1)} />
+                <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
+                <Button icon="plus" action={() => navigate(1)} />
+                <View style={{ flex: 1 }} />
+                <If when={range().length > 0}>
+                  <Button
+                    primary
+                    icon="pencil-line"
+                    label={dirty() ? "保存并引用" : "引用到笔记"}
+                    action={appendSelection}
+                  />
+                </If>
+              </View>
+            </View>
+          </View>
+          <Divider />
+        </If>
         <If when={!solo()}>
           <View style={{ ...panel, flex: 1 }}>
             <View style={h}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
-              <Text style={title}>{mode() || "对话"}</Text>
+              <Text style={title}>{paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
               <If when={mode() === "阅读" && note()?.kind === "note"}>
                 <Button
@@ -1014,7 +1134,12 @@ function App() {
                   label={rendered() ? "编辑" : "预览"}
                   action={() => rendered.set(!rendered())}
                 />
-                <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
+                <If when={!paired()}>
+                  <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
+                </If>
+                <If when={paired() && narrow()}>
+                  <Button icon="x" label="结束分屏" action={unpin} />
+                </If>
               </If>
               <If when={threads().length > 0 && !mode()}>
                 <Button icon="clock" action={() => form("对话历史")} />
@@ -1245,7 +1370,7 @@ function App() {
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>
                 <If
-                  when={!!page()}
+                  when={singlePage()}
                   else={
                     <If
                       when={rendered() && note()?.kind === "note"}
@@ -1253,7 +1378,7 @@ function App() {
                         <Input
                           multiline
                           style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                          readonly={publishing() || note()?.kind !== "note"}
+                          readonly={busy() || publishing() || note()?.kind !== "note"}
                           value={body()}
                           onChange={(e) => edited(e.value)}
                           placeholder="开始写 Markdown…"
@@ -1380,7 +1505,7 @@ function App() {
             <Scroll style={{ flex: 1 }}>
               <View style={{ paddingHorizontal: 18, gap: 13, paddingBottom: 16 }}>
                 <If when={studio() === "文档引用" && mode() === "阅读"}>
-                  <If when={!!page()}>
+                  <If when={singlePage()}>
                     <Text style={small}>
                       {page()?.rotation
                         ? "旋转页暂不支持选词"
@@ -1406,7 +1531,16 @@ function App() {
                       </Each>
                     </If>
                   </If>
-                  <Text style={title}>{page() ? "引用此文的笔记" : "原文定位"}</Text>
+                  <If when={singlePage() && !range().length && width() >= 930}>
+                    <Text style={title}>并排写作</Text>
+                    <Each
+                      of={docs().filter((d) => d.kind === "note" && d.book === note()?.book)}
+                      key={(d) => d.id}
+                    >
+                      {(d) => <Button icon="panel-right" label={d().title} action={() => pair(d())} />}
+                    </Each>
+                  </If>
+                  <Text style={title}>{singlePage() ? "引用此文的笔记" : "原文定位"}</Text>
                   <If when={!links().length}>
                     <Text style={small}>暂无引用</Text>
                   </If>
@@ -1419,7 +1553,10 @@ function App() {
                         hoverStyle={{ backgroundColor: "#e4e1ff" }}
                       >
                         <Text style={{ ...small, color: violet }}>
-                          {(page() ? c().noteTitle : c().sourceTitle) + " · 第 " + (c().page + 1) + " 页"}
+                          {(singlePage() ? c().noteTitle : c().sourceTitle) +
+                            " · 第 " +
+                            (c().page + 1) +
+                            " 页"}
                         </Text>
                         <Text style={{ fontSize: 14, color: ink, lineHeight: 22 }}>
                           {c().active ? c().quote : "来源已失效"}
