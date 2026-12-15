@@ -68,9 +68,42 @@ pub(super) fn annotate(
 }
 pub(super) fn annotations(db: &Connection, id: Uuid) -> Result<Value> {
     let d = document(db, id, None)?;
-    let mut s =
-        db.prepare("SELECT id,rev,part,quote,comment FROM annotations WHERE doc=? ORDER BY rowid")?;
-    let rows=s.query_map([id.to_string()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"rev":r.get::<_,i64>(1)?,"stale":r.get::<_,i64>(1)?!=d.rev,"part":r.get::<_,usize>(2)?,"quote":r.get::<_,String>(3)?,"comment":r.get::<_,String>(4)?})))?;
+    // Re-extraction can change a file's indexed parts without changing d.rev.
+    // Check the original part (not another matching part) without fetching its
+    // entire body across SQLite for every annotation.
+    let mut s = db.prepare(
+        "SELECT a.id,a.rev,a.part,a.quote,a.comment,COALESCE(instr(e.body,a.quote),0)>0
+         FROM annotations a LEFT JOIN extracted e
+             ON e.doc=a.doc AND e.part=a.part AND a.rev=?2 AND ?3
+         WHERE a.doc=?1 ORDER BY a.rowid",
+    )?;
+    let rows = s.query_map(
+        params![
+            id.to_string(),
+            d.rev,
+            matches!(d.content, Content::File { .. })
+        ],
+        |r| {
+            let rev: i64 = r.get(1)?;
+            let part: usize = r.get(2)?;
+            let quote: String = r.get(3)?;
+            let retained = rev == d.rev
+                && !quote.trim().is_empty()
+                && match &d.content {
+                    Content::Note { text } => part == 0 && text.contains(&quote),
+                    Content::File { .. } => r.get(5)?,
+                    _ => false,
+                };
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "rev": rev,
+                "stale": !retained,
+                "part": part,
+                "quote": quote,
+                "comment": r.get::<_, String>(4)?,
+            }))
+        },
+    )?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
