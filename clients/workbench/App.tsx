@@ -1,7 +1,8 @@
-import { mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
 import { Input } from "nsh/base";
 import {
   api,
+  SessionChanged,
   query,
   run,
   type Doc,
@@ -67,7 +68,7 @@ function App() {
     right = signal(338),
     showL = signal(true),
     showR = signal(true);
-  const config = signal<Config>({ model: null, demo: false }),
+  const config = signal<Config>({ model: null, demo: false, session: "" }),
     books = signal<Doc[]>([]),
     book = signal<Doc | undefined>(undefined),
     docs = signal<Doc[]>([]),
@@ -104,6 +105,7 @@ function App() {
     arr.includes(id) ? arr.filter((v) => v !== id) : [...arr, id];
   const safe = async (fn: () => Promise<void>) => {
     if (busy()) return;
+    generation++;
     busy.set(true);
     error.set("");
     try {
@@ -121,25 +123,93 @@ function App() {
     }
     return true;
   };
+  const conflict = signal(false),
+    connection = signal("");
+  let cursor = "",
+    generation = 0;
+  const stop = new AbortController();
+  cleanup(() => stop.abort());
   async function refresh(reset = false) {
-    const id = scope();
-    const [all, list, plan, stats] = await Promise.all([
-      api.list(),
-      api.list(id, "", archived()),
-      query<Activity[]>("schedule", { book: id }),
-      query<Progress>("progress", { book: id }),
-    ]);
-    drafts.set(id ? await query<Draft[]>("drafts", { book: id }) : []);
+    const token = ++generation;
+    const id = scope(),
+      opened = mode() === "阅读" ? note() : undefined;
+    const snapshot = await api.snapshot(id, archived(), opened?.id);
+    // A newer foreground operation takes precedence over a late response.
+    if (stop.signal.aborted || token !== generation) return;
+    const { books: all, items, plan, progress: stats, document: v } = snapshot;
+    const active = all.find((b) => b.id === id);
+    if (id && !active) {
+      parent.set(undefined);
+      studio.set("");
+      question.set("");
+      if (!dirty()) mode.set("");
+      error.set("当前笔记本已归档，已返回全部笔记本");
+    }
+    book.set(active);
+    if (opened && mode() === "阅读" && opened.id === note()?.id && v) {
+      const removed = v.archived || v.book !== opened.book || !all.some((b) => b.id === v.book);
+      if (dirty()) {
+        if (removed || opened.rev !== v.rev) conflict.set(true);
+      } else if (removed) {
+        mode.set("");
+        note.set(undefined);
+        error.set("资料已移动或归档");
+      } else if (v.rev !== opened.rev) {
+        note.set({ ...v, kind: v.content.kind });
+        if (v.content.kind === "note") body.set(v.content.text);
+      }
+    }
+    drafts.set(snapshot.drafts);
     books.set(all);
+    const list = items ?? all;
     threads.set(list.filter((d) => d.kind === "chat"));
     docs.set(list.filter((d) => ["book", "note", "file"].includes(d.kind)));
     activities.set(plan);
     progress.set(stats);
+    const previous = new Set(chosen());
     chosen.set(
       docs()
-        .filter((d) => reset || chosen().includes(d.id))
+        .filter((d) => reset || previous.has(d.id))
         .map((d) => d.id),
     );
+    cursor = snapshot.cursor;
+  }
+  async function follow() {
+    let delay = 500;
+    while (!stop.signal.aborted) {
+      try {
+        const after = cursor;
+        const next = await api.changes(after, stop.signal);
+        if (stop.signal.aborted) return;
+        if (next.cursor !== after && after === cursor) {
+          while (busy() && !stop.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 150));
+          if (!stop.signal.aborted && cursor === after) await refresh();
+        }
+        connection.set("");
+        delay = 500;
+      } catch (e) {
+        if (stop.signal.aborted) return;
+        if (e instanceof SessionChanged) {
+          connection.set(e.message);
+          return;
+        }
+        connection.set("与本地服务连接中断，正在重试…");
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(10000, delay * 2);
+      }
+    }
+  }
+  function saveCopy() {
+    safe(async () => {
+      const d = note()!,
+        text = body();
+      if (!books().some((b) => b.id === d.book)) throw Error("原笔记本已归档，请先复制正文或恢复笔记本");
+      const copy = await api.create(d.title + "（本地副本）", d.book, text);
+      note.set({ ...d, id: copy.id, rev: copy.rev, title: d.title + "（本地副本）" });
+      dirty.set(body() !== text);
+      conflict.set(false);
+      await refresh();
+    });
   }
   function change(d?: Doc) {
     if (!leave()) return;
@@ -157,6 +227,7 @@ function App() {
     config.set(await api.status());
     if (config().demo) book.set((await api.list())[0]);
     await refresh(true);
+    if (config().session) void follow();
   });
   function form(m: string) {
     if (!leave()) return;
@@ -178,6 +249,7 @@ function App() {
       }
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
     }
+    conflict.set(false);
     note.set({ ...v, kind: v.content.kind });
     body.set(text);
     dirty.set(false);
@@ -364,7 +436,14 @@ function App() {
       studio.set("");
     });
   }
-  const filtered = signal<Activity[]>([]);
+  function filtered() {
+    const i = tools.indexOf(studio());
+    return activities().filter((a) => {
+      if (["locked", "check_source"].includes(a.step)) return false;
+      if (i === 0 || i === 1) return (a.kind === "flashcard") === (i === 1);
+      return i !== 3 || (!!a.attempts && !a.streak);
+    });
+  }
   function tool(i: number) {
     if (i === 4 || i === 5) {
       if (archived()) {
@@ -379,14 +458,7 @@ function App() {
       else studio.set(tools[i]);
       return;
     }
-    safe(async () => {
-      const list = activities().filter((a) => !["locked", "check_source"].includes(a.step));
-      if (i < 2) {
-        const types = await Promise.all(list.map((a) => query<Exercise>("activity", { id: a.id })));
-        filtered.set(list.filter((_, j) => (types[j].exercise.kind === "flashcard") === (i === 1)));
-      } else filtered.set(i === 3 ? list.filter((a) => a.attempts && !a.streak) : list);
-      studio.set(tools[i]);
-    });
+    studio.set(tools[i]);
   }
   function Grip(p: { right: boolean }) {
     let x = 0,
@@ -524,6 +596,9 @@ function App() {
         </If>
         <Button icon="settings" action={() => form("工作空间设置")} />
       </View>
+      <If when={!!connection()}>
+        <Text style={{ padding: 10, color: "#a34c41" }}>{connection()}</Text>
+      </If>
       <If when={!!error()}>
         <View
           style={{
@@ -870,6 +945,9 @@ function App() {
             >
               <View style={{ flex: 1, padding: 24, gap: 18 }}>
                 <Text style={{ ...title, fontSize: 25 }}>{note()?.title}</Text>
+                <If when={conflict()}>
+                  <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
+                </If>
                 <Input
                   multiline
                   style={{ ...field, lineHeight: 27, fontSize: 16 }}
@@ -902,7 +980,12 @@ function App() {
                     />
                   </If>
                   <If when={note()?.kind === "note"}>
-                    <Button primary icon="save" label="保存" action={save} />
+                    <Button
+                      primary
+                      icon="save"
+                      label={conflict() ? "另存副本" : "保存"}
+                      action={() => (conflict() ? saveCopy() : save())}
+                    />
                   </If>
                 </View>
               </View>

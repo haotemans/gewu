@@ -10,11 +10,13 @@ use gewu_engine::{Change, Command, Content, Engine, Query, Request, Result, Uuid
 use serde_json::{Value, json};
 use std::{env, path::PathBuf};
 use tower_http::services::ServeDir;
+mod changes;
 mod sample;
 const HOST: &str = "127.0.0.1:8792";
 
 #[derive(Clone)]
 struct App {
+    feed: changes::Feed,
     path: PathBuf,
     demo: bool,
     model: Option<String>,
@@ -26,9 +28,24 @@ fn client(headers: &HeaderMap) -> bool {
         && (get("origin").is_none() || get("origin") == Some("http://127.0.0.1:8792"))
         && !headers.contains_key("x-forwarded-for")
 }
+fn authorize(app: &App, h: &HeaderMap) -> std::result::Result<(), StatusCode> {
+    if !client(h) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    // A newly started host on the same port may serve a different database.
+    if h.get("x-gewu-session")
+        .is_some_and(|id| id != app.feed.session.as_str())
+    {
+        return Err(StatusCode::PRECONDITION_FAILED);
+    }
+    Ok(())
+}
 fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
-        return Ok(json!({"demo":app.demo,"model":app.model}));
+        return Ok(json!({"demo":app.demo,"model":app.model,"session":app.feed.session}));
+    }
+    if op == "snapshot" {
+        return app.feed.snapshot(serde_json::from_slice(&body)?);
     }
     let mut engine = Engine::open(app.path)?;
     match op {
@@ -134,8 +151,9 @@ async fn ask(app: App, body: Bytes) -> Result<Value> {
 }
 type Reply = std::result::Result<Json<Value>, StatusCode>;
 async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
-    if !client(&h) {
-        return Err(StatusCode::FORBIDDEN);
+    authorize(&app, &h)?;
+    if op == "changes" {
+        return app.feed.wait(body).await;
     }
     let result = tokio::task::spawn_blocking(move || {
         #[cfg(feature = "ai")]
@@ -157,9 +175,7 @@ async fn import(
     h: HeaderMap,
     bytes: Bytes,
 ) -> Reply {
-    if !client(&h) {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    authorize(&app, &h)?;
     tokio::task::spawn_blocking(move || -> Result<_> {
         let mut e = Engine::open(app.path)?;
         let id = Uuid::new_v4();
@@ -183,7 +199,7 @@ async fn main() -> Result<()> {
     if demo && !path.exists() {
         sample::seed(&mut Engine::open(&path)?)?;
     }
-    drop(Engine::open(&path)?);
+    let feed = changes::Feed::start(Engine::open(&path)?)?;
     let model = if cfg!(feature = "ai") {
         env::var("GEWU_MODEL").ok().filter(|s| !s.is_empty())
     } else {
@@ -195,7 +211,12 @@ async fn main() -> Result<()> {
             "/ui/import/{book}/{title}",
             post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
-        .with_state(App { path, demo, model });
+        .with_state(App {
+            path,
+            demo,
+            model,
+            feed,
+        });
     if let Some(i) = args.iter().position(|v| v == "--web") {
         let dir = PathBuf::from(args.get(i + 1).ok_or("missing web directory")?);
         if !dir.join("index.html").is_file() {
@@ -245,6 +266,7 @@ mod tests {
     fn sample_books_notes_and_progress() -> Result<()> {
         let path = env::temp_dir().join(format!("gewu-{}.sqlite", Uuid::new_v4()));
         let app = App {
+            feed: changes::Feed::start(Engine::open(&path)?)?,
             path: path.clone(),
             demo: true,
             model: None,
@@ -257,6 +279,8 @@ mod tests {
         let notes = call("list", json!({"book":book}))?;
         assert_eq!(notes[0]["kind"], "note");
         let plan = call("query", json!({"op":"schedule","book":book}))?;
+        assert_eq!(plan[0]["kind"], "fill");
+        assert!(plan[0].get("accepted").is_none());
         let cmd = json!({"op":"submit","activity":plan[0]["id"],"reply":"4"});
         assert_eq!(
             call("run", json!({"request":Uuid::new_v4(),"command":cmd}))?["correct"],
@@ -268,6 +292,22 @@ mod tests {
                 1
             );
         }
+        let snapshot = call("snapshot", json!({"book":book,"opened":notes[0]["id"]}))?;
+        assert_eq!(snapshot["items"], notes);
+        assert_eq!(snapshot["document"]["title"], notes[0]["title"]);
+        assert_eq!(snapshot["progress"]["earned"], 1);
+        assert_eq!(
+            snapshot["cursor"],
+            Engine::open(&path)?.event_cursor()?.to_string()
+        );
+        let mut h = HeaderMap::new();
+        h.insert("host", HOST.parse().unwrap());
+        h.insert("x-gewu-client", "workbench".parse().unwrap());
+        h.insert("x-gewu-session", app.feed.session.parse().unwrap());
+        assert!(authorize(&app, &h).is_ok());
+        h.insert("x-gewu-session", "old-window".parse().unwrap());
+        assert_eq!(authorize(&app, &h), Err(StatusCode::PRECONDITION_FAILED));
+        drop(app);
         std::fs::remove_file(path)?;
         Ok(())
     }

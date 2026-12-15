@@ -204,3 +204,50 @@ impl Engine {
         })
     }
 }
+
+impl Engine {
+    /// High-water mark in this workspace's durable command journal.
+    pub fn event_cursor(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?)
+    }
+
+    /// The first SELECT pins the WAL snapshot. Anything committed later will
+    /// have a greater cursor, including changes made during the initial load.
+    pub fn workspace_snapshot(
+        &self,
+        book: Option<Uuid>,
+        archived: bool,
+        opened: Option<Uuid>,
+    ) -> Result<Value> {
+        let tx = self.db.unchecked_transaction()?;
+        let cursor = self.event_cursor()?.to_string();
+        let books = gewu_storage::views::headers(&tx, None, false)?;
+        let active = book.filter(|id| {
+            books
+                .as_array()
+                .is_some_and(|items| items.iter().any(|b| b["id"] == id.to_string()))
+        });
+        let items = if active.is_none() && !archived {
+            Value::Null
+        } else {
+            gewu_storage::views::headers(&tx, active, archived)?
+        };
+        let drafts = if let Some(id) = active {
+            self.query(Query::Drafts { book: id })?
+        } else {
+            json!([])
+        };
+        let plan = self.query(Query::Schedule { book: active })?;
+        let progress = self.query(Query::Progress { book: active })?;
+        let document = opened
+            .map(|id| self.query(Query::Get { id, version: None }))
+            .transpose()?;
+        tx.commit()?;
+        Ok(
+            json!({"cursor":cursor,"books":books,"items":items,"drafts":drafts,
+                   "plan":plan,"progress":progress,"document":document}),
+        )
+    }
+}

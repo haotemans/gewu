@@ -276,7 +276,8 @@ pub fn schedule(db: &Connection, book: Option<Uuid>, limit: usize) -> Result<Val
     let mut stmt=db.prepare("SELECT a.id,a.topic,a.book,s.total,s.earned,s.streak,s.due,
         CASE WHEN h.archived OR h.rev!=a.rev OR h.book!=a.book THEN 'check_source'
              WHEN a.requires IS NOT NULL AND coalesce(p.streak,0)<2 THEN 'locked'
-             WHEN s.due IS NULL THEN 'practice' WHEN s.due<=unixepoch() THEN 'review' ELSE 'scheduled' END AS step
+             WHEN s.due IS NULL THEN 'practice' WHEN s.due<=unixepoch() THEN 'review' ELSE 'scheduled' END AS step,
+        json_extract(a.data,'$.exercise.kind')
         FROM activities a JOIN heads h ON a.source=h.id JOIN heads b ON b.id=a.book AND NOT b.archived
         LEFT JOIN skills s ON s.book=a.book AND s.topic=a.topic
         LEFT JOIN skills p ON p.book=a.book AND p.topic=a.requires
@@ -285,7 +286,7 @@ pub fn schedule(db: &Connection, book: Option<Uuid>, limit: usize) -> Result<Val
     let rows=stmt.query_map(params![book.map(|v|v.to_string()),limit],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"topic":r.get::<_,String>(1)?,"book":r.get::<_,String>(2)?,
         "attempts":r.get::<_,Option<i64>>(3)?.unwrap_or(0),"earned":r.get::<_,Option<i64>>(4)?.unwrap_or(0),
-        "streak":r.get::<_,Option<i64>>(5)?.unwrap_or(0),"due":r.get::<_,Option<i64>>(6)?,"step":r.get::<_,String>(7)?
+        "streak":r.get::<_,Option<i64>>(5)?.unwrap_or(0),"due":r.get::<_,Option<i64>>(6)?,"step":r.get::<_,String>(7)?,"kind":r.get::<_,String>(8)?
     })))?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }

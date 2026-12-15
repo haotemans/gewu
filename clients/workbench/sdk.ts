@@ -3,27 +3,42 @@ export type RecordDoc = Doc & { content: { kind: string; text: string; prompt: s
 export type Activity = {
   id: string;
   topic: string;
+  kind: string;
   step: string;
   book: string;
   streak: number;
   attempts: number;
 };
 export type Progress = { attempts: number; earned: number; possible: number };
-export type Config = { model: string | null; demo: boolean };
+export type Config = { model: string | null; demo: boolean; session: string };
+export type Snapshot = {
+  cursor: string;
+  books: Doc[];
+  items: Doc[] | null;
+  drafts: Draft[];
+  plan: Activity[];
+  progress: Progress;
+  document: (RecordDoc & { archived: boolean }) | null;
+};
+export class SessionChanged extends Error {}
+let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
 export type Part = { part: number; label: string; text: string };
 export type Answer = { correct: boolean; answer: unknown; explanation: string };
 export const endpoint = "http://127.0.0.1:8792/ui/";
-async function post<T>(op: string, body: unknown, file?: File): Promise<T> {
+async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSignal): Promise<T> {
   const res = await fetch(endpoint + op, {
     method: "POST",
+    signal,
     headers: {
+      ...(session ? { "x-gewu-session": session } : {}),
       "x-gewu-client": "workbench",
       "content-type": file ? "application/octet-stream" : "application/json",
     },
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
+  if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -37,7 +52,15 @@ export function run<T>(command: object, request = crypto.randomUUID()): Promise<
   return post<T>("run", { request, command });
 }
 export const api = {
-  status: () => post<Config>("status", {}),
+  async status() {
+    const status = await post<Config>("status", {});
+    session = status.session;
+    return status;
+  },
+  snapshot: (book?: string, archived = false, opened?: string) =>
+    post<Snapshot>("snapshot", { book, archived, opened }),
+  changes: (after: string, signal: AbortSignal) =>
+    post<{ cursor: string }>("changes", { after }, undefined, signal),
   list: (book?: string, text = "", archived = false) => post<Doc[]>("list", { book, text, archived }),
   get: (id: string) => query<RecordDoc>("get", { id }),
   apply: (change: object) => run<{ id: string; rev: number }>({ op: "apply", change }),

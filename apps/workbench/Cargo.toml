@@ -11,5 +11,5 @@ ai = ["gewu-engine/ai"]
 gewu-engine = { path = "../../crates/engine" }
 serde_json.workspace = true
 axum.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "time", "sync"] }
 tower-http = { version = "0.6", features = ["fs"] }
