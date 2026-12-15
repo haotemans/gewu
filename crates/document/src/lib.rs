@@ -67,6 +67,12 @@ pub enum Change {
         rev: i64,
         version: i64,
     },
+    /// Restore only the Markdown body; keep the current title and location.
+    RestoreNote {
+        id: Uuid,
+        rev: i64,
+        version: i64,
+    },
     Cite {
         id: Uuid,
         rev: i64,
@@ -84,6 +90,7 @@ impl Change {
             | Archive { id, .. }
             | Move { id, .. }
             | Restore { id, .. }
+            | RestoreNote { id, .. }
             | Cite { id, .. } => *id,
         }
     }

@@ -152,7 +152,7 @@ test("pair a PDF and a note, then close only the PDF", async () => {
       ["POST " + endpoint + "query"]: ({ body }) => {
         const req = JSON.parse(body!);
         const d = req.id === "f" ? file : note;
-        return { body: req.op === "links" ? [] : { ...d, content: { kind: d.kind, text: "原笔记" } } };
+        return { body: req.op === "links" || req.op === "history" ? [] : { ...d, content: { kind: d.kind, text: "原笔记" } } };
       },
       ["POST " + endpoint + "page"]: {
         body: { index: 0, pages: 2, width: 612, height: 792, rotation: 0, words: [], src: "" },
@@ -166,6 +166,12 @@ test("pair a PDF and a note, then close only the PDF", async () => {
   await app.waitFor("适宽");
   await app.press("适宽");
   await app.press("推导笔记");
+  await app.waitFor("结束分屏");
+  await app.press("历史");
+  await app.waitFor("还没有可比较的旧版本。");
+  expect(app.texts()).toContain("paper.pdf");
+  expect(app.texts()).toContain("1 / 2");
+  await app.press("返回笔记");
   await app.waitFor("结束分屏");
   await app.press("结束分屏");
   await app.waitFor("引用 0");
@@ -469,4 +475,74 @@ test("offer a separate copy when save observes a concurrent edit before the even
   await app.waitFor("原笔记（恢复副本）");
   expect(app.value("id:note-editor")).toBe("原版本地草稿");
   expect(publishes).toEqual([false, false, true]);
+});
+
+test("compare history without writing and require fresh confirmation after a concurrent edit", async () => {
+  const book = { id: "a", book: "a", title: "数学", kind: "book", rev: 1 };
+  let rev = 2;
+  const bodies: Record<number, string> = { 1: "原文", 2: "第二版" };
+  const doc = () => ({ id: "n", book: book.id, title: "导数笔记", kind: "note", rev });
+  const record = (version = rev) => ({
+    ...doc(), archived: false, rev: version, content: { kind: "note", text: bodies[version] },
+  });
+  const writes: unknown[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: () => ({
+        body: { cursor: "0", books: [book], items: [doc()], drafts: [], plan: [],
+          progress: { attempts: 0, earned: 0, possible: 0 }, document: record() },
+      }),
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const q = JSON.parse(body!);
+        if (q.op === "links") return { body: [] };
+        if (q.op === "history") return { body: [2, 1].map((r) => ({ rev: r, created: null })) };
+        return { body: record(q.version) };
+      },
+      ["POST " + endpoint + "run"]: ({ body }) => {
+        const { command: { change } } = JSON.parse(body!);
+        writes.push(change);
+        if (rev !== change.rev) return { status: 409 };
+        bodies[++rev] = bodies[change.version];
+        return { body: { id: "n", rev } };
+      },
+    },
+  });
+  await app.waitFor("导数笔记");
+  await app.press("导数笔记");
+  await app.waitFor("版本 2");
+  await app.press("历史");
+  await app.waitFor("比较版本 1");
+  await app.press("比较版本 1");
+  await app.waitFor("历史正文 · 版本 1");
+  expect(app.value("id:history-current")).toBe("第二版");
+  expect(app.value("id:history-previous")).toBe("原文");
+  await app.press("恢复此正文");
+  await app.waitFor("确认恢复正文");
+  expect(writes).toEqual([]);
+  await app.press("取消恢复");
+  expect(app.count("确认恢复正文")).toBe(0);
+  await app.press("恢复此正文");
+  rev = 3;
+  bodies[3] = "其他窗口刚保存的正文";
+  await app.press("确认恢复正文");
+  await app.waitFor("Error: 当前笔记已有新版本，未恢复；请重新比较。");
+  expect(app.count("确认恢复正文")).toBe(0);
+  await app.press("比较版本 1");
+  await app.waitFor("比较基准 · 版本 3");
+  expect(app.value("id:history-current")).toBe("其他窗口刚保存的正文");
+  await app.press("恢复此正文");
+  await app.press("确认恢复正文");
+  await app.waitFor("版本 4");
+  expect(app.value("id:note-editor")).toBe("原文");
+  expect(writes).toEqual([
+    { op: "restore_note", id: "n", rev: 2, version: 1 },
+    { op: "restore_note", id: "n", rev: 3, version: 1 },
+  ]);
+  await app.type("id:note-editor", "草稿");
+  await app.press("历史");
+  await app.waitFor("请先保存或放弃编辑");
+  expect(app.value("id:note-editor")).toBe("原文草稿");
 });

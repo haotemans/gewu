@@ -17,6 +17,7 @@ import {
   run,
   type Recovery,
   type Doc,
+  type NoteVersion,
   type Activity,
   type Progress,
   type Answer,
@@ -354,6 +355,145 @@ function App() {
       }
     });
   }
+  const history = signal<{ id: string; rows: NoteVersion[]; more: boolean } | undefined>(undefined),
+    comparison = signal<{ base: number; version: number; current: string; previous: string } | undefined>(undefined),
+    confirmingRestore = signal(false);
+  const historyOpen = () => !!history() && history()?.id === note()?.id;
+  function closeHistory() {
+    history.set(undefined);
+    comparison.set(undefined);
+    confirmingRestore.set(false);
+  }
+  function openHistory() {
+    if (noteComposing || !leave()) return;
+    const d = note();
+    if (mode() !== "阅读" || d?.kind !== "note") return;
+    safe(async () => {
+      const rows = await api.history(d.id);
+      comparison.set(undefined);
+      confirmingRestore.set(false);
+      history.set({ id: d.id, rows, more: rows.length === 100 });
+    });
+  }
+  function moreHistory() {
+    const h = history();
+    if (!h?.more || !historyOpen()) return;
+    safe(async () => {
+      const rows = await api.history(h.id, h.rows[h.rows.length - 1].rev);
+      history.set({ ...h, rows: [...h.rows, ...rows], more: rows.length === 100 });
+    });
+  }
+  function compareVersion(version: number) {
+    const d = note();
+    if (!leave() || !historyOpen() || !d || version >= d.rev) return;
+    safe(async () => {
+      confirmingRestore.set(false);
+      comparison.set(undefined);
+      const [current, previous] = await Promise.all([api.get(d.id, d.rev), api.get(d.id, version)]);
+      if (current.content.kind !== "note" || previous.content.kind !== "note")
+        throw Error("无法比较非 Markdown 版本");
+      comparison.set({ base: d.rev, version, current: current.content.text, previous: previous.content.text });
+    });
+  }
+  function restoreVersion() {
+    const d = note(), c = comparison();
+    if (!historyOpen() || !d || !c || !leave() || c.current === c.previous) return;
+    if (d.rev !== c.base) {
+      confirmingRestore.set(false);
+      error.set("当前笔记已有新版本，请重新选择历史版本再比较。");
+      return;
+    }
+    if (!confirmingRestore()) {
+      confirmingRestore.set(true);
+      return;
+    }
+    safe(async () => {
+      confirmingRestore.set(false);
+      try {
+        await api.restoreNote(d.id, c.base, c.version);
+      } catch (e) {
+        const latest = await api.get(d.id).catch(() => undefined);
+        // Never silently rebase confirmation onto a newer version.
+        if (latest && (latest.rev !== c.base || latest.archived || latest.book !== d.book)) {
+          await refresh();
+          throw Error("当前笔记已有新版本，未恢复；请重新比较。");
+        }
+        throw e;
+      }
+      closeHistory();
+      try {
+        await refresh();
+      } catch {
+        throw Error("正文已恢复，但显示未刷新。请重新打开笔记。");
+      }
+    });
+  }
+  function historyPanel() {
+    return (
+      <View style={{ flex: 1, flexDirection: "column", gap: 10 }}>
+        <View style={row}>
+          <Text style={{ ...title, flex: 1 }}>版本历史</Text>
+          <Button icon="x" label="返回笔记" action={() => { if (!busy()) closeHistory(); }} />
+        </View>
+        <If when={!!comparison()}>
+          <View style={{ flex: 1, flexDirection: "column", gap: 8 }}>
+            <View style={{ flex: 1, gap: 10, flexDirection: !paired() && width() >= 1160 ? "row" : "column" }}>
+              <View style={{ flex: 1, flexDirection: "column", gap: 6, backgroundColor: "#f5f6fa", padding: 10, borderRadius: 10 }}>
+                <Text style={small}>{"比较基准 · 版本 " + comparison()?.base}</Text>
+                <Input multiline readonly testID="history-current" style={field} value={comparison()?.current ?? ""} />
+              </View>
+              <View style={{ flex: 1, flexDirection: "column", gap: 6, backgroundColor: "#f5f6fa", padding: 10, borderRadius: 10 }}>
+                <Text style={small}>{"历史正文 · 版本 " + comparison()?.version}</Text>
+                <Input multiline readonly testID="history-previous" style={field} value={comparison()?.previous ?? ""} />
+              </View>
+            </View>
+            <If when={note()?.rev !== comparison()?.base}>
+              <Text style={small}>当前笔记已有新版本，请重新选择后比较。</Text>
+            </If>
+            <If when={note()?.rev === comparison()?.base && comparison()?.current === comparison()?.previous}>
+              <Text style={small}>这两个版本的正文相同。</Text>
+            </If>
+            <If when={note()?.rev === comparison()?.base && comparison()?.current !== comparison()?.previous}>
+              <View style={{ gap: 5 }}>
+                <If when={confirmingRestore()}>
+                  <Text style={small}>仅恢复正文，会另建一个版本。标题、位置和所有旧版本保留。</Text>
+                </If>
+                <View style={{ ...row, justifyContent: "flex-end" }}>
+                  <If when={confirmingRestore()}>
+                    <Button icon="x" label="取消恢复" action={() => { if (!busy()) confirmingRestore.set(false); }} />
+                  </If>
+                  <Button
+                    icon="rotate-ccw"
+                    primary
+                    label={confirmingRestore() ? "确认恢复正文" : "恢复此正文"}
+                    action={restoreVersion}
+                  />
+                </View>
+              </View>
+            </If>
+          </View>
+        </If>
+        <Scroll style={comparison() ? { height: 116 } : { flex: 1 }}>
+          <View style={{ gap: 4 }}>
+            <If when={!history()?.rows.some((item) => item.rev < (note()?.rev ?? 0))}>
+              <Text style={small}>还没有可比较的旧版本。</Text>
+            </If>
+            <Each of={history()?.rows.filter((item) => item.rev < (note()?.rev ?? 0)) ?? []} key={(item) => item.rev}>
+              {(item) => (
+                <View style={{ ...row, backgroundColor: comparison()?.version === item().rev ? pale : "#ffffff" }}>
+                  <Button icon="clock" label={"比较版本 " + item().rev} action={() => compareVersion(item().rev)} />
+                  <Text style={small}>{item().created ? new Date(item().created! * 1000).toLocaleString() : ""}</Text>
+                </View>
+              )}
+            </Each>
+            <If when={!!history()?.more}>
+              <Button icon="plus" label="更早的版本" action={moreHistory} />
+            </If>
+          </View>
+        </Scroll>
+      </View>
+    );
+  }
   function recover(r: Recovery) {
     safe(async () => {
       const target = books().find((b) => b.id === r.book) ?? book();
@@ -642,6 +782,10 @@ function App() {
       error.set("单条引用最多选择 1024 个词块");
       return;
     }
+    if (historyOpen()) {
+      error.set("请先返回笔记再插入引用");
+      return;
+    }
     if (noteComposing) {
       error.set("请先确认正在输入的文字，再插入引用");
       return;
@@ -810,6 +954,7 @@ function App() {
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
     }
     resetDraft();
+    closeHistory();
     note.set({ ...v, kind: v.content.kind });
     body.set(text ?? "");
     focusLink.set("");
@@ -1595,7 +1740,8 @@ function App() {
               <If when={singlePage() && mode() === "阅读"}>
                 <FitButton />
               </If>
-              <If when={mode() === "阅读" && note()?.kind === "note"}>
+              <If when={mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
+                <Button icon="clock" label="历史" action={openHistory} />
                 <Button
                   icon="book-open"
                   label={rendered() ? "编辑" : "预览"}
@@ -1840,95 +1986,104 @@ function App() {
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>
                 <If
-                  when={singlePage()}
+                  when={historyOpen()}
                   else={
-                    <If
-                      when={rendered() && note()?.kind === "note"}
-                      else={
-                        <Input
-                          multiline
-                          testID="note-editor"
-                          ref={trackNoteEditor}
-                          onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
-                          onCompositionChange={(e) => { noteComposing = e.composing; }}
-                          style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                          readonly={busy() || publishing() || note()?.kind !== "note"}
-                          value={body()}
-                          onChange={(e) => edited(e.value)}
-                          placeholder="开始写 Markdown…"
-                        />
-                      }
-                    >
-                      <Scroll ref={previewScroll} style={{ flex: 1 }}>
-                        <View style={{ gap: 12 }}>
-                          <Each of={sections()}>
-                            {(section) => (
-                              <View
-                                testID={section().focus ? "focused-note-citation" : undefined}
-                                style={{
-                                  padding: section().focus ? 12 : 0,
-                                  backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
-                                  borderRadius: 10,
-                                }}
-                                onLayout={(e) => {
-                                  if (section().focus)
-                                    previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
-                                }}
-                              >
-                                <TextView
-                                  markdown={section().value}
-                                  options={{ math: true, html: false, images: false }}
-                                  selectable
-                                  links="report"
-                                  onLinkPress={(e) => followLink(e.url)}
-                                />
+                    <>
+                      <If
+                        when={singlePage()}
+                        else={
+                          <If
+                            when={rendered() && note()?.kind === "note"}
+                            else={
+                              <Input
+                                multiline
+                                testID="note-editor"
+                                ref={trackNoteEditor}
+                                onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
+                                onCompositionChange={(e) => { noteComposing = e.composing; }}
+                                style={{ ...field, lineHeight: 27, fontSize: 16 }}
+                                readonly={busy() || publishing() || note()?.kind !== "note"}
+                                value={body()}
+                                onChange={(e) => edited(e.value)}
+                                placeholder="开始写 Markdown…"
+                              />
+                            }
+                          >
+                            <Scroll ref={previewScroll} style={{ flex: 1 }}>
+                              <View style={{ gap: 12 }}>
+                                <Each of={sections()}>
+                                  {(section) => (
+                                    <View
+                                      testID={section().focus ? "focused-note-citation" : undefined}
+                                      style={{
+                                        padding: section().focus ? 12 : 0,
+                                        backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
+                                        borderRadius: 10,
+                                      }}
+                                      onLayout={(e) => {
+                                        if (section().focus)
+                                          previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
+                                      }}
+                                    >
+                                      <TextView
+                                        markdown={section().value}
+                                        options={{ math: true, html: false, images: false }}
+                                        selectable
+                                        links="report"
+                                        onLinkPress={(e) => followLink(e.url)}
+                                      />
+                                    </View>
+                                  )}
+                                </Each>
                               </View>
-                            )}
-                          </Each>
+                            </Scroll>
+                          </If>
+                        }
+                      >
+                        <Paper
+                          whole={wholePage()}
+                          locating={!!anchor()}
+                          page={page()!}
+                          highlights={highlights()}
+                          pick={pick}
+                        />
+                        <View style={{ ...row, justifyContent: "center" }}>
+                          <Button icon="minus" label="上一页" action={() => navigate(-1)} />
+                          <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
+                          <Button icon="plus" label="下一页" action={() => navigate(1)} />
+                          <Button primary icon="pencil-line" label="引用" action={showLinks} />
                         </View>
-                      </Scroll>
-                    </If>
+                      </If>
+                      <View style={row}>
+                        <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
+                        <If when={scope() === note()?.book}>
+                          <If when={books().length > 1}>
+                            <Button icon="folder-open" label="移动" action={() => form("移动到")} />
+                          </If>
+                          <Button
+                            icon="archive"
+                            label="归档"
+                            action={() => {
+                              if (!leave()) return;
+                              const d = note()!;
+                              safe(async () => {
+                                await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
+                                mode.set("");
+                                rememberReader();
+                                await refresh();
+                              });
+                            }}
+                          />
+                        </If>
+                        <If when={note()?.kind === "note"}>
+                          <Button primary icon="save" label={conflict() ? "另存副本" : "保存"} action={save} />
+                        </If>
+                      </View>
+                    </>
                   }
-                >
-                  <Paper
-                    whole={wholePage()}
-                    locating={!!anchor()}
-                    page={page()!}
-                    highlights={highlights()}
-                    pick={pick}
-                  />
-                  <View style={{ ...row, justifyContent: "center" }}>
-                    <Button icon="minus" label="上一页" action={() => navigate(-1)} />
-                    <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
-                    <Button icon="plus" label="下一页" action={() => navigate(1)} />
-                    <Button primary icon="pencil-line" label="引用" action={showLinks} />
-                  </View>
+>
+                  {historyPanel()}
                 </If>
-                <View style={row}>
-                  <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
-                  <If when={scope() === note()?.book}>
-                    <If when={books().length > 1}>
-                      <Button icon="folder-open" label="移动" action={() => form("移动到")} />
-                    </If>
-                    <Button
-                      icon="archive"
-                      label="归档"
-                      action={() => {
-                        if (!leave()) return;
-                        const d = note()!;
-                        safe(async () => {
-                          await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
-                          mode.set("");
-                          rememberReader();
-                          await refresh();
-                        });
-                      }}
-                    />
-                  </If>
-                  <If when={note()?.kind === "note"}>
-                    <Button primary icon="save" label={conflict() ? "另存副本" : "保存"} action={save} />
-                  </If>
-                </View>
               </View>
             </If>
             <If when={!archived() && ["", "新建对话", "本地检索", "对话"].includes(mode())}>

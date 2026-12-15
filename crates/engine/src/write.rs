@@ -79,6 +79,7 @@ pub(super) fn apply(db: &Connection, request: Uuid, c: Change) -> Result<Value> 
             | Move { rev, .. }
             | Rename { rev, .. }
             | Restore { rev, .. }
+            | RestoreNote { rev, .. }
             | Archive { rev, .. }
             | Cite { rev, .. } => *rev,
             _ => unreachable!(),
@@ -116,6 +117,16 @@ pub(super) fn apply(db: &Connection, request: Uuid, c: Change) -> Result<Value> 
             Restore { version, .. } => {
                 let old = document(db, id, Some(version))?;
                 d = Document { rev, ..old }
+            }
+            RestoreNote { version, .. } => {
+                note(&d)?;
+                if version >= rev {
+                    return Err("expected an earlier revision".into());
+                }
+                let old = document(db, id, Some(version))?;
+                d.content = Content::Note {
+                    text: note(&old)?.to_owned(),
+                };
             }
             Cite {
                 source, selection, ..

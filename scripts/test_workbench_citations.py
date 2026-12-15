@@ -54,6 +54,7 @@ def verify(args, root):
         assert all(value["content"]["text"].count(f"<!-- gewu:{link} -->") == 1 for link in links)
 
     with workbench(args.workbench, db, env) as token:
+        headers = credentials(token)
         assert query("get", token, id=note) == value
         found = query("links", token, id=note)
         assert {x["link"] for x in found if x["active"]} == set(links)
@@ -63,7 +64,47 @@ def verify(args, root):
         assert len(first["rects"]) == len(second["rects"]) >= 2, (first, second)
         assert first["rects"][0]["bottom"] > second["rects"][0]["top"]
         assert query("get", token, id=note) == value  # resolving never writes
+        def apply(change, request=None, status=200):
+            return expect("run", {"request": request or fresh(), "command": {
+                "op": "apply", "change": change,
+            }}, headers, status)
+
+        assert [x["rev"] for x in query("history", token, id=note)] == [4, 3, 2, 1]
+        assert [x["rev"] for x in query("history", token, id=note, before=3)] == [2, 1]
+        assert query("get", token, id=note, version=2)["content"]["text"] == draft
+        assert query("get", token, id=note) == value  # opening history never writes
+        change = dict(op="restore_note", id=note, rev=4, version=2)
+        request = fresh()
+        assert apply(change, request)["rev"] == 5
+        assert apply(change, request)["rev"] == 5  # retry cannot create a second revision
+        assert query("get", token, id=note)["content"]["text"] == draft
+        # Another process saved a new title and body after the user opened comparison.
+        for edit in [dict(op="rename", id=note, rev=5, title="现在的标题"),
+                     dict(op="edit", id=note, rev=6, text="其他窗口的正文")]:
+            cli(args.engine, db, env, "run", payload={
+                "request": fresh(), "command": {"op": "apply", "change": edit},
+            })
+        expect("checkpoint", dict(op="put", slot=slot, doc=note, rev=7,
+                                 generation=1, text="另一窗口未发布的草稿"), headers)
+        restore = dict(op="restore_note", id=note, rev=5, version=4)
+        apply(restore, status=409)
+        assert query("get", token, id=note)["content"]["text"] == "其他窗口的正文"
+        apply({**restore, "rev": 7, "version": 7}, status=409)
+        apply({**restore, "id": pdf, "rev": 1, "version": 0}, status=409)
+        assert apply({**restore, "rev": 7})["rev"] == 8
+        current = query("get", token, id=note)
+        assert current["title"] == "现在的标题" and current["book"] == book
+        assert current["content"] == value["content"]
+        assert query("get", token, id=note, version=7)["content"]["text"] == "其他窗口的正文"
+        assert query("resolve", token, link=links[0]) == first
+        assert query("resolve", token, link=links[1]) == second
+        assert expect("checkpoint", {"op": "list"}, headers)[0]["rev"] == 7
+
+    with workbench(args.workbench, db, env) as token:
+        assert query("get", token, id=note) == current
+        assert [x["rev"] for x in query("history", token, id=note)] == list(range(8, 0, -1))
     print("PASS paired citations: save draft, separate same-page locations, replay, restart, read-only jump")
+    print("PASS note history: read-only compare, new restore revision, stale-write rejection, intact drafts and citation anchors")
 
 
 if __name__ == "__main__":

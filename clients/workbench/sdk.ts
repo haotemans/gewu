@@ -3,6 +3,7 @@ export type RecordDoc = Doc & {
   archived?: boolean;
   content: { kind: string; text: string; prompt: string; response: string };
 };
+export type NoteVersion = { rev: number; created: number | null };
 export type Activity = {
   id: string;
   topic: string;
@@ -118,7 +119,10 @@ export const api = {
   changes: (after: string, signal: AbortSignal) =>
     post<{ cursor: string }>("changes", { after }, undefined, signal),
   list: (book?: string, text = "", archived = false) => post<Doc[]>("list", { book, text, archived }),
-  get: (id: string) => query<RecordDoc>("get", { id }),
+  get: (id: string, version?: number) => query<RecordDoc>("get", { id, version }),
+  history: (id: string, before?: number) => query<NoteVersion[]>("history", { id, before }),
+  restoreNote: (id: string, rev: number, version: number) =>
+    run<{ id: string; rev: number }>({ op: "apply", change: { op: "restore_note", id, rev, version } }),
   apply: (change: object) => run<{ id: string; rev: number }>({ op: "apply", change }),
   async create(title: string, book?: string, text = "") {
     const id = crypto.randomUUID();
