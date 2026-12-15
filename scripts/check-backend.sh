@@ -12,6 +12,7 @@ cargo build --locked -p gewu-progress --features sync --bin gewu-progress
 cargo build --locked -p gewu-progress --features server --bin gewu-progress-server
 cargo build --locked -p gewu-core --bin gewu-citation
 python3 scripts/test_pdf_citation.py "${CARGO_TARGET_DIR:-target}/debug/gewu-citation"
+python3 -B scripts/test_reader.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 cargo build --locked --workspace --all-features
 for component in sync ai backup server mcp media scholar; do
     cargo check --locked -p gewu-cli --features "$component"

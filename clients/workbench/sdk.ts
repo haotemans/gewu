@@ -22,6 +22,7 @@ export type Recovery = {
 };
 export type Snapshot = {
   autosaveMs: number;
+  links?: Citation[] | null;
   cursor: string;
   books: Doc[];
   items: Doc[] | null;
@@ -106,4 +107,46 @@ export const api = {
 export type Draft = {
   draft: string;
   activity: { topic: string; prompt: string; exercise: unknown; explanation: string };
+};
+
+export type Box = { left: number; right: number; top: number; bottom: number };
+export type Word = Box & { line: number; text: string };
+export type Page = {
+  src: string;
+  index: number;
+  pages: number;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  rotation: number;
+  words: Word[];
+  token: string;
+};
+export type Citation = {
+  link: string;
+  note: string;
+  source: string;
+  noteTitle: string;
+  sourceTitle: string;
+  active: boolean;
+  page: number;
+  quote: string;
+};
+export type Location = { page_index: number; quote: string; rects: Box[] };
+export const reader = {
+  page: (id: string, index: number) => post<Page>("page", { id, index }),
+  links: (id: string) => query<Citation[]>("links", { id }),
+  resolve: (link: string) => query<Location>("resolve", { link }),
+  cite: (source: string, page: Page, first: number, last: number, note: Doc, request: string) =>
+    post<{ rev: number }>("cite", {
+      source,
+      index: page.index,
+      token: page.token,
+      first,
+      last,
+      note: note.id,
+      rev: note.rev,
+      request,
+    }),
 };

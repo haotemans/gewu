@@ -54,6 +54,8 @@ fn main() -> Result<()> {
             | "push-verified"
             | "export"
             | "query"
+            | "pdf-page"
+            | "cite-range"
             | "reindex"
             | "ai"
             | "work"
@@ -161,6 +163,8 @@ fn main() -> Result<()> {
         ("sync-note", [id, server]) => tokio::runtime::Runtime::new()?.block_on(
             engine.sync_note(id.parse()?, server, &std::env::var("GEWU_WORKSPACE_TOKEN")?),
         )?,
+        ("pdf-page", [id, index]) => engine.pdf_page(id.parse()?, index.parse()?)?,
+        ("cite-range", []) => engine.cite_range(serde_json::from_reader(io::stdin())?)?,
         ("run", []) => engine.run(serde_json::from_reader(io::stdin())?)?,
         ("query", []) => engine.query(serde_json::from_reader(io::stdin())?)?,
         ("import", [key, id, book, title, path]) => engine.import_path(

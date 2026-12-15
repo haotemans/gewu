@@ -194,3 +194,4 @@ fn office(data: &[u8], ext: &str) -> Result<Vec<Part>> {
     }
     Ok(parts)
 }
+pub mod page;

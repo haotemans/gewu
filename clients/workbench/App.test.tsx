@@ -111,9 +111,12 @@ test("restore a local checkpoint to a new note without editing the source", asyn
         action = [req.op, req.slot, req.generation, req.copy, req.book].join(",");
         return { body: copy };
       },
-      ["POST " + endpoint + "query"]: {
-        body: { ...copy, content: { kind: "note", text: "draft contents" } },
-      },
+      ["POST " + endpoint + "query"]: ({ body }) => ({
+        body:
+          JSON.parse(body!).op === "links"
+            ? []
+            : { ...copy, content: { kind: "note", text: "draft contents" } },
+      }),
     },
   });
   await app.waitFor("待恢复 1");

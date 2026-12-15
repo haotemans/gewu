@@ -1,7 +1,13 @@
-import { cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
-import { Input } from "nsh/base";
+import { type ScrollRef, cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { Paper } from "./Paper";
+import { Input, TextView } from "nsh/base";
 import {
   api,
+  reader,
+  type Citation,
+  type Box,
+  type Location,
+  type Page,
   SessionChanged,
   query,
   run,
@@ -136,9 +142,12 @@ function App() {
       opened = mode() === "阅读" ? note() : undefined;
     const snapshot = await api.snapshot(id, archived(), opened?.id);
     // A newer foreground operation takes precedence over a late response.
+    const updated = snapshot.links;
     if (stop.signal.aborted || token !== generation) return;
+    if (updated) links.set(updated);
     const { books: all, items, plan, progress: stats, document: v } = snapshot;
     const active = all.find((b) => b.id === id);
+    if (mode() !== "阅读" && studio() === "文档引用") studio.set("");
     if (id && !active) {
       parent.set(undefined);
       studio.set("");
@@ -154,6 +163,8 @@ function App() {
       } else if (removed) {
         mode.set("");
         note.set(undefined);
+        if (studio() === "文档引用") studio.set("");
+        page.set(undefined);
         error.set("资料已移动或归档");
       } else if (v.rev !== opened.rev) {
         note.set({ ...v, kind: v.content.kind });
@@ -300,6 +311,8 @@ function App() {
         while (pending) await pending;
         if (saved) await api.discard(slot, saved);
         resetDraft();
+        if (studio() === "文档引用") studio.set("");
+        page.set(undefined);
         parent.set(undefined);
         mode.set("");
       } finally {
@@ -365,12 +378,132 @@ function App() {
   function form(m: string) {
     if (!leave()) return;
     name.set("");
+    if (studio() === "文档引用") studio.set("");
     mode.set(m);
   }
-  async function read(d: Doc) {
+  const page = signal<Page | undefined>(undefined),
+    links = signal<Citation[]>([]),
+    rendered = signal(false);
+  const range = signal<number[]>([]),
+    anchor = signal<Location | undefined>(undefined);
+  const first = () => Math.min(...range()),
+    last = () => Math.max(...range());
+  const selectedWords = () => (range().length ? (page()?.words.slice(first(), last() + 1) ?? []) : []);
+  const highlights = (): Box[] => {
+    const p = page(),
+      loc = anchor();
+    if (!p || !loc) return selectedWords();
+    if (p.rotation !== 0) return [];
+    return loc.rects.map((b) => ({
+      left: b.left - p.x,
+      right: b.right - p.x,
+      top: p.height + p.y - b.top,
+      bottom: p.height + p.y - b.bottom,
+    }));
+  };
+  const excerpt = () =>
+    anchor()?.quote ??
+    selectedWords()
+      .map((w, i, a) => (i ? (a[i - 1].line === w.line ? " " : "\n") : "") + w.text)
+      .join("");
+  let request = "";
+  function pick(i: number) {
+    anchor.set(undefined);
+    range.set(i < 0 ? [] : range().length === 1 ? [range()[0], i] : [i]);
+    request = crypto.randomUUID();
+    if (i >= 0 && studio() !== "文档引用") {
+      studio.set("文档引用");
+      if (!narrow()) showR.set(true);
+    }
+  }
+  function navigate(delta: number) {
+    const p = page();
+    if (!p || p.index + delta < 0 || p.index + delta >= p.pages) return;
+    safe(async () => {
+      const next = await reader.page(note()!.id, p.index + delta);
+      pick(-1);
+      page.set(next);
+    });
+  }
+  function showLinks() {
+    if (!leave()) return;
+    safe(async () => {
+      links.set(await reader.links(note()!.id));
+      studio.set("文档引用");
+      showR.set(true);
+      if (narrow()) showL.set(false);
+    });
+  }
+  function insertCitation(target: Doc) {
+    if (!leave() || !page() || !range().length) return;
+    if (selectedWords().length > 1024) {
+      error.set("单条引用最多选择 1024 个词块");
+      return;
+    }
+    safe(async () => {
+      await reader.cite(note()!.id, page()!, first(), last(), target, request);
+      await refresh();
+      await read(target, undefined, true);
+    });
+  }
+  const focusLink = signal("");
+  let previewScroll: ScrollRef | undefined;
+  function sections() {
+    const text = markdown(),
+      link = focusLink();
+    const end = link ? text.indexOf("](#gewu-" + link + ")") : -1;
+    if (end < 0) return [{ value: text, focus: false }];
+    const after = end + ("](#gewu-" + link + ")").length;
+    const quote = text.lastIndexOf("\n\n> ", end);
+    const before = quote < 0 ? text.lastIndexOf("\n", end) + 1 : quote + 2;
+    return [
+      { value: text.slice(0, before), focus: false },
+      { value: text.slice(before, after), focus: true },
+      { value: text.slice(after), focus: false },
+    ].filter((x) => x.value.trim());
+  }
+  function jump(c: Citation) {
+    if (!leave()) return;
+    if (!c.active) {
+      error.set("引用来源已移动或归档");
+      return;
+    }
+    safe(async () => {
+      const back = note()?.id === c.source;
+      const target = await api.get(back ? c.note : c.source);
+      const loc = await reader.resolve(c.link);
+      await read(target, back ? undefined : loc, true);
+      if (back) focusLink.set(c.link);
+    });
+  }
+  function markdown() {
+    return body().replace(
+      /\[PDF · p\. (\d+)\]\(\.\/([\da-f-]+)\.pdf#page=\d+\)\s*<!-- gewu:([\da-f-]+) -->/g,
+      (_, num: string, source: string, id: string) =>
+        links().some((c) => c.link === id && c.source === source && c.active && c.page + 1 === Number(num))
+          ? "[返回原文 · 第 " + num + " 页](#gewu-" + id + ")"
+          : "引用暂不可用",
+    );
+  }
+  function followLink(url: string) {
+    const c = links().find((l) => url === "#gewu-" + l.link);
+    if (c) jump(c);
+    else error.set("此链接未在工作台中打开");
+  }
+  async function read(d: Doc, loc?: Location, render = false) {
     const v = await api.get(d.id);
     let text = v.content.text;
-    if (v.content.kind === "file") {
+    const citations = await reader.links(d.id);
+    let pdf: Page | undefined;
+    if (v.content.kind === "file" && (loc || v.title.toLowerCase().endsWith(".pdf"))) {
+      try {
+        pdf = await reader.page(d.id, loc?.page_index ?? 0);
+      } catch {
+        if (loc) throw Error("无法打开引用原页，请检查原件和 Poppler");
+        error.set("无法渲染 PDF，已切换至文本。请检查 Poppler 是否可用。");
+      }
+    }
+    if (v.content.kind === "file" && !pdf) {
       const parts: Part[] = [];
       while (true) {
         const batch = await query<Part[]>("parts", {
@@ -384,7 +517,17 @@ function App() {
     }
     resetDraft();
     note.set({ ...v, kind: v.content.kind });
-    body.set(text);
+    body.set(text ?? "");
+    focusLink.set("");
+    links.set(citations);
+    rendered.set(render);
+    range.set([]);
+    anchor.set(loc);
+    page.set(pdf);
+    if (pdf || render) {
+      studio.set("文档引用");
+      if (!narrow()) showR.set(true);
+    } else if (studio() === "文档引用") studio.set("");
     dirty.set(false);
     mode.set("阅读");
     if (width() < 900) showL.set(false);
@@ -865,6 +1008,14 @@ function App() {
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
               <Text style={title}>{mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
+              <If when={mode() === "阅读" && note()?.kind === "note"}>
+                <Button
+                  icon="book-open"
+                  label={rendered() ? "编辑" : "预览"}
+                  action={() => rendered.set(!rendered())}
+                />
+                <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
+              </If>
               <If when={threads().length > 0 && !mode()}>
                 <Button icon="clock" action={() => form("对话历史")} />
               </If>
@@ -1093,14 +1244,60 @@ function App() {
                 <If when={conflict()}>
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>
-                <Input
-                  multiline
-                  style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                  readonly={publishing() || note()?.kind !== "note"}
-                  value={body()}
-                  onChange={(e) => edited(e.value)}
-                  placeholder="开始写 Markdown…"
-                />
+                <If
+                  when={!!page()}
+                  else={
+                    <If
+                      when={rendered() && note()?.kind === "note"}
+                      else={
+                        <Input
+                          multiline
+                          style={{ ...field, lineHeight: 27, fontSize: 16 }}
+                          readonly={publishing() || note()?.kind !== "note"}
+                          value={body()}
+                          onChange={(e) => edited(e.value)}
+                          placeholder="开始写 Markdown…"
+                        />
+                      }
+                    >
+                      <Scroll ref={previewScroll} style={{ flex: 1 }}>
+                        <View style={{ gap: 12 }}>
+                          <Each of={sections()}>
+                            {(section) => (
+                              <View
+                                style={{
+                                  padding: section().focus ? 12 : 0,
+                                  backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
+                                  borderRadius: 10,
+                                }}
+                                onLayout={(e) => {
+                                  if (section().focus)
+                                    previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
+                                }}
+                              >
+                                <TextView
+                                  markdown={section().value}
+                                  options={{ math: true, html: false, images: false }}
+                                  selectable
+                                  links="report"
+                                  onLinkPress={(e) => followLink(e.url)}
+                                />
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </Scroll>
+                    </If>
+                  }
+                >
+                  <Paper page={page()!} highlights={highlights()} pick={pick} />
+                  <View style={{ ...row, justifyContent: "center" }}>
+                    <Button icon="minus" label="上一页" action={() => navigate(-1)} />
+                    <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
+                    <Button icon="plus" label="下一页" action={() => navigate(1)} />
+                    <Button primary icon="pencil-line" label="引用" action={showLinks} />
+                  </View>
+                </If>
                 <View style={row}>
                   <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
                   <If when={scope() === note()?.book}>
@@ -1182,6 +1379,55 @@ function App() {
             </View>
             <Scroll style={{ flex: 1 }}>
               <View style={{ paddingHorizontal: 18, gap: 13, paddingBottom: 16 }}>
+                <If when={studio() === "文档引用" && mode() === "阅读"}>
+                  <If when={!!page()}>
+                    <Text style={small}>
+                      {page()?.rotation
+                        ? "旋转页暂不支持选词"
+                        : !page()?.words.length
+                          ? "本页没有可选择的文字层"
+                          : "依次点击首词和末词，点击空白取消选区"}
+                    </Text>
+                    <If when={!!excerpt()}>
+                      <View style={{ padding: 14, backgroundColor: "#fff5d8", borderRadius: 12 }}>
+                        <Text style={{ fontSize: 15, lineHeight: 23, color: ink }}>{excerpt()}</Text>
+                      </View>
+                    </If>
+                    <If when={range().length > 0}>
+                      <Text style={title}>引用到笔记</Text>
+                      <If when={!docs().some((d) => d.kind === "note" && d.book === note()?.book)}>
+                        <Text style={small}>请进入对应笔记本并创建笔记。</Text>
+                      </If>
+                      <Each
+                        of={docs().filter((d) => d.kind === "note" && d.book === note()?.book)}
+                        key={(d) => d.id}
+                      >
+                        {(d) => <Button icon="plus" label={d().title} action={() => insertCitation(d())} />}
+                      </Each>
+                    </If>
+                  </If>
+                  <Text style={title}>{page() ? "引用此文的笔记" : "原文定位"}</Text>
+                  <If when={!links().length}>
+                    <Text style={small}>暂无引用</Text>
+                  </If>
+                  <Each of={links()} key={(c) => c.link}>
+                    {(c) => (
+                      <View
+                        role="button"
+                        onPress={() => jump(c())}
+                        style={{ padding: 15, gap: 9, borderRadius: 12, backgroundColor: pale }}
+                        hoverStyle={{ backgroundColor: "#e4e1ff" }}
+                      >
+                        <Text style={{ ...small, color: violet }}>
+                          {(page() ? c().noteTitle : c().sourceTitle) + " · 第 " + (c().page + 1) + " 页"}
+                        </Text>
+                        <Text style={{ fontSize: 14, color: ink, lineHeight: 22 }}>
+                          {c().active ? c().quote : "来源已失效"}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </If>
                 <If when={studio() === "待审核练习"}>
                   <Each of={drafts()} key={(d) => d.draft}>
                     {(d) => (

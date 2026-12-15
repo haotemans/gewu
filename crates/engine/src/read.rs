@@ -193,7 +193,8 @@ impl Engine {
             Resolve { link } => {
                 let (src, citation) = db.query_row(
                     "SELECT l.source,l.citation FROM links l JOIN heads h ON h.id=l.note
-                    WHERE l.id=? AND instr(h.body,'<!-- gewu:'||l.id||' -->')",
+                    JOIN heads s ON s.id=l.source AND h.book=s.book JOIN heads b ON b.id=h.book
+                    WHERE l.id=? AND NOT h.archived AND NOT s.archived AND NOT b.archived AND instr(h.body,'<!-- gewu:'||l.id||' -->')",
                     [link.to_string()],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )?;
@@ -242,13 +243,16 @@ impl Engine {
         let settings = library::settings(&tx, active)?;
         let plan = adaptive::schedule(&tx, active, settings.daily_reviews)?;
         let progress = self.query(Query::Progress { book: active })?;
+        let links = opened
+            .map(|id| self.query(Query::Links { id }))
+            .transpose()?;
         let document = opened
             .map(|id| self.query(Query::Get { id, version: None }))
             .transpose()?;
         tx.commit()?;
         Ok(
             json!({"cursor":cursor,"books":books,"items":items,"drafts":drafts,
-                   "plan":plan,"progress":progress,"document":document,"autosaveMs":settings.autosave_ms}),
+                   "plan":plan,"progress":progress,"document":document,"links":links,"autosaveMs":settings.autosave_ms}),
         )
     }
 }

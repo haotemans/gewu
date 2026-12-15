@@ -22,6 +22,8 @@ mod recovery;
 pub use library::Settings;
 pub use recovery::Checkpoint;
 mod read;
+mod reader;
+pub use reader::PageRange;
 mod write;
 
 pub use gewu_document::{Change, Content, Document};

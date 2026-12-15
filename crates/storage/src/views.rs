@@ -49,8 +49,16 @@ pub fn proposals(db: &Connection, book: Uuid) -> Result<Value> {
     Ok(json!(out))
 }
 pub fn links(db: &Connection, id: Uuid) -> Result<Value> {
-    let mut stmt=db.prepare("SELECT l.id,l.note,l.source FROM links l JOIN heads h ON l.note=h.id WHERE (l.note=?1 OR l.source=?1) AND instr(h.body,'<!-- gewu:'||l.id||' -->')")?;
-    let rows=stmt.query_map([id.to_string()],|r|Ok(json!({"link":r.get::<_,String>(0)?,"note":r.get::<_,String>(1)?,"source":r.get::<_,String>(2)?})))?;
+    let mut stmt=db.prepare("SELECT l.id,l.note,l.source,h.title,s.title,
+        json_extract(l.citation,'$.selection.page_index'),
+        substr(json_extract(l.citation,'$.selection.quote'),1,100),
+        NOT(h.archived OR s.archived OR b.archived OR h.book!=s.book)
+        FROM links l JOIN heads h ON l.note=h.id JOIN heads s ON s.id=l.source JOIN heads b ON b.id=h.book
+        WHERE (l.note=?1 OR l.source=?1) AND instr(h.body,'<!-- gewu:'||l.id||' -->')
+        ORDER BY instr(h.body,'<!-- gewu:'||l.id||' -->'),l.id")?;
+    let rows=stmt.query_map([id.to_string()],|r|Ok(json!({"link":r.get::<_,String>(0)?,"note":r.get::<_,String>(1)?,
+        "source":r.get::<_,String>(2)?,"noteTitle":r.get::<_,String>(3)?,"sourceTitle":r.get::<_,String>(4)?,
+        "page":r.get::<_,u32>(5)?,"quote":r.get::<_,String>(6)?,"active":r.get::<_,bool>(7)?})))?;
     Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 

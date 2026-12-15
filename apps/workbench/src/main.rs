@@ -53,6 +53,14 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     let mut engine = Engine::open(app.path)?;
     match op {
         "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
+        "page" => {
+            let args: Value = serde_json::from_slice(&body)?;
+            engine.pdf_page(
+                serde_json::from_value(args["id"].clone())?,
+                serde_json::from_value(args["index"].clone())?,
+            )
+        }
+        "cite" => engine.cite_range(serde_json::from_slice(&body)?),
         "query" => engine.query(serde_json::from_slice(&body)?),
         "run" => {
             let req: Request = serde_json::from_slice(&body)?;
@@ -159,7 +167,18 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     if op == "changes" {
         return app.feed.wait(body).await;
     }
+    static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = if matches!(op.as_str(), "page" | "cite") {
+        Some(
+            PAGES
+                .try_acquire()
+                .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?,
+        )
+    } else {
+        None
+    };
     let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         #[cfg(feature = "ai")]
         if op == "ask" {
             return tokio::runtime::Handle::current().block_on(ask(app, body));
