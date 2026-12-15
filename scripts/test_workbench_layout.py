@@ -78,7 +78,7 @@ def expect(route, payload, headers, status=200):
 
 
 @contextmanager
-def workbench(binary, db, env):
+def workbench(binary, db, env, *, abrupt=False):
     """Wait only for this child's readiness banner before calling the port."""
     with tempfile.TemporaryFile(dir=env["TMPDIR"]) as stderr:
         with subprocess.Popen([binary, db], cwd=db.parent, env=env, stdin=subprocess.DEVNULL,
@@ -115,7 +115,10 @@ def workbench(binary, db, env):
                 raise
             finally:
                 if child.poll() is None:
-                    child.terminate()
+                    if abrupt:
+                        child.kill()
+                    else:
+                        child.terminate()
                     try:
                         child.wait(timeout=5)
                     except subprocess.TimeoutExpired:

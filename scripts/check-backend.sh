@@ -20,3 +20,4 @@ done
 python3 scripts/test_engine.py "${CARGO_TARGET_DIR:-target}/debug"
 python3 scripts/test_product.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 python3 -B scripts/test_workbench_citations.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench" "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
+python3 -B scripts/test_workbench_recovery.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench" "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"

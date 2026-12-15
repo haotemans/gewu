@@ -46,6 +46,7 @@ export type ReadingLayoutState = {
 };
 export class SessionChanged extends Error {}
 export class ReadingLayoutConflict extends Error {}
+export class DraftPublishRejected extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
@@ -66,6 +67,8 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
   if (op === "layout" && res.status === 409)
     throw new ReadingLayoutConflict("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
+  if (op === "checkpoint" && res.status === 409 && (body as { op?: string }).op === "publish")
+    throw new DraftPublishRejected("草稿未发布，请检查版本或重试。");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,

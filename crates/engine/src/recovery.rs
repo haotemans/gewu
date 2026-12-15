@@ -69,11 +69,16 @@ impl Engine {
                 {
                     return Err("expected note revision".into());
                 }
+                // After a lost reply, acknowledge the exact same live checkpoint
+                // without changing its order. Equal generations cannot replace text.
                 let changed = self.db.execute(
                     "INSERT INTO editor_drafts(slot,doc,rev,generation,body,updated)
                   VALUES(?,?,?,?,?,unixepoch()) ON CONFLICT(slot) DO UPDATE SET
-                  generation=excluded.generation,body=excluded.body,updated=excluded.updated
-                  WHERE doc=excluded.doc AND rev=excluded.rev AND generation<excluded.generation",
+                  generation=excluded.generation,body=excluded.body,
+                  updated=CASE WHEN generation<excluded.generation THEN excluded.updated ELSE updated END
+                  WHERE doc=excluded.doc AND rev=excluded.rev
+                    AND (generation<excluded.generation
+                      OR (generation=excluded.generation AND body=excluded.body))",
                     params![slot.to_string(), doc.to_string(), rev, generation, text],
                 )?;
                 if changed != 1 {

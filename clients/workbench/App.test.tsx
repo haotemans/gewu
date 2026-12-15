@@ -408,3 +408,65 @@ test("append distinct PDF references without leaving the Markdown editor", async
   await app.press("编辑");
   expect(app.value(editor)).toBe(stored);
 });
+
+test("offer a separate copy when save observes a concurrent edit before the event feed", async () => {
+  const book = { id: "a", book: "a", title: "并发测试", kind: "book", rev: 1 };
+  const doc = { id: "n", book: "a", title: "原笔记", kind: "note", rev: 1 };
+  const copy = { ...doc, id: "copy", title: "原笔记（恢复副本）" };
+  let remoteChanged = false, copied = false, buffer = "";
+  const publishes: boolean[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: () => ({
+        body: {
+          cursor: "0", books: [book], items: copied ? [doc, copy] : [doc],
+          drafts: [], plan: [], progress: { attempts: 0, earned: 0, possible: 0 },
+        },
+      }),
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        if (req.op === "links") return { body: [] };
+        const d = req.id === copy.id ? copy : doc;
+        return { body: {
+          ...d, rev: remoteChanged && d === doc ? 2 : d.rev, archived: false,
+          content: { kind: "note", text: d === copy ? buffer : remoteChanged ? "另一窗口" : "原版" },
+        } };
+      },
+      ["POST " + endpoint + "checkpoint"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        if (req.op === "put") {
+          buffer = req.text;
+          return { body: { generation: req.generation } };
+        }
+        if (req.op === "publish") {
+          publishes.push(req.copy);
+          if (!req.copy) return { status: 409 };
+          copied = true;
+          return { body: copy };
+        }
+        return { body: [] };
+      },
+    },
+  });
+  await app.waitFor("原笔记");
+  await app.press("原笔记");
+  await app.waitFor("版本 1");
+  await app.type("id:note-editor", "本地草稿");
+  await app.press("保存");
+  await app.waitFor("Error: 草稿未发布，请检查版本或重试。");
+  expect(app.count("另存副本")).toBe(0);
+  remoteChanged = true;
+  await app.press("保存");
+  await app.waitFor("原文已在其他位置更改。已保留你的编辑，可另存副本。");
+  expect(app.value("id:note-editor")).toBe("原版本地草稿");
+  expect(publishes).toEqual([false, false]);
+  await app.press("另存副本");
+  await app.waitFor("原笔记（恢复副本）");
+  expect(app.value("id:note-editor")).toBe("原版本地草稿");
+  expect(publishes).toEqual([false, false, true]);
+});

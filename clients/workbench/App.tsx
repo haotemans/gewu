@@ -10,6 +10,7 @@ import {
   type Page,
   SessionChanged,
   ReadingLayoutConflict,
+  DraftPublishRejected,
   type ReadingLayout,
   type ReadingLayoutState,
   query,
@@ -301,13 +302,24 @@ function App() {
     const d = note()!;
     // Force a fresh checkpoint on retry if another window consumed it.
     persisted = undefined;
+    const copy = conflict();
     const result = await api.publish(
       slot,
       saved,
-      conflict(),
+      copy,
       books().some((b) => b.id === d.book) ? d.book : scope(),
-    );
-    const copy = conflict();
+    ).catch(async (e) => {
+      // A write may be rejected before the event stream delivers the newer
+      // version. Confirm a genuine document change; never silently make a copy.
+      if (!copy && e instanceof DraftPublishRejected) {
+        const head = await api.get(d.id).catch(() => undefined);
+        if (head && (head.rev !== d.rev || head.archived || head.book !== d.book)) {
+          conflict.set(true);
+          throw Error("原笔记已改变，草稿仍保留；可另存副本。");
+        }
+      }
+      throw e;
+    });
     resetDraft();
     note.set({ ...d, id: result.id, rev: result.rev, book: result.book });
     if (copy) await read(note()!);
