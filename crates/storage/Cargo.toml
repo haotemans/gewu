@@ -5,8 +5,9 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
 gewu-knowledge = {path = "../knowledge", optional = true}
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["blob"] }
 serde_json = {workspace = true, optional = true}
 uuid = {workspace = true, optional = true}
 gewu-document = { path = "../document", optional = true }
@@ -15,4 +16,4 @@ tempfile = "3"
 
 [features]
 default = ["workspace"]
-workspace = ["dep:gewu-knowledge","dep:uuid","dep:serde_json","dep:gewu-document"]
+workspace = ["dep:sha2","dep:gewu-knowledge","dep:uuid","dep:serde_json","dep:gewu-document"]

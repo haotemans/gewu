@@ -40,7 +40,7 @@ pub fn backup(db: &Connection, target: impl AsRef<Path>, password: &str) -> Resu
         copy.execute_batch(
             "PRAGMA journal_mode=DELETE;
               UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
-              DELETE FROM search_index;
+              DELETE FROM search_index; DELETE FROM passages; DELETE FROM vault_base;
               VACUUM;",
         )?;
     }
@@ -101,3 +101,5 @@ pub fn restore(source: impl AsRef<Path>, target: impl AsRef<Path>, password: &st
     stage.persist_noclobber(target)?;
     Ok(())
 }
+
+pub mod incremental;

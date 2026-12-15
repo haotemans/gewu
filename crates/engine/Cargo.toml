@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+gewu-context = { path = "../context" }
+gewu-research = { path = "../research" }
 gewu-studio = { path = "../studio" }
 gewu-agent = { path = "../agent", optional = true }
 gewu-permission = { path = "../permission" }
@@ -33,3 +35,4 @@ server = ["dep:base64"]
 gewu-progress = { path = "../progress" }
 gewu-identity = { path = "../identity" }
 tempfile = "3"
+tokio.workspace = true

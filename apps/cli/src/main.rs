@@ -1,14 +1,26 @@
+#[cfg(feature = "mcp")]
+mod mcp;
+#[cfg(feature = "media")]
+mod media;
+#[cfg(feature = "scholar")]
+mod scholar;
+mod vault;
 use gewu_engine::{Engine, Result};
-use std::{
-    fs::OpenOptions,
-    io::{self, Write},
-};
+use std::io;
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [db, op, rest @ ..] = args.as_slice() else {
         return Err("usage: gewu-engine DB OP".into());
     };
+    #[cfg(feature = "backup")]
+    if let ("restore-incremental", [manifest]) = (op.as_str(), rest) {
+        return gewu_engine::backup::incremental::restore(
+            manifest.as_ref(),
+            db.as_ref(),
+            &std::env::var("GEWU_BACKUP_PASSWORD")?,
+        );
+    }
     #[cfg(feature = "backup")]
     if op == "restore" && rest.len() == 1 {
         return gewu_engine::backup::restore(&rest[0], db, &std::env::var("GEWU_BACKUP_PASSWORD")?);
@@ -21,6 +33,14 @@ fn main() -> Result<()> {
             remote,
             &std::env::var("GEWU_BACKUP_PASSWORD")?,
         );
+    }
+    #[cfg(feature = "scholar")]
+    if let ("crossref", [term]) = (op.as_str(), rest) {
+        println!(
+            "{}",
+            tokio::runtime::Runtime::new()?.block_on(scholar::crossref(term))?
+        );
+        return Ok(());
     }
     if matches!(
         op.as_str(),
@@ -36,6 +56,17 @@ fn main() -> Result<()> {
             | "enqueue"
             | "jobs"
             | "reset"
+            | "vectorize"
+            | "similar"
+            | "cancel"
+            | "mcp"
+            | "media"
+            | "watch"
+            | "vault"
+            | "extract"
+            | "ocr"
+            | "incremental"
+            | "merge-snapshot"
     ) && !std::path::Path::new(db).is_file()
     {
         return Err("workspace does not exist".into());
@@ -51,6 +82,54 @@ fn main() -> Result<()> {
                 op == "push-verified",
             );
         }
+        ("extract", [id]) => engine.extract(id.parse()?, None)?,
+        ("ocr", [id, language]) => engine.extract(id.parse()?, Some(language))?,
+        ("vault", [book, path]) => vault::sync(&mut engine, book.parse()?, path.as_ref())?,
+        ("watch", [book, path]) => {
+            let book = book.parse()?;
+            loop {
+                let changes = vault::sync(&mut engine, book, path.as_ref())?;
+                if changes != serde_json::json!([]) {
+                    println!("{changes}")
+                }
+                let config = engine.query(gewu_engine::Query::Settings { book: Some(book) })?;
+                std::thread::sleep(std::time::Duration::from_millis(
+                    config["autosave_ms"].as_u64().ok_or("invalid interval")?,
+                ));
+            }
+        }
+        #[cfg(feature = "backup")]
+        ("incremental", [dir]) => {
+            engine.incremental(dir.as_ref(), &std::env::var("GEWU_BACKUP_PASSWORD")?)?
+        }
+        #[cfg(feature = "backup")]
+        ("merge-snapshot", [manifest]) => {
+            engine.merge_snapshot(manifest.as_ref(), &std::env::var("GEWU_BACKUP_PASSWORD")?)?
+        }
+        #[cfg(feature = "mcp")]
+        ("mcp", [book]) => return mcp::serve(&engine, book.parse()?),
+        #[cfg(feature = "media")]
+        ("media", [id, voice, target]) => {
+            return media::render(&engine, id.parse()?, voice, target.as_ref());
+        }
+        #[cfg(feature = "scholar")]
+        ("vectorize", [book, id, rev, part, model]) => {
+            tokio::runtime::Runtime::new()?.block_on(scholar::vectorize(
+                &mut engine,
+                book.parse()?,
+                gewu_engine::Selection {
+                    id: id.parse()?,
+                    rev: rev.parse()?,
+                    part: part.parse()?,
+                    quote: None,
+                },
+                model.clone(),
+            ))?
+        }
+        #[cfg(feature = "scholar")]
+        ("similar", [book, model, text]) => tokio::runtime::Runtime::new()?.block_on(
+            scholar::similar(&engine, book.parse()?, model.clone(), text.clone()),
+        )?,
         ("reindex", []) => {
             engine.reindex()?;
             return Ok(());
@@ -79,18 +158,23 @@ fn main() -> Result<()> {
         )?,
         ("run", []) => engine.run(serde_json::from_reader(io::stdin())?)?,
         ("query", []) => engine.query(serde_json::from_reader(io::stdin())?)?,
-        ("import", [key, id, book, title, path]) => engine.import(
+        ("import", [key, id, book, title, path]) => engine.import_path(
             key.parse()?,
             id.parse()?,
             book.parse()?,
             title.clone(),
-            &std::fs::read(path)?,
+            path.as_ref(),
         )?,
         ("export", [id, path]) => {
-            let bytes = engine.export(id.parse()?)?;
-            let mut f = OpenOptions::new().create_new(true).write(true).open(path)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
+            let path = std::path::Path::new(path);
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+            engine.export_to(id.parse()?, &mut stage)?;
+            stage.as_file().sync_all()?;
+            stage.persist_noclobber(path)?;
             return Ok(());
         }
         #[cfg(feature = "backup")]

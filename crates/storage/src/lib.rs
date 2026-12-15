@@ -24,7 +24,7 @@ fn connect(path: impl AsRef<Path>) -> Result<Connection> {
 
 pub fn validate_version(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(0..=1).contains(&version) {
+    if !(0..=2).contains(&version) {
         return Err(format!("unsupported database version {version}").into());
     }
     Ok(())
@@ -48,3 +48,9 @@ pub use knowledge::references_for;
 
 #[cfg(feature = "workspace")]
 pub mod views;
+
+#[cfg(feature = "workspace")]
+pub mod replica;
+
+#[cfg(feature = "workspace")]
+pub mod files;

@@ -2,6 +2,8 @@
 
 在仓库根目录执行 `cargo install --locked --path apps/cli` 安装本地命令。宿主可以直接调用 [Engine](src/lib.rs)。默认不连接模型、不监听端口，也不带云盘客户端。按需在安装命令后添加 `--features ai,sync,server,backup` 中需要的项。各项可以独立构建。
 
+目录监听、批注、Office、上下文、Studio、增量备份与 MCP 的使用方式见 [P0–P5 手册](../../docs/BACKEND-P0-P5.md)。
+
 ## 建立一个离线工作空间
 
 以下命令在同一个空目录依次执行。示例 UUID 用于重复演示，实际每次新操作都应分配独立 UUID。请求超时后使用原 ID 和原参数重试。
@@ -21,7 +23,7 @@ gewu-engine local.sqlite export 30000000-0000-4000-a000-000000000001 第一课.m
 ## 写入、读取和回滚
 
 - `run` 从标准输入读取 [Request 和 Command](src/lib.rs)。`apply.change` 可选 create、edit、rename、move、archive、restore、cite。除创建外提供 id 和当前 rev，过期会拒绝。恢复操作指定历史 version 并生成新版本，保留之后的作答。归档是可逆的。数据库用 SQLite WAL，同一事务提交文档、索引和事件。操作时间线按 seq 轮询，每页 100 项。
-- `query` 使用 [Query](src/read.rs)。get 支持历史版本，search 可按 book、archived、after 筛选。FTS5 三元组索引搜索正文、标题和练习，短词使用子串查询。reindex 从当前文档重建索引。全文检索尚未抽取二进制资料的正文。
+- `query` 使用 [Query](src/read.rs)。get 支持历史版本，search 可按 book、archived、after 筛选。FTS5 三元组索引搜索正文、标题和练习，短词使用子串查询。reindex 从当前文档重建索引。附件通过 extract 或 ocr 后支持正文检索。
 - `import REQUEST ID BOOK TITLE PATH` 读取原件。标题以 .md 结尾时导入 UTF-8 Markdown，其他资料以 SHA-256 去重保存原字节。export 只新建文件。工作库内部保存 Markdown 文本，导入和导出与外部目录分离，不会自动改写已有 Obsidian 文件。
 - cite 使用同本的 PDF 资料 ID 和 [PdfSelection](../citation/src/lib.rs)。正文保留引用标记和相对链接，导出 PDF 时使用源 UUID 加 .pdf。links 返回正向和反向引用，resolve 按 link 复核原件后返回矩形。渲染器负责从同一快照提取真实选区。
 - quiz 保存选项、从零计的答案、解析及来源笔记版本。answer 指定 quiz 和 choice，作答事务同时写入进度；progress 可选 book，返回本地累计成绩和最近一次答错的题。跨设备轻量同步只传分数事件，错题详情保留在作答端。
@@ -107,7 +109,7 @@ echo '{"op":"references","id":"30000000-0000-4000-a000-000000000001"}' | gewu-en
 - history 按版本倒序列出最多 100 条元数据。下一页把末项 rev 作为 before 传入。用 get 的 version 读取正文。缺少对应事件时 actor 和 created 为空。
 - 在同一本的另一篇笔记写入 `[[第一课#导数|例题]]` 后，第一课的 references 会包含反向引用。offset 是链接起点的 UTF-8 字节偏移。heading 保留标题文本，定位标题由编辑器完成。代码块和行内代码不参与解析。
 - 解析只在同本、未归档的 Markdown 中匹配标题，忽略大小写和末尾 .md。唯一命中为 resolved，找不到为 missing，重名为 ambiguous。后两类只在来源端显示，target 为空。改名和移动不会改写原文。尚未支持完整 Obsidian 目录、插件或嵌入语法。
-- 旧工作库首次打开时在事务内补建双链索引，SQLite user_version 从 0 升到 1。遇到更高版本会停止打开。升级前建议备份并关闭旧程序，避免新旧版本同时写入。运行 `gewu-engine local.sqlite reindex` 可重建全文与笔记双链索引。
+- 旧工作库首次打开时在事务内补建双链索引，SQLite user_version 从 0 或 1 升到 2。遇到更高版本会停止打开。升级前建议备份并关闭旧程序，避免新旧版本同时写入。运行 `gewu-engine local.sqlite reindex` 可重建全文与笔记双链索引。
 
 ## 订阅工作空间变化
 

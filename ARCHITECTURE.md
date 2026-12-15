@@ -4,21 +4,25 @@
 
 ## 当前实现
 
+[P0–P5 实施与验收](docs/BACKEND-P0-P5.md)列出命令入口、可选组件、外发范围及限制。
+
 [Cargo 工作区](Cargo.toml)中的包可分别构建。[Engine 使用手册](crates/engine/README.md)包含离线示例、命令、协议与权限边界。
 
 | 模块 | 已实现的后端能力 | 仍缺少或需要实测 |
 | --- | --- | --- |
-| [gewu-engine](crates/engine/src/lib.rs) | 统一命令、跨模块事务编排、笔记本、Markdown、附件原件、版本历史、笔记双链、归档、全文检索和事件时间线 | Native Shell 和 Web 界面、外部目录双向监听、Office 正文解析与预览 |
+| [gewu-engine](crates/engine/src/lib.rs) | 统一命令、跨模块事务编排、笔记本、Markdown、附件原件、版本历史、笔记双链、归档、全文检索和事件时间线 | Native Shell 和 Web 界面、复杂 Office 版式和完整目录迁移 |
 | [gewu-core](crates/citation/src/lib.rs) | PDF 精确引用、哈希校验、相对链接，Engine 管理正反向引用 | 真实阅读器选区、高亮、页面渲染 |
 | [gewu-chat](crates/provider/src/lib.rs) | OpenAI 和 DeepSeek 流式文本，Windows 凭据接口，可选本机聊天服务 | 真实付费 API 和 Windows 实机验收 |
-| [任务与复判](crates/engine/src/ai.rs) | 教学、出题、标题整理、冲突仲裁及教学后自动出题，持久队列与任务取消，按本授权和人工复判 | 自主拆解复杂目标、跨 Agent 规划、外部 MCP |
+| [任务与复判](crates/engine/src/ai.rs) | 规划、并行研究与教学、受限工具、证据复核、出题、标题整理、冲突仲裁及教学后自动出题，持久队列与任务取消，按本授权和人工复判 | 跨轮长任务自动恢复与模型输出准确度评测 |
 | [身份认证](crates/identity/src/lib.rs) | 个人账号、设备令牌、按服务分权和撤销 | 多用户隔离与设备配对界面 |
 | [gewu-progress](crates/progress/README.md) | 全局与分本得分，提交一次只计一次，分组增量及定时同步 | 端到端加密同步 |
-| [Studio](crates/studio/src/lib.rs) | 有来源版本的单选题、评分、解析、错题复习队列、来源修订提示，根据累计分数出题 | 自主课程编排、知识点掌握模型、教师纠错界面 |
-| [工作空间服务](apps/server/src/lib.rs) | 命令与查询、可续接的事件流、单篇 Markdown 三方合并、按本同步附件和问答、按篇交换精确引用 | 多轮聊天树的离线多端合并，实时协作 |
-| [备份](docs/CLOUD-STORAGE.md) | 加密一致性快照、定时本地备份与恢复到新库、四家官方 CLI 回执解析与下载恢复校验 | 真实云盘往返、无人值守云端备份、分块增量备份 |
+| [Studio](crates/studio/src/lib.rs) | 多题型练习、知识点掌握记录、前置条件、间隔复习、多项式实验和 AI 草稿审核 | 长周期学习效果评估与教师纠错界面 |
+| [工作空间服务](apps/server/src/lib.rs) | 命令与查询、可续接的事件流、单篇 Markdown 三方合并、按本同步附件和问答、按篇交换精确引用 | 实时协同编辑，分叉历史自动合并 |
+| [备份](docs/CLOUD-STORAGE.md) | 加密一致性快照、分块增量、离线整库合并、定时本地备份与恢复到新库、四家官方 CLI 回执解析与下载恢复校验 | 真实云盘往返、无人值守云端备份 |
 
 ## 目录与依赖方向
+
+[research](crates/research/src/lib.rs) 只负责原件内容提取。[context](crates/context/src/lib.rs) 处理选择范围、长期记忆和向量排序。[编排器](crates/engine/src/orchestrator.rs) 调用限定的证据检索与数学工具。网络文献检索、目录监听、MCP 和媒体进程由宿主显式启动。
 
 从根目录运行 `cargo build --locked` 只构建离线 CLI 及其依赖。安装命令已从旧的 backend 目录迁到根目录，二进制文件名、请求格式和数据库路径保持兼容。
 
@@ -41,7 +45,7 @@ Engine 仍在同一 SQLite 事务内直接访问提案、冲突、附件和引�
 2. 原件按 SHA-256 去重。笔记以 UTF-8 Markdown 导入导出，保留 LaTeX 和原有链接。引用关联原件、物理页、文字与矩形；撤销含标记的笔记修改时反向链接随当前版本改变。历史仍保留。转移至外部目录时需要同时导出引用的 PDF。
 3. 读接口支持版本查询及时间线游标。后台修改与宿主操作使用同一个数据库。界面可按序列号拉取变更后刷新文档。启用工作空间服务后可通过 SSE 订阅相同的时间线。
 4. 每次作答和进度事件在同一事务内提交。恢复单篇笔记不回滚独立作答。同步的分数只改变累计统计，设备上不会凭空产生未下载的练习题。
-5. 搜索使用可重建的 FTS5 索引，一两个字符的查询走子串匹配。索引不解析 PDF、Office 和图片。AI 和全文检索相互独立。
+5. 搜索使用可重建的 FTS5 索引，一两个字符的查询走子串匹配。显式 extract 或 ocr 后将文档分段纳入搜索。AI 和全文检索相互独立。
 
 ## 部署选择
 
@@ -70,7 +74,7 @@ Engine 仍在同一 SQLite 事务内直接访问提案、冲突、附件和引�
 
 [附件和问答](crates/engine/src/collection.rs)按笔记本与类型分别同步。双端交换记录清单，仅补齐缺少的内容。同一原始 ID 出现不同内容时双方保留两个版本。接收端校验完整内容后才发布。归档、移动与删除不会随之传播。
 
-备份使用 SQLite 一致性副本，移除搜索缓存并暂停队列任务。Zstandard 压缩，Argon2id 派生密钥，XChaCha20-Poly1305 认证加密。恢复使用新路径，校验数据库并重建索引。活跃库和临时文件依靠本机权限和磁盘加密保护。
+单文件备份使用 SQLite 一致性副本，移除搜索缓存并暂停队列任务。Zstandard 压缩，Argon2id 派生密钥，XChaCha20-Poly1305 认证加密。恢复使用新路径，校验数据库并重建索引。活跃库和临时文件依靠本机权限和磁盘加密保护。
 
 ## Agent 的边界
 
@@ -78,6 +82,6 @@ Engine 仍在同一 SQLite 事务内直接访问提案、冲突、附件和引�
 
 ## 后续验收
 
-首轮产品目标依然是 Windows 和 Web 的[离线阅读与写作](docs/ROADMAP.md)。Windows 使用 Longbridge Native Shell、TS/TSX 和 Rust。文档适配层需覆盖 PDF 和 Markdown 分屏、引用回跳、BibTeX 与 Obsidian 兼容，Office 先验收正常阅读。接口稳定后再扩展远程账号、全部资料同步和 MCP。
+首轮产品目标依然是 Windows 和 Web 的[离线阅读与写作](docs/ROADMAP.md)。Windows 使用 Longbridge Native Shell、TS/TSX 和 Rust。下一步在客户端验收 PDF 和 Markdown 分屏、引用回跳、Office 阅读、资料库导入及 Studio 交互。
 
 运行 `sh scripts/check-backend.sh` 验证默认及全功能测试、独立组件、离线依赖、两页 PDF、两个工作空间的同步复判、账号改密、设备撤销和模拟网盘。外部模型和网盘实测、Windows 安装包大小、首屏及内存峰值需单独记录。测试未测量的指标不作为性能承诺。

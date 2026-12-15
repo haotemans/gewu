@@ -5,11 +5,13 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+sha2 = "0.10"
 gewu-engine = { path = "../../crates/engine" }
 gewu-server-host = { path = "../server", optional = true }
 gewu-cloud = { path = "../../adapters/cloud", optional = true }
 serde_json.workspace = true
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 tokio = { workspace = true, optional = true }
 
 [[bin]]
@@ -17,7 +19,10 @@ name = "gewu-engine"
 path = "src/main.rs"
 
 [features]
-backup = ["gewu-engine/backup", "dep:gewu-cloud", "dep:tempfile"]
+backup = ["gewu-engine/backup", "dep:gewu-cloud"]
 server = ["dep:gewu-server-host"]
 sync = ["gewu-engine/sync", "dep:tokio"]
 ai = ["gewu-engine/ai", "dep:tokio"]
+mcp = []
+media = []
+scholar = ["dep:reqwest","dep:tokio"]

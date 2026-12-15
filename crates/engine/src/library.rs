@@ -1,0 +1,140 @@
+//! Workspace preferences and version-pinned annotations. Paths never enter HTTP commands.
+use super::*;
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub context_chars: usize,
+    pub daily_reviews: usize,
+    pub autosave_ms: u64,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            context_chars: 12000,
+            daily_reviews: 20,
+            autosave_ms: 1500,
+        }
+    }
+}
+pub(super) fn settings(db: &Connection, book: Option<Uuid>) -> Result<Settings> {
+    let key = book.map(|b| b.to_string()).unwrap_or_default();
+    Ok(db.query_row("SELECT config FROM settings WHERE scope IN ('',?1) ORDER BY length(scope) DESC LIMIT 1",[key],|r|r.get::<_,String>(0)).optional()?.map(|s|serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+}
+pub(super) fn configure(db: &Connection, book: Option<Uuid>, config: Settings) -> Result<Value> {
+    if let Some(b) = book {
+        active_book(db, b)?;
+    }
+    if !(500..=120000).contains(&config.context_chars)
+        || !(1..=500).contains(&config.daily_reviews)
+        || !(250..=60000).contains(&config.autosave_ms)
+    {
+        return Err("invalid settings".into());
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO settings VALUES(?,?)",
+        params![
+            book.map(|b| b.to_string()).unwrap_or_default(),
+            serde_json::to_string(&config)?
+        ],
+    )?;
+    Ok(json!({"book":book,"settings":config}))
+}
+
+pub(super) fn annotate(
+    db: &Connection,
+    key: Uuid,
+    id: Uuid,
+    rev: i64,
+    part: usize,
+    quote: String,
+    comment: String,
+) -> Result<Value> {
+    let d = document(db, id, None)?;
+    active_book(db, d.book)?;
+    if d.archived
+        || rev != d.rev
+        || quote.trim().is_empty()
+        || comment.trim().is_empty()
+        || !gewu_context::passage(db, &d, part)?.contains(&quote)
+    {
+        return Err("invalid annotation or stale selection".into());
+    }
+    db.execute(
+        "INSERT INTO annotations VALUES(?,?,?,?,?,?)",
+        params![key.to_string(), id.to_string(), rev, part, quote, comment],
+    )?;
+    Ok(json!({"annotation":key,"id":id,"rev":rev}))
+}
+pub(super) fn annotations(db: &Connection, id: Uuid) -> Result<Value> {
+    let d = document(db, id, None)?;
+    let mut s =
+        db.prepare("SELECT id,rev,part,quote,comment FROM annotations WHERE doc=? ORDER BY rowid")?;
+    let rows=s.query_map([id.to_string()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"rev":r.get::<_,i64>(1)?,"stale":r.get::<_,i64>(1)?!=d.rev,"part":r.get::<_,usize>(2)?,"quote":r.get::<_,String>(3)?,"comment":r.get::<_,String>(4)?})))?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+impl Engine {
+    /// Extraction runs outside the write lock. The original revision is rechecked at publish.
+    pub fn extract(&mut self, id: Uuid, ocr: Option<&str>) -> Result<Value> {
+        let d = document(&self.db, id, None)?;
+        let bytes = read::bytes(&self.db, &d)?;
+        let parts = gewu_research::extract(&d.title, &bytes, ocr)?;
+        if parts.is_empty() {
+            return Err("no readable sections".into());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = document(&tx, id, None)?;
+        active_book(&tx, current.book)?;
+        if current.rev != d.rev || current.archived {
+            return Err("source changed".into());
+        }
+        let key = id.to_string();
+        tx.execute("DELETE FROM vectors WHERE doc=?", [&key])?;
+        tx.execute("DELETE FROM extracted WHERE doc=?", [&key])?;
+        for (i, p) in parts.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO extracted VALUES(?,?,?,?,?)",
+                params![key, i, p.label, p.text, p.metadata.to_string()],
+            )?;
+        }
+        let result = json!({"op":"extract","id":id,"parts":parts.len(),"rev":d.rev});
+        tx.execute(
+            "INSERT INTO events(request,hash,actor,result) VALUES(?,'index','user',?)",
+            params![Uuid::new_v4().to_string(), result.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+pub(super) fn parts(db: &Connection, id: Uuid, offset: usize) -> Result<Value> {
+    let mut s=db.prepare("SELECT part,label,body,metadata FROM extracted WHERE doc=? AND part>=? ORDER BY part LIMIT 25")?;
+    let mut rows = s.query(params![id.to_string(), offset])?;
+    let mut out = vec![];
+    while let Some(r) = rows.next()? {
+        out.push(json!({"part":r.get::<_,usize>(0)?,"label":r.get::<_,String>(1)?,"text":r.get::<_,String>(2)?,"metadata":serde_json::from_str::<Value>(&r.get::<_,String>(3)?)?}));
+    }
+    Ok(Value::Array(out))
+}
+
+impl Engine {
+    pub fn vault_base(&self, id: Uuid) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT digest FROM vault_base WHERE id=?",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    pub fn vault_mark(&self, id: Uuid, hash: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO vault_base VALUES(?,?)",
+            params![id.to_string(), hash],
+        )?;
+        Ok(())
+    }
+}

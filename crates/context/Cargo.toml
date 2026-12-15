@@ -1,0 +1,13 @@
+[package]
+name = "gewu-context"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gewu-storage = { path = "../storage" }
+gewu-document = { path = "../document" }
+uuid.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+serde.workspace = true

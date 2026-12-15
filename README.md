@@ -18,6 +18,7 @@
 
 [工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。当前为后端原型，尚未接入桌面和 Web 工作台。
 
+- [P0–P5 后端功能、使用示例和验收范围](docs/BACKEND-P0-P5.md)
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)
 - [Windows 与 Web 开发规划](docs/ROADMAP.md) · [PDF 引用验证](docs/PDF-CITATIONS.md)
 - [模型 API](crates/provider/README.md) · [学习进度与按需安装](crates/progress/README.md) · [四家官方网盘验证范围](docs/CLOUD-STORAGE.md)

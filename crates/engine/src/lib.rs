@@ -11,8 +11,14 @@ use std::path::Path;
 pub use uuid::Uuid;
 #[cfg(feature = "ai")]
 pub mod ai;
+#[cfg(feature = "ai")]
+mod orchestrator;
 #[cfg(feature = "backup")]
 pub use gewu_backup as backup;
+pub use gewu_context::{Context, Selection};
+pub use gewu_studio::adaptive;
+mod library;
+pub use library::Settings;
 mod read;
 mod write;
 
@@ -21,6 +27,38 @@ pub use gewu_permission::Policy;
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    ReviewActivity {
+        draft: Uuid,
+        approve: bool,
+    },
+    CreateActivity {
+        activity: adaptive::Activity,
+    },
+    Submit {
+        activity: Uuid,
+        reply: Value,
+    },
+    Remember {
+        book: Uuid,
+        name: String,
+        body: Option<String>,
+    },
+    Embed {
+        item: Selection,
+        model: String,
+        vector: Vec<f64>,
+    },
+    Configure {
+        book: Option<Uuid>,
+        config: Settings,
+    },
+    Annotate {
+        id: Uuid,
+        rev: i64,
+        part: usize,
+        quote: String,
+        comment: String,
+    },
     Apply {
         change: Change,
     },
@@ -79,11 +117,19 @@ impl Engine {
         })
     }
     #[cfg(feature = "backup")]
+    pub fn merge_snapshot(&mut self, manifest: &Path, password: &str) -> Result<Value> {
+        backup::incremental::merge(&mut self.db, manifest, password)
+    }
+    #[cfg(feature = "backup")]
+    pub fn incremental(&self, dir: &Path, password: &str) -> Result<Value> {
+        backup::incremental::save(&self.db, dir, password)
+    }
+    #[cfg(feature = "backup")]
     pub fn backup(&self, target: impl AsRef<Path>, password: &str) -> Result<()> {
         backup::backup(&self.db, target, password)
     }
     pub fn run(&mut self, req: Request) -> Result<Value> {
-        self.execute(req, None)
+        self.execute(req, |_| Ok(()))
     }
     pub fn import(
         &mut self,
@@ -120,19 +166,59 @@ impl Engine {
                 request,
                 command: Command::Apply { change },
             },
-            Some(bytes),
+            |db| gewu_storage::files::insert(db, bytes, &digest(bytes), bytes.len() as u64),
         )
     }
-    fn execute(&mut self, req: Request, file: Option<&[u8]>) -> Result<Value> {
+    pub fn import_path(
+        &mut self,
+        request: Uuid,
+        id: Uuid,
+        book: Uuid,
+        title: String,
+        path: &Path,
+    ) -> Result<Value> {
+        use std::io::Seek;
+        if title.to_ascii_lowercase().ends_with(".md") {
+            return self.import(request, id, book, title, &std::fs::read(path)?);
+        }
+        let mut file = std::fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err("regular file required".into());
+        }
+        let (digest, len) = gewu_storage::files::transfer(&mut file, std::io::sink())?;
+        file.rewind()?;
+        let change = Change::Create {
+            id,
+            book,
+            title,
+            content: Content::File {
+                digest: digest.clone(),
+            },
+        };
+        self.execute(
+            Request {
+                request,
+                command: Command::Apply { change },
+            },
+            |db| gewu_storage::files::insert(db, file, &digest, len),
+        )
+    }
+    pub fn export_to(&self, id: Uuid, mut dest: impl std::io::Write) -> Result<()> {
+        match document(&self.db, id, None)?.content {
+            Content::Note { text } => Ok(dest.write_all(text.as_bytes())?),
+            Content::File { digest } => gewu_storage::files::export(&self.db, &digest, dest),
+            _ => Err("file or Markdown required".into()),
+        }
+    }
+    fn execute(
+        &mut self,
+        req: Request,
+        prepare: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<Value> {
         let key = req.request.to_string();
         let hash = digest(&serde_json::to_vec(&req.command)?);
         gewu_storage::record(&mut self.db, &key, &hash, |tx| {
-            if let Some(bytes) = file {
-                tx.execute(
-                    "INSERT OR IGNORE INTO blobs VALUES(?,?)",
-                    params![digest(bytes), bytes],
-                )?;
-            }
+            prepare(tx)?;
             let payload = serde_json::to_value(&req.command)?;
             let op = payload["change"]["op"]
                 .as_str()

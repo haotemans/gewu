@@ -14,6 +14,60 @@ pub(crate) fn bytes(db: &Connection, d: &Document) -> Result<Vec<u8>> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Drafts {
+        book: Uuid,
+    },
+    Mastery {
+        book: Option<Uuid>,
+    },
+    Graph {
+        book: Uuid,
+    },
+    Literature {
+        book: Option<Uuid>,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        offset: usize,
+    },
+    Activity {
+        id: Uuid,
+        #[serde(default)]
+        reveal: bool,
+    },
+    Schedule {
+        book: Option<Uuid>,
+    },
+    Plot {
+        coefficients: Vec<f64>,
+        min: f64,
+        max: f64,
+        steps: usize,
+    },
+    Context {
+        book: Uuid,
+        context: Context,
+    },
+    Thread {
+        id: Uuid,
+    },
+    Rank {
+        book: Option<Uuid>,
+        text: String,
+        model: String,
+        vector: Vec<f64>,
+    },
+    Settings {
+        book: Option<Uuid>,
+    },
+    Annotations {
+        id: Uuid,
+    },
+    Parts {
+        id: Uuid,
+        #[serde(default)]
+        offset: usize,
+    },
     Get {
         id: Uuid,
         version: Option<i64>,
@@ -83,6 +137,45 @@ impl Engine {
         use Query::*;
         let db = &self.db;
         Ok(match q {
+            Drafts { book } => adaptive::drafts(db, book)?,
+            Mastery { book } => adaptive::mastery(db, book)?,
+            Graph { book } => {
+                active_book(db, book)?;
+                gewu_storage::views::graph(db, book)?
+            }
+            Literature { book, text, offset } => {
+                gewu_storage::views::literature(db, book, text, offset)?
+            }
+            Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            Schedule { book } => {
+                adaptive::schedule(db, book, library::settings(db, book)?.daily_reviews)?
+            }
+            Plot {
+                coefficients,
+                min,
+                max,
+                steps,
+            } => adaptive::plot(coefficients, min, max, steps)?,
+            Context { book, context } => {
+                active_book(db, book)?;
+                let evidence = gewu_context::assemble(
+                    db,
+                    book,
+                    &context,
+                    library::settings(db, Some(book))?.context_chars,
+                )?;
+                json!({"digest":digest(&serde_json::to_vec(&evidence)?),"evidence":evidence})
+            }
+            Thread { id } => gewu_context::thread(db, id)?,
+            Rank {
+                book,
+                text,
+                model,
+                vector,
+            } => gewu_context::rank(db, book, text, model, vector)?,
+            Settings { book } => json!(library::settings(db, book)?),
+            Annotations { id } => library::annotations(db, id)?,
+            Parts { id, offset } => library::parts(db, id, offset)?,
             References { id } => gewu_storage::references_for(db, id)?,
             History { id, before } => gewu_storage::history(db, id, before)?,
             Get { id, version } => json!(document(db, id, version)?),

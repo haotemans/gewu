@@ -267,6 +267,39 @@ fn settle(db: &Connection, proposal: Uuid, rev: i64) -> Result<()> {
 pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static str, Value)> {
     use Command::*;
     let result = match cmd {
+        ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
+        CreateActivity { activity } => adaptive::create(db, key, activity)?,
+        Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
+        Remember { book, name, body } => {
+            active_book(db, book)?;
+            db.execute(
+                "INSERT INTO preference_changes VALUES(?,?,?)",
+                params![book.to_string(), name, key.to_string()],
+            )?;
+            gewu_context::remember(db, book, name, body)?
+        }
+        Embed {
+            item,
+            model,
+            vector,
+        } => gewu_context::embed(db, item, model, vector)?,
+        Configure { book, config } => {
+            db.execute(
+                "INSERT INTO preference_changes VALUES(?,'',?)",
+                params![
+                    book.map(|b| b.to_string()).unwrap_or_default(),
+                    key.to_string()
+                ],
+            )?;
+            library::configure(db, book, config)?
+        }
+        Annotate {
+            id,
+            rev,
+            part,
+            quote,
+            comment,
+        } => library::annotate(db, key, id, rev, part, quote, comment)?,
         Apply { change } => apply(db, key, change)?,
         Policy { book, mode } => {
             active_book(db, book)?;

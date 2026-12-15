@@ -80,7 +80,11 @@ pub fn answer(
     )?;
     let latest = document(db, source, None)?;
     let stale = latest.archived || latest.book != d.book || latest.rev != source_rev;
+    if !stale {
+        adaptive::track(db, key, &d.book.to_string(), &source.to_string(), correct)?;
+    }
     Ok(
         json!({"quiz":quiz,"correct":correct,"answer":answer,"explanation":explanation,"source":source,"source_rev":source_rev,"next":if stale{"check_source"}else if correct{"advance"}else{"review"}}),
     )
 }
+pub mod adaptive;

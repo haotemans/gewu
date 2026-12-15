@@ -50,3 +50,29 @@ CREATE TABLE IF NOT EXISTS wiki_refs(
  target TEXT NOT NULL, heading TEXT, PRIMARY KEY(source,pos)
 );
 CREATE INDEX IF NOT EXISTS by_target ON wiki_refs(target);
+
+CREATE TABLE IF NOT EXISTS settings(scope TEXT PRIMARY KEY,config TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS annotations(id TEXT PRIMARY KEY,doc TEXT,rev INTEGER,part INTEGER,quote TEXT,comment TEXT, FOREIGN KEY(doc,rev) REFERENCES versions(id,rev));
+CREATE INDEX IF NOT EXISTS annotation_doc ON annotations(doc);
+CREATE TABLE IF NOT EXISTS extracted(doc TEXT REFERENCES heads(id),part INTEGER,label TEXT,body TEXT,metadata TEXT,PRIMARY KEY(doc,part));
+CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(doc UNINDEXED,part UNINDEXED,body,tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS add_passage AFTER INSERT ON extracted BEGIN
+ INSERT INTO passages(rowid,doc,part,body) VALUES(new.rowid,new.doc,new.part,new.body);
+END;
+CREATE TRIGGER IF NOT EXISTS drop_passage AFTER DELETE ON extracted BEGIN
+ DELETE FROM passages WHERE rowid=old.rowid;
+END;
+CREATE TABLE IF NOT EXISTS vault_base(id TEXT PRIMARY KEY,digest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memories(book TEXT,name TEXT,body TEXT,PRIMARY KEY(book,name));
+CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,parent TEXT,source TEXT,context TEXT,used INTEGER);
+CREATE INDEX IF NOT EXISTS reply_to ON conversations(parent);
+CREATE TABLE IF NOT EXISTS vectors(doc TEXT,rev INTEGER,part INTEGER,model TEXT,embedding TEXT,PRIMARY KEY(doc,part,model));
+CREATE TABLE IF NOT EXISTS activities(id TEXT PRIMARY KEY,book TEXT,source TEXT,rev INTEGER,topic TEXT,requires TEXT,data TEXT);
+CREATE INDEX IF NOT EXISTS topic_index ON activities(book,topic);
+CREATE TABLE IF NOT EXISTS skills(book TEXT,topic TEXT,total INTEGER,earned INTEGER,streak INTEGER,due INTEGER,PRIMARY KEY(book,topic));
+CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY,activity TEXT,body TEXT,correct INTEGER,created INTEGER DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS skills_log(id TEXT PRIMARY KEY,book TEXT,topic TEXT,correct INTEGER,created INTEGER);
+CREATE TABLE IF NOT EXISTS activity_drafts(id TEXT PRIMARY KEY,book TEXT,data TEXT,state TEXT);
+CREATE INDEX IF NOT EXISTS skills_time ON skills_log(created);
+-- Keep causal IDs, never prior memory values. Empty name denotes workspace or book settings.
+CREATE TABLE IF NOT EXISTS preference_changes(scope TEXT,name TEXT,request TEXT,PRIMARY KEY(scope,name,request));

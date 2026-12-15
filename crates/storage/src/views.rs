@@ -14,10 +14,10 @@ pub fn search(
                 AND (archived OR EXISTS(SELECT 1 FROM heads parent WHERE parent.id=heads.book AND parent.archived))=?2
                 AND id>?4 ");
     let needle = if text.chars().count() >= 3 && !text.contains('\0') {
-        sql.push_str("AND id IN (SELECT id FROM search_index WHERE search_index MATCH ?3) ");
+        sql.push_str("AND id IN (SELECT id FROM search_index WHERE search_index MATCH ?3 UNION SELECT doc FROM passages WHERE passages MATCH ?3) ");
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        sql.push_str("AND (instr(lower(title),lower(?3)) OR instr(lower(body),lower(?3))) ");
+        sql.push_str("AND (instr(lower(title),lower(?3)) OR instr(lower(body),lower(?3)) OR id IN (SELECT doc FROM extracted WHERE instr(lower(body),lower(?3)))) ");
         text
     };
     sql.push_str("ORDER BY id LIMIT 100");
@@ -49,4 +49,46 @@ pub fn links(db: &Connection, id: Uuid) -> Result<Value> {
     let mut stmt=db.prepare("SELECT l.id,l.note,l.source FROM links l JOIN heads h ON l.note=h.id WHERE (l.note=?1 OR l.source=?1) AND instr(h.body,'<!-- gewu:'||l.id||' -->')")?;
     let rows=stmt.query_map([id.to_string()],|r|Ok(json!({"link":r.get::<_,String>(0)?,"note":r.get::<_,String>(1)?,"source":r.get::<_,String>(2)?})))?;
     Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+}
+
+/// A directed graph of active same-book references. Ambiguous titles never create edges.
+pub fn graph(db: &Connection, book: Uuid) -> Result<Value> {
+    let id = book.to_string();
+    let mut stmt = db.prepare(
+        "SELECT id,title FROM heads WHERE book=? AND archived=0 AND id!=book ORDER BY id",
+    )?;
+    let nodes = stmt
+        .query_map([&id], |r| {
+            Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stmt=db.prepare("WITH unique_names AS (
+       SELECT name,min(id) AS target FROM note_names WHERE book=?1 GROUP BY name HAVING count(*)=1)
+       SELECT DISTINCT w.source,t.target,'wiki' FROM wiki_refs w JOIN note_names s ON s.id=w.source
+         JOIN unique_names t ON w.target=t.name WHERE s.book=?1
+       UNION SELECT l.note,l.source,'pdf' FROM links l JOIN heads n ON n.id=l.note JOIN heads f ON f.id=l.source
+         WHERE n.book=?1 AND f.book=?1 AND NOT n.archived AND NOT f.archived AND instr(n.body,'<!-- gewu:'||l.id||' -->')")?;
+    let edges=stmt.query_map([&id],|r|Ok(json!({"from":r.get::<_,String>(0)?,"to":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"nodes":nodes,"edges":edges}))
+}
+
+pub fn literature(
+    db: &Connection,
+    book: Option<Uuid>,
+    text: String,
+    offset: usize,
+) -> Result<Value> {
+    let mut stmt = db.prepare(
+        "SELECT e.doc,e.part,e.metadata,e.body FROM extracted e JOIN heads h ON h.id=e.doc
+        JOIN heads b ON h.book=b.id WHERE json_extract(e.metadata,'$.key') IS NOT NULL
+        AND NOT b.archived AND NOT h.archived AND (?1 IS NULL OR h.book=?1)
+        AND instr(lower(e.metadata),lower(?2)) ORDER BY e.doc,e.part LIMIT 50 OFFSET ?3",
+    )?;
+    let mut rows = stmt.query(params![book.map(|b| b.to_string()), text, offset])?;
+    let mut out = vec![];
+    while let Some(r) = rows.next()? {
+        out.push(json!({"id":r.get::<_,String>(0)?,"part":r.get::<_,usize>(1)?,
+            "fields":serde_json::from_str::<Value>(&r.get::<_,String>(2)?)?,"bibtex":r.get::<_,String>(3)?}));
+    }
+    Ok(Value::Array(out))
 }

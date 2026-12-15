@@ -12,6 +12,8 @@ def cargo(*args):
 
 # Every local edge must have an owner. Test-only fixtures may use other layers.
 allowed = {
+    "research": set(),
+    "context": {"storage","document"},
     "core": set(), "chat": set(), "identity": set(), "knowledge": set(), "sync": set(),
     "document": {"core"},
     "permission": {"document"},
@@ -20,7 +22,7 @@ allowed = {
     "backup": {"storage"},
     "agent": {"storage"},
     "studio": {"storage", "document"},
-    "engine": {"core", "document", "storage", "studio", "permission",
+    "engine": {"context", "research", "core", "document", "storage", "studio", "permission",
                "agent", "chat", "backup", "sync"},
     "server-host": {"engine", "identity"},
     "cloud": {"engine"},
