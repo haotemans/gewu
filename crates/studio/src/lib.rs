@@ -35,10 +35,44 @@ pub fn plan(db: &Connection, book: Option<Uuid>) -> Result<Value> {
     Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 pub fn progress(db: &Connection, book: Option<Uuid>) -> Result<Value> {
-    let (count,earned,possible)=db.query_row("SELECT count(*),coalesce(sum(earned),0),coalesce(sum(possible),0) FROM attempts WHERE ?1 IS NULL OR book=?1",[book.map(|x|x.to_string())],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)))?;
-    let mut stmt=db.prepare("SELECT quiz FROM answers WHERE (?1 IS NULL OR book=?1) GROUP BY quiz HAVING max(CASE WHEN correct=1 THEN rowid ELSE 0 END)<max(rowid) ORDER BY max(rowid) DESC")?;
+    let scope = book.map(|id| id.to_string());
+    let (count, earned, possible) = db.query_row(
+        "SELECT count(*),coalesce(sum(earned),0),coalesce(sum(possible),0)
+         FROM attempts WHERE ?1 IS NULL OR book=?1",
+        [&scope],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
+    // Keep the old quiz IDs and ordering. Current Studio grades belong to an
+    // activity, not its topic. skills_log supplies a monotonic local order even
+    // for submissions made in the same second; rowid is a local fallback.
+    let mut stmt = db.prepare(
+        "WITH recent_responses AS (
+            SELECT r.activity,r.correct,r.rowid AS response_row,
+                coalesce(log.created,r.created*1000) AS submitted_at,
+                row_number() OVER (
+                    PARTITION BY r.activity
+                    ORDER BY coalesce(log.created,r.created*1000) DESC,r.rowid DESC
+                ) AS position
+            FROM responses r JOIN activities a ON a.id=r.activity
+            LEFT JOIN skills_log log ON log.id=r.id
+            WHERE ?1 IS NULL OR a.book=?1
+        )
+        SELECT quiz AS item,0 AS format_order,max(rowid) AS recent_at,max(rowid) AS tie
+        FROM answers WHERE ?1 IS NULL OR book=?1
+        GROUP BY quiz HAVING max(CASE WHEN correct=1 THEN rowid ELSE 0 END)<max(rowid)
+        UNION ALL
+        SELECT activity,1,submitted_at,response_row FROM recent_responses
+        WHERE position=1 AND correct=0
+        ORDER BY format_order,recent_at DESC,tie DESC",
+    )?;
     let review = stmt
-        .query_map([book.map(|x| x.to_string())], |r| r.get::<_, String>(0))?
+        .query_map([&scope], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"attempts":count,"earned":earned,"possible":possible,"review":review}))
 }
