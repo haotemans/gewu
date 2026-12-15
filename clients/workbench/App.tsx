@@ -9,6 +9,9 @@ import {
   type Location,
   type Page,
   SessionChanged,
+  ReadingLayoutConflict,
+  type ReadingLayout,
+  type ReadingLayoutState,
   query,
   run,
   type Recovery,
@@ -169,7 +172,21 @@ function App() {
       } else if (v.rev !== opened.rev) {
         note.set({ ...v, kind: v.content.kind });
         if (v.content.kind === "note") body.set(v.content.text);
+        else if (v.content.kind === "file" && page() && !pinned()) {
+          page.set(undefined);
+          pick(-1);
+          error.set("PDF 已更新，请重新打开资料。");
+        }
       }
+    }
+    const paper = pinned();
+    if (paper && (!active || (!archived() && !items?.some(
+      (d) => d.id === paper.id && d.book === paper.book && d.rev === paper.rev,
+    )))) {
+      pinned.set(undefined);
+      page.set(undefined);
+      pick(-1);
+      rememberReader();
     }
     drafts.set(snapshot.drafts);
     books.set(all);
@@ -319,6 +336,7 @@ function App() {
         page.set(undefined);
         parent.set(undefined);
         mode.set("");
+        rememberReader();
       } finally {
         publishing.set(false);
       }
@@ -330,6 +348,7 @@ function App() {
       if (!target) throw Error("原笔记本已归档，请进入其他笔记本再恢复");
       const restored = await api.publish(r.slot, r.generation, true, target.id);
       recovery.set(recovery().filter((v) => v.slot !== r.slot));
+      detachReaderProfile();
       book.set(target);
       filter.set("");
       archived.set(false);
@@ -337,7 +356,9 @@ function App() {
       parent.set(undefined);
       question.set("");
       await refresh(true);
+      await resumeReader(target.id, false);
       await read(docs().find((d) => d.id === restored.id)!);
+      rememberReader();
     });
   }
   function listRecovery() {
@@ -360,15 +381,23 @@ function App() {
   }
   function change(d?: Doc) {
     if (!leave()) return;
-    book.set(d);
-    mode.set("");
-    studio.set("");
-    filter.set("");
-    archived.set(false);
-    parent.set(undefined);
-    question.set("");
-    note.set(undefined);
-    safe(() => refresh(true));
+    safe(async () => {
+      // Flush an explicitly adjusted split while it still belongs to this book.
+      if (pendingReader !== undefined) rememberReader();
+      await writeReader;
+      detachReaderProfile();
+      book.set(d);
+      mode.set("");
+      studio.set("");
+      filter.set("");
+      archived.set(false);
+      parent.set(undefined);
+      question.set("");
+      note.set(undefined);
+      clearReader();
+      await refresh(true);
+      if (d && scope() === d.id) await resumeReader(d.id);
+    });
   }
   safe(async () => {
     config.set(await api.status());
@@ -376,7 +405,10 @@ function App() {
     await refresh(true);
     if (config().session) {
       void follow();
-      recovery.set(await api.checkpoints());
+      await Promise.all([
+        resumeReader(),
+        api.checkpoints().then((rows) => recovery.set(rows), () => {}),
+      ]);
     }
   });
   function form(m: string) {
@@ -414,6 +446,140 @@ function App() {
   const pinned = signal<Doc | undefined>(undefined),
     ratio = signal(0.7),
     wholePage = signal(false);
+  let readerProfile: ReadingLayoutState | undefined,
+    writeReader = Promise.resolve(),
+    pendingReader: ReturnType<typeof setTimeout> | undefined;
+  const layoutFingerprint = (layout: ReadingLayout | null) =>
+    JSON.stringify([
+      layout?.note, layout?.pdf?.id, layout?.pdf?.rev, layout?.pdf?.page,
+      layout?.pdf?.whole_page, layout?.split,
+    ]);
+  function detachReaderProfile() {
+    if (pendingReader !== undefined) clearTimeout(pendingReader);
+    pendingReader = undefined;
+    readerProfile = undefined;
+  }
+  cleanup(detachReaderProfile);
+
+  function clearReader() {
+    pinned.set(undefined);
+    page.set(undefined);
+    pick(-1);
+    ratio.set(0.7);
+    wholePage.set(false);
+  }
+
+  function rememberReader(delay = 0) {
+    const state = readerProfile;
+    if (!state?.book || scope() !== state.book || stop.signal.aborted) return;
+    const bookID = state.book;
+    const current = mode() === "阅读" && note()?.book === bookID ? note() : undefined;
+    const file = current && page() ? pinned() ?? current : undefined;
+    const p = page();
+    const pdf = p && file?.kind === "file" && file.book === bookID
+      ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage() }
+      : null;
+    const id = current?.kind === "note" ? current.id : null;
+    const layout = id || pdf ? { note: id, pdf, split: ratio() } : null;
+    const key = layoutFingerprint(layout);
+    if (pendingReader !== undefined) clearTimeout(pendingReader);
+    const queue = () => {
+      pendingReader = undefined;
+      const ownsScope = () =>
+        readerProfile === state && scope() === bookID && !stop.signal.aborted;
+      // Only one request at a time: an earlier save can advance the expected
+      // generation, but a queued edit from a departed scope may not send.
+      writeReader = writeReader.then(async () => {
+        if (!ownsScope() || key === layoutFingerprint(state.layout)) return;
+        try {
+          const saved = await api.saveReadingLayout(bookID, state.generation, layout);
+          state.generation = saved.generation;
+          state.layout = saved.layout;
+        } catch (e) {
+          if (ownsScope()) {
+            detachReaderProfile();
+            if (!error())
+              error.set(e instanceof ReadingLayoutConflict || e instanceof SessionChanged
+                ? e.message : "阅读位置未保存。重新打开笔记本后可继续记录。");
+          }
+        }
+      });
+    };
+    if (delay) pendingReader = setTimeout(queue, delay);
+    else queue();
+  }
+
+  async function resumeReader(requestedBook?: string, reopen = true) {
+    if (!config().session) return;
+    // A save already issued before this switch must settle before loading its
+    // generation again. An aborted HTTP response may still commit; CAS protects a retry.
+    await writeReader;
+    if (stop.signal.aborted || (requestedBook && scope() !== requestedBook)) return;
+    let saved: ReadingLayoutState;
+    try {
+      saved = await api.readingLayout(requestedBook);
+    } catch {
+      return; // Layout storage is optional. Do not block drafts or reading.
+    }
+    if (stop.signal.aborted) return;
+    if (!requestedBook && !saved.book) {
+      const activeBook = scope();
+      if (activeBook) await resumeReader(activeBook, reopen);
+      return;
+    }
+    const target = books().find((b) => b.id === (requestedBook ?? saved.book));
+    if (!target || (saved.book !== null && saved.book !== target.id)) return;
+    if (scope() !== target.id) {
+      book.set(target);
+      clearReader();
+      await refresh(true);
+    }
+    if (stop.signal.aborted || scope() !== target.id) return;
+    readerProfile = { ...saved, book: target.id };
+    const layout = saved.layout;
+    if (!reopen || !layout) return;
+
+    // Active snapshot headers must match the current book, and reading never
+    // restores draft text or the previous citation selection.
+    const available = (id: string | null, kind: string) =>
+      docs().find((d) => d.id === id && d.book === target.id && d.kind === kind);
+    const memo = available(layout.note, "note");
+    let openedNote = false;
+    if (memo) {
+      try {
+        await read(memo);
+        openedNote = true;
+      } catch {
+        // The document may have moved since the snapshot.
+      }
+    }
+    const savedPdf = layout.pdf;
+    const file = available(savedPdf?.id ?? null, "file");
+    if (savedPdf && file) {
+      try {
+        const start = savedPdf.rev === file.rev ? savedPdf.page : 0;
+        wholePage.set(savedPdf.whole_page);
+        if (openedNote) {
+          const v = await api.get(file.id);
+          if (v.archived || v.book !== target.id || v.rev !== file.rev)
+            throw Error("资料已变化");
+          const restored = await reader.page(file.id, start);
+          if (!stop.signal.aborted) {
+            pinned.set(file);
+            page.set(restored);
+            studio.set("");
+          }
+        } else {
+          await read(file, undefined, false, undefined, start);
+        }
+      } catch {
+        wholePage.set(false);
+        if (openedNote && !stop.signal.aborted && !error())
+          error.set("未能恢复 PDF，已打开笔记。");
+      }
+    }
+    if (Number.isFinite(layout.split)) ratio.set(Math.max(0.4, Math.min(0.85, layout.split)));
+  }
   const splitWidth = () => width() - 46;
   const paperWidth = () => Math.min(splitWidth() - 360, splitWidth() * ratio());
   function FitButton() {
@@ -421,7 +587,10 @@ function App() {
       <Button
         icon="book-open"
         label={wholePage() ? "适宽" : "整页"}
-        action={() => wholePage.set(!wholePage())}
+        action={() => {
+          wholePage.set(!wholePage());
+          rememberReader();
+        }}
       />
     );
   }
@@ -429,13 +598,17 @@ function App() {
   const singlePage = () => !!page() && !paired();
   function pair(target: Doc) {
     if (!leave() || !page()) return;
-    safe(() => read(target, undefined, false, note()));
+    safe(async () => {
+      await read(target, undefined, false, note());
+      rememberReader();
+    });
   }
   function unpin() {
     if (busy()) return;
     page.set(undefined);
     pinned.set(undefined);
     pick(-1);
+    rememberReader();
   }
   function appendSelection() {
     if (!range().length || !paired()) return;
@@ -487,6 +660,7 @@ function App() {
       const next = await reader.page((paired() ? pinned()! : note()!).id, p.index + delta);
       pick(-1);
       page.set(next);
+      rememberReader();
     });
   }
   function showLinks() {
@@ -508,6 +682,7 @@ function App() {
       await reader.cite(note()!.id, page()!, first(), last(), target, request);
       await refresh();
       await read(target, undefined, true);
+      rememberReader();
     });
   }
   const focusLink = signal("");
@@ -535,6 +710,7 @@ function App() {
         page.set(next);
         anchor.set(loc);
         focusLink.set(c.link);
+        rememberReader();
       });
       return;
     }
@@ -549,6 +725,7 @@ function App() {
       const loc = await reader.resolve(c.link);
       await read(target, back ? undefined : loc, true);
       if (back) focusLink.set(c.link);
+      rememberReader();
     });
   }
   function markdown() {
@@ -565,16 +742,17 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc, loc?: Location, render = false, beside?: Doc) {
+  async function read(d: Doc, loc?: Location, render = false, beside?: Doc, start?: number) {
     const v = await api.get(d.id);
+    if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
     const citations = await reader.links(d.id);
     let pdf: Page | undefined;
-    if (v.content.kind === "file" && (loc || v.title.toLowerCase().endsWith(".pdf"))) {
+    if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
       try {
-        pdf = await reader.page(d.id, loc?.page_index ?? 0);
+        pdf = await reader.page(d.id, loc?.page_index ?? (v.rev === d.rev ? start : undefined) ?? 0);
       } catch {
-        if (loc) throw Error("无法打开引用原页，请检查原件和 Poppler");
+        if (loc || start !== undefined) throw Error("无法打开 PDF 原页，请检查原件和 Poppler");
         error.set("无法渲染 PDF，已切换至文本。请检查 Poppler 是否可用。");
       }
     }
@@ -616,7 +794,10 @@ function App() {
   function open(d: Doc) {
     if (!leave()) return;
     if (d.kind === "book") change(d);
-    else safe(() => read(d));
+    else safe(async () => {
+      await read(d);
+      rememberReader();
+    });
   }
   function create() {
     safe(async () => {
@@ -625,6 +806,8 @@ function App() {
       const newBook = mode() === "新建笔记本";
       const v = await api.create(t, newBook ? undefined : scope());
       if (newBook) {
+        detachReaderProfile();
+        clearReader();
         book.set({ id: v.id, book: v.id, rev: 1, kind: "book", title: t });
         mode.set("");
         studio.set("");
@@ -634,7 +817,12 @@ function App() {
       archived.set(false);
       filter.set("");
       await refresh(true);
-      if (!newBook) await read(docs().find((d) => d.id === v.id)!);
+      if (newBook) {
+        await resumeReader(v.id, false);
+      } else {
+        await read(docs().find((d) => d.id === v.id)!);
+        rememberReader();
+      }
     });
   }
   function upload() {
@@ -839,9 +1027,10 @@ function App() {
           start = e.pageX;
           initial = paperWidth() / splitWidth();
         }}
-        onResponderMove={(e) =>
-          ratio.set(Math.max(0.4, Math.min(0.85, initial + (e.pageX - start) / splitWidth())))
-        }
+        onResponderMove={(e) => {
+          ratio.set(Math.max(0.4, Math.min(0.85, initial + (e.pageX - start) / splitWidth())));
+          rememberReader(180);
+        }}
       >
         <View style={{ width: 4, height: 42, borderRadius: 2, backgroundColor: "#ccd0e4" }} />
       </View>
@@ -1512,6 +1701,7 @@ function App() {
                                 const d = note()!;
                                 await api.apply({ op: "move", id: d.id, rev: d.rev, book: b().id });
                                 mode.set("");
+                                rememberReader();
                                 await refresh();
                               })
                             }
@@ -1681,6 +1871,7 @@ function App() {
                         safe(async () => {
                           await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
                           mode.set("");
+                          rememberReader();
                           await refresh();
                         });
                       }}

@@ -18,3 +18,18 @@
 根清单、锁文件、公共命令和迁移统一由集成分支变更。保留 v2 默认数据库，不为尚未定型的
 功能提前加表。真实 v1 样本用上一代 CLI 创建，验证方法见 [基线](02-baseline.md)。
 Windows GUI、Word/PPT/Excel 忠实渲染和正式发布仍需各自的可运行证据。
+
+## 先行实现：阅读布局
+
+工作台用本机宿主的布局接口和独立 SQLite 配置保存阅读现场。既有工作库不升版本，也不引入新依赖。
+同一个笔记本和窗口按传入版本防止覆盖。布局与最近阅读笔记本指针在同一事务写入。
+只读恢复不改变指针；恢复先校验活动笔记本、资料与 PDF 修订。失效 PDF 不影响仍有效的笔记。
+当前界面使用固定主窗口位置，没有交付多窗管理。
+
+从构建后的真实本机宿主验证：
+
+    cargo build --locked -p gewu-workbench -p gewu-cli --all-features
+    python3 -B scripts/test_workbench_layout.py target/debug/gewu-workbench target/debug/gewu-engine --backup
+
+脚本验证会话、重启、跨笔记本/窗口/系统配置隔离、过期写入、归档降级、文档事件未改变和加密备份不夹带布局。
+这不是 Windows 原生验收。

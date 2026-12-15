@@ -1,5 +1,8 @@
 export type Doc = { id: string; book: string; rev: number; title: string; kind: string };
-export type RecordDoc = Doc & { content: { kind: string; text: string; prompt: string; response: string } };
+export type RecordDoc = Doc & {
+  archived?: boolean;
+  content: { kind: string; text: string; prompt: string; response: string };
+};
 export type Activity = {
   id: string;
   topic: string;
@@ -31,7 +34,18 @@ export type Snapshot = {
   progress: Progress;
   document: (RecordDoc & { archived: boolean }) | null;
 };
+export type ReadingLayout = {
+  note: string | null;
+  pdf: { id: string; rev: number; page: number; whole_page: boolean } | null;
+  split: number;
+};
+export type ReadingLayoutState = {
+  book: string | null;
+  generation: number;
+  layout: ReadingLayout | null;
+};
 export class SessionChanged extends Error {}
+export class ReadingLayoutConflict extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
@@ -50,6 +64,8 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
+  if (op === "layout" && res.status === 409)
+    throw new ReadingLayoutConflict("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -62,7 +78,20 @@ export function query<T>(op: string, args: object = {}): Promise<T> {
 export function run<T>(command: object, request = crypto.randomUUID()): Promise<T> {
   return post<T>("run", { request, command });
 }
+// Book omission asks for the most recently saved reader, not the last UI route.
+async function layoutRequest(body: object): Promise<ReadingLayoutState> {
+  const cancel = new AbortController();
+  const timeout = setTimeout(() => cancel.abort(), 2500);
+  try {
+    return await post<ReadingLayoutState>("layout", { window: "main", ...body }, undefined, cancel.signal);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 export const api = {
+  readingLayout: (book?: string) => layoutRequest({ op: "get", book }),
+  saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null) =>
+    layoutRequest({ op: "save", book, expected, layout }),
   async status() {
     const status = await post<Config>("status", {});
     session = status.session;

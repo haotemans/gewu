@@ -50,6 +50,15 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "snapshot" {
         return app.feed.snapshot(serde_json::from_slice(&body)?);
     }
+    if op == "layout" {
+        if body.len() > 4096 {
+            return Err("layout request too large".into());
+        }
+        let args = serde_json::from_slice(&body)?;
+        let path = gewu_engine::layout::profile_path(&app.path)?;
+        let engine = Engine::open(&app.path)?;
+        return Ok(serde_json::to_value(engine.reading_layout(&path, args)?)?);
+    }
     let mut engine = Engine::open(app.path)?;
     match op {
         "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
@@ -164,6 +173,9 @@ async fn ask(app: App, body: Bytes) -> Result<Value> {
 type Reply = std::result::Result<Json<Value>, StatusCode>;
 async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
     authorize(&app, &h)?;
+    if op == "layout" && !h.contains_key("x-gewu-session") {
+        return Err(StatusCode::PRECONDITION_FAILED);
+    }
     if op == "changes" {
         return app.feed.wait(body).await;
     }

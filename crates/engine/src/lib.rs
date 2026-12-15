@@ -17,6 +17,7 @@ mod orchestrator;
 pub use gewu_backup as backup;
 pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
+pub mod layout;
 mod library;
 mod recovery;
 pub use library::Settings;

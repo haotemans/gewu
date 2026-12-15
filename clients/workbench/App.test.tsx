@@ -214,3 +214,87 @@ test("practice replaces the dashboard and stays accessible with the sidebars hid
   await app.press("退出练习");
   await app.waitFor("新建对话");
 });
+
+function savedReaderFixture(pdfFails = false) {
+  const book = { id: "a", book: "a", title: "预存笔记本", kind: "book", rev: 1 };
+  const file = { id: "f", book: "a", title: "paper.pdf", kind: "file", rev: 2 };
+  const note = { id: "n", book: "a", title: "已存笔记", kind: "note", rev: 3 };
+  const layout = { note: note.id, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62 };
+  const requests: unknown[] = [];
+  const pages: unknown[] = [];
+  const launch = () => open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { session: "current", demo: false, model: null } },
+      ["POST " + endpoint + "changes"]: { open: true },
+      ["POST " + endpoint + "checkpoint"]: { body: [] },
+      ["POST " + endpoint + "layout"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        requests.push(req);
+        if (req.op === "get") return { body: { book: book.id, generation: 7, layout } };
+        return { status: 409 }; // Another app window saved a newer generation.
+      },
+      ["POST " + endpoint + "snapshot"]: ({ body }) => ({
+        body: {
+          cursor: "0",
+          books: [book],
+          items: JSON.parse(body!).book ? [file, note] : null,
+          drafts: [],
+          plan: [],
+          progress: { attempts: 0, earned: 0, possible: 0 },
+        },
+      }),
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        const d = req.id === file.id ? file : note;
+        return { body: req.op === "links" ? [] : { ...d, content: { kind: d.kind, text: "已保存正文" } } };
+      },
+      ["POST " + endpoint + "page"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        pages.push(req);
+        if (pdfFails) return { status: 409 };
+        return {
+          body: { index: req.index, pages: 3, width: 612, height: 792, rotation: 0, words: [], src: "" },
+        };
+      },
+    },
+  });
+  return { launch, requests, pages, layout };
+}
+
+test("reload a saved split and don't overwrite a newer layout from another window", async () => {
+  const { launch, requests, pages, layout } = savedReaderFixture();
+  const app = await launch();
+  await app.waitFor("结束分屏");
+  await app.waitFor("2 / 3");
+  expect(app.texts()).toContain("已存笔记");
+  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(requests).toEqual([{ op: "get", window: "main" }]);
+
+  await app.press("适宽");
+  await app.waitFor("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
+  await app.press("结束分屏");
+  await app.waitFor("引用 0");
+  expect(requests).toEqual([
+    { op: "get", window: "main" },
+    {
+      op: "save",
+      window: "main",
+      book: "a",
+      expected: 7,
+      layout: { ...layout, pdf: { ...layout.pdf, whole_page: false } },
+    },
+  ]);
+});
+
+test("a saved PDF that cannot render leaves the note open without changing the profile", async () => {
+  const { launch, requests, pages } = savedReaderFixture(true);
+  const app = await launch();
+  await app.waitFor("未能恢复 PDF，已打开笔记。");
+  expect(app.texts()).toContain("已存笔记");
+  expect(app.texts().includes("结束分屏")).toBe(false);
+  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(requests).toEqual([{ op: "get", window: "main" }]);
+});
