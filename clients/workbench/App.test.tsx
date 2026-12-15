@@ -29,7 +29,7 @@ test("open a notebook and navigate back to the library", async () => {
   await app.waitFor("数学");
   await app.press("数学");
   await app.waitFor("求导");
-  await app.press("格物");
+  await app.press("id:library-home");
   await app.waitFor("全部笔记本");
   expect(app.texts()).toContain("全局进度");
 });

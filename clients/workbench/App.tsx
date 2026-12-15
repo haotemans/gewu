@@ -35,7 +35,7 @@ const panel = {
   borderRadius: 18,
   overflow: "hidden",
 } as const;
-const h = { ...row, height: 66, paddingHorizontal: 21 };
+const h = { ...row, height: 56, paddingHorizontal: 18 };
 const title = { fontSize: 18, fontWeight: 650, color: ink };
 const small = { fontSize: 13, color: muted };
 const field = { fontSize: 15, color: ink, flex: 1 };
@@ -947,20 +947,33 @@ function App() {
   }
   return (
     <View style={{ flex: 1, backgroundColor: "#f5f6fa" }} onLayout={(e) => width.set(e.bounds.size.width)}>
-      <View style={{ ...row, height: 74, paddingHorizontal: 24 }}>
-        <View role="button" onPress={() => change()} style={{ ...row, gap: 8 }}>
+      <View style={{ ...row, height: 54, paddingHorizontal: 16, gap: 6 }}>
+        <View
+          role="button"
+          testID="library-home"
+          accessibilityLabel="格物，返回全部笔记本"
+          tooltip={
+            <View
+              style={{ backgroundColor: ink, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 }}
+            >
+              <Text style={{ color: "#ffffff", fontSize: 13 }}>格物 · 返回全部笔记本</Text>
+            </View>
+          }
+          onPress={() => change()}
+          style={{ ...chip, width: 40, height: 40, paddingHorizontal: 0 }}
+          hoverStyle={{ backgroundColor: pale }}
+        >
           <Logo />
-          <Text style={{ fontSize: 23, fontWeight: 750, color: ink }}>格物</Text>
         </View>
-        <View style={{ width: 1, height: 22, backgroundColor: "#d9dce7", marginHorizontal: 9 }} />
+        <View style={{ width: 1, height: 18, backgroundColor: "#d9dce7", marginHorizontal: 4 }} />
         <View
           role="button"
           onPress={() => form("切换笔记本")}
-          style={{ ...row, padding: 6, borderRadius: 9 }}
+          style={{ ...row, padding: 6, gap: 6, borderRadius: 9 }}
           hoverStyle={{ backgroundColor: "#ebeaf6" }}
         >
-          <Icon name="book-open" color={violet} />
-          <Text style={{ numberOfLines: 1, fontSize: 16, fontWeight: 550, maxWidth: 200, color: ink }}>
+          <Icon name="book-open" size={16} color={violet} />
+          <Text style={{ numberOfLines: 1, fontSize: 14, fontWeight: 500, maxWidth: 200, color: ink }}>
             {heading()}
           </Text>
           <Icon name="chevron-down" size={16} />
@@ -1395,8 +1408,8 @@ function App() {
                       <View style={{ borderRadius: 17, overflow: "hidden" }}>
                         <Landscape />
                       </View>
-                      <View style={{ gap: 10, marginTop: 6 }}>
-                        <Text style={{ fontSize: 29, fontWeight: 700, color: ink }}>{heading()}</Text>
+                      <View style={{ gap: 6, marginTop: 0 }}>
+                        <Text style={{ fontSize: 21, fontWeight: 650, color: ink }}>{heading()}</Text>
                         <Text style={{ ...small, fontSize: 14 }}>
                           {docs().length +
                             (scope() ? " 份资料" : " 个笔记本") +
@@ -1726,7 +1739,7 @@ function App() {
           <Grip right={true} />
           <View style={{ ...panel, width: solo() ? width() - 46 : Math.min(right(), width() * 0.32) }}>
             <View style={h}>
-              <Text style={{ ...title, flex: 1, fontSize: 19 }}>
+              <Text style={{ ...title, flex: 1, fontSize: 17 }}>
                 {practicing() ? "学习活动" : studio() || "Studio"}
               </Text>
               <Button

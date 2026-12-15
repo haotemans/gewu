@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "build": 1,
   "appearance": "light",
-  "window": { "title": "格物 GEWU" },
+  "window": { "title": "工作空间" },
   "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true }
 }

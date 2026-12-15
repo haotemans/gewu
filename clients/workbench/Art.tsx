@@ -18,8 +18,9 @@ export function Icon(p: { name: string; size?: number; color?: string }) {
 export function Logo() {
   return (
     <Canvas
-      style={{ width: 46, height: 46 }}
-      draw={(c) => {
+      style={{ width: 34, height: 34, pointerEvents: "none" }}
+      draw={(c, { width }) => {
+        c.scale(width / 46, width / 46);
         c.lineJoin = "round";
         c.lineWidth = 2;
         function paint(path: string, color: string, edge?: string) {
@@ -52,8 +53,12 @@ export function Logo() {
 export function Landscape() {
   return (
     <Canvas
-      style={{ height: 204 }}
-      draw={(c, { width: w, height: h }) => {
+      style={{ height: 146 }}
+      draw={(c, { width, height }) => {
+        const h = 204,
+          scale = height / h,
+          w = width / scale;
+        c.scale(scale, scale);
         const g = c.createLinearGradient(0, 0, w, h);
         g.addColorStop(0, "#eaf3ff");
         g.addColorStop(0.49, "#f2f0ff");
