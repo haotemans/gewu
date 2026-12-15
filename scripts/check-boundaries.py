@@ -12,6 +12,7 @@ def cargo(*args):
 
 # Every local edge must have an owner. Test-only fixtures may use other layers.
 allowed = {
+    "workbench": {"engine"},
     "research": set(),
     "context": {"storage","document"},
     "core": set(), "chat": set(), "identity": set(), "knowledge": set(), "sync": set(),

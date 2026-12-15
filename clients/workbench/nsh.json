@@ -1,0 +1,9 @@
+{
+  "name": "GEWU",
+  "id": "io.github.haotemans.gewu",
+  "version": "0.1.0",
+  "build": 1,
+  "appearance": "light",
+  "window": { "title": "格物 GEWU" },
+  "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true }
+}

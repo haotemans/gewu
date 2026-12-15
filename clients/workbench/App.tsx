@@ -1,0 +1,1205 @@
+import { mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { Input } from "nsh/base";
+import {
+  api,
+  query,
+  run,
+  type Doc,
+  type Activity,
+  type Progress,
+  type Answer,
+  type Exercise,
+  type Part,
+  type Config,
+  type Draft,
+} from "./sdk";
+import { Logo, Icon, Landscape } from "./Art";
+const ink = "#202437",
+  muted = "#72788d",
+  violet = "#655bdc",
+  line = "#e6e8ef",
+  pale = "#f0efff";
+const row = { flexDirection: "row", alignItems: "center", gap: 10 } as const;
+const panel = {
+  backgroundColor: "#ffffff",
+  borderWidth: 1,
+  borderColor: line,
+  borderRadius: 18,
+  overflow: "hidden",
+} as const;
+const h = { ...row, height: 66, paddingHorizontal: 21 };
+const title = { fontSize: 18, fontWeight: 650, color: ink };
+const small = { fontSize: 13, color: muted };
+const field = { fontSize: 15, color: ink, flex: 1 };
+const chip = {
+  ...row,
+  borderRadius: 11,
+  paddingHorizontal: 13,
+  height: 40,
+  justifyContent: "center",
+} as const;
+const colors = ["#7161d8", "#3784d3", "#20987f", "#cb7841", "#b9588d", "#5572d9"];
+const tints = ["#efebff", "#e4f1ff", "#def6ee", "#fff0e1", "#fce8f1", "#e9edff"];
+const tools = ["练习测试", "学习卡片", "学习计划", "错题复习", "新建笔记", "制作卡片"];
+const glyphs = ["list-checks", "layers", "graduation-cap", "rotate-ccw", "square-pen", "sparkles"];
+function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean }) {
+  return (
+    <View
+      role="button"
+      onPress={p.action}
+      style={{
+        ...chip,
+        paddingHorizontal: p.label ? 13 : 8,
+        backgroundColor: p.primary ? violet : "#ffffff00",
+      }}
+      hoverStyle={{ backgroundColor: p.primary ? "#584ccb" : pale }}
+    >
+      <Icon name={p.icon} color={p.primary ? "#ffffff" : muted} />
+      <If when={!!p.label}>
+        <Text style={{ fontSize: 14, color: p.primary ? "#ffffff" : ink }}>{p.label}</Text>
+      </If>
+    </View>
+  );
+}
+function App() {
+  const width = signal(1440),
+    left = signal(304),
+    right = signal(338),
+    showL = signal(true),
+    showR = signal(true);
+  const config = signal<Config>({ model: null, demo: false }),
+    books = signal<Doc[]>([]),
+    book = signal<Doc | undefined>(undefined),
+    docs = signal<Doc[]>([]),
+    chosen = signal<string[]>([]),
+    filter = signal(""),
+    archived = signal(false);
+  const activities = signal<Activity[]>([]),
+    progress = signal<Progress>({ attempts: 0, earned: 0, possible: 0 });
+  const mode = signal(""),
+    studio = signal(""),
+    name = signal(""),
+    note = signal<Doc | undefined>(undefined),
+    body = signal(""),
+    dirty = signal(false);
+  const question = signal(""),
+    response = signal(""),
+    hits = signal<Doc[]>([]),
+    prompt = signal(""),
+    busy = signal(false),
+    error = signal("");
+  const quiz = signal<Exercise | undefined>(undefined),
+    current = signal<Activity | undefined>(undefined),
+    reply = signal(""),
+    checks = signal<number[]>([]),
+    result = signal<Answer | undefined>(undefined);
+  const drafts = signal<Draft[]>([]);
+  const parent = signal<string | undefined>(undefined),
+    threads = signal<Doc[]>([]);
+  const scope = () => book()?.id,
+    heading = () => book()?.title ?? "全部笔记本",
+    cloud = () => !!config().model && !!book();
+  const selected = () => docs().filter((d) => chosen().includes(d.id));
+  const toggle = (arr: string[], id: string) =>
+    arr.includes(id) ? arr.filter((v) => v !== id) : [...arr, id];
+  const safe = async (fn: () => Promise<void>) => {
+    if (busy()) return;
+    busy.set(true);
+    error.set("");
+    try {
+      await fn();
+    } catch (e) {
+      error.set(String(e));
+    } finally {
+      busy.set(false);
+    }
+  };
+  const leave = () => {
+    if (dirty() || busy()) {
+      error.set(dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
+      return false;
+    }
+    return true;
+  };
+  async function refresh(reset = false) {
+    const id = scope();
+    const [all, list, plan, stats] = await Promise.all([
+      api.list(),
+      api.list(id, "", archived()),
+      query<Activity[]>("schedule", { book: id }),
+      query<Progress>("progress", { book: id }),
+    ]);
+    drafts.set(id ? await query<Draft[]>("drafts", { book: id }) : []);
+    books.set(all);
+    threads.set(list.filter((d) => d.kind === "chat"));
+    docs.set(list.filter((d) => ["book", "note", "file"].includes(d.kind)));
+    activities.set(plan);
+    progress.set(stats);
+    chosen.set(
+      docs()
+        .filter((d) => reset || chosen().includes(d.id))
+        .map((d) => d.id),
+    );
+  }
+  function change(d?: Doc) {
+    if (!leave()) return;
+    book.set(d);
+    mode.set("");
+    studio.set("");
+    filter.set("");
+    archived.set(false);
+    parent.set(undefined);
+    question.set("");
+    note.set(undefined);
+    safe(() => refresh(true));
+  }
+  safe(async () => {
+    config.set(await api.status());
+    if (config().demo) book.set((await api.list())[0]);
+    await refresh(true);
+  });
+  function form(m: string) {
+    if (!leave()) return;
+    name.set("");
+    mode.set(m);
+  }
+  async function read(d: Doc) {
+    const v = await api.get(d.id);
+    let text = v.content.text;
+    if (v.content.kind === "file") {
+      const parts: Part[] = [];
+      while (true) {
+        const batch = await query<Part[]>("parts", {
+          id: d.id,
+          offset: parts.length ? parts[parts.length - 1].part + 1 : 0,
+        });
+        parts.push(...batch);
+        if (batch.length < 25) break;
+      }
+      text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
+    }
+    note.set({ ...v, kind: v.content.kind });
+    body.set(text);
+    dirty.set(false);
+    mode.set("阅读");
+    if (width() < 900) showL.set(false);
+  }
+  function open(d: Doc) {
+    if (!leave()) return;
+    if (d.kind === "book") change(d);
+    else safe(() => read(d));
+  }
+  function create() {
+    safe(async () => {
+      const t = name().trim();
+      if (!t) throw Error("请输入标题");
+      const newBook = mode() === "新建笔记本";
+      const v = await api.create(t, newBook ? undefined : scope());
+      if (newBook) {
+        book.set({ id: v.id, book: v.id, rev: 1, kind: "book", title: t });
+        mode.set("");
+        studio.set("");
+        parent.set(undefined);
+        question.set("");
+      }
+      archived.set(false);
+      filter.set("");
+      await refresh(true);
+      if (!newBook) await read(docs().find((d) => d.id === v.id)!);
+    });
+  }
+  function save() {
+    safe(async () => {
+      const d = note()!,
+        text = body();
+      await api.apply({ op: "edit", id: d.id, rev: d.rev, text });
+      note.set({ ...d, rev: d.rev + 1 });
+      dirty.set(body() !== text);
+      await refresh();
+    });
+  }
+  function upload() {
+    if (!leave()) return;
+    safe(async () => {
+      const files = await Picker.pickFiles({ multiple: true, maxSize: 32 * 1024 * 1024 });
+      for (const item of files ?? []) {
+        if (item.file) {
+          const x = await api.import(scope()!, item.file);
+          if (!x.indexed) error.set("原件已保存，文本提取未完成");
+        }
+      }
+      archived.set(false);
+      await refresh(true);
+    });
+  }
+  let preview: { digest: string; context: object; prompt: string; topic?: string } | undefined;
+  function review(d: Draft, approve: boolean) {
+    safe(async () => {
+      await run({ op: "review_activity", draft: d.draft, approve });
+      await refresh();
+      if (!drafts().length) studio.set("");
+    });
+  }
+  function practice() {
+    if (!leave()) return;
+    const source = selected().find((d) => d.kind === "note");
+    if (!source) {
+      error.set("请先勾选一篇笔记");
+      return;
+    }
+    safe(async () => {
+      const context = { global: false, sources: [{ id: source.id, rev: source.rev, part: 0 }] };
+      const v = await query<{ digest: string }>("context", { book: scope(), context });
+      const t = source.title;
+      const q = question().trim() || "根据笔记与该主题的学习进度，生成一道有解析的练习题。";
+      preview = { digest: v.digest, context, prompt: q, topic: t };
+      prompt.set(q);
+      response.set(
+        "主题  ·  " +
+          t +
+          "\n将发送以下笔记全文和该主题当前的练习次数、得分、连续答对次数、复习时间及笔记本编号。\n\n" +
+          (await api.get(source.id)).content.text,
+      );
+      mode.set("发送预览");
+    });
+  }
+  function send(q = question()) {
+    if (!q.trim() || !leave()) return;
+    safe(async () => {
+      const source = selected();
+      if (!source.length) throw Error("请先勾选资料或笔记本");
+      prompt.set(q);
+      if (cloud()) {
+        if (!source.some((d) => d.kind === "note")) throw Error("请至少选择一篇 Markdown 笔记");
+        const context = {
+          sources: source.map(({ id, rev }) => ({ id, rev, part: 0 })),
+          global: false,
+          parent: parent(),
+        };
+        const v = await query<{
+          digest: string;
+          evidence: {
+            turns: { user: string; assistant: string }[];
+            sources: { title: string; text: string }[];
+          };
+        }>("context", { book: scope(), context });
+        preview = { digest: v.digest, context, prompt: q };
+        response.set(
+          [
+            ...v.evidence.sources.map((s) => s.title + "\n" + s.text),
+            ...v.evidence.turns.map((t) => t.user + "\n" + t.assistant),
+          ].join("\n\n"),
+        );
+        mode.set("发送预览");
+      } else {
+        const list = await api.list(scope(), q.trim());
+        const found = scope()
+          ? list.filter((d) => chosen().includes(d.id))
+          : (await Promise.all(source.map((d) => api.list(d.id, q.trim())))).flat();
+        hits.set(found.filter((d) => d.kind === "note" || d.kind === "file"));
+        mode.set("本地检索");
+        question.set("");
+      }
+    });
+  }
+  function confirm() {
+    safe(async () => {
+      const p = preview!;
+      const v = await api.ask(scope()!, p.context, p.digest, p.prompt, p.topic);
+      if (p.topic) {
+        await refresh();
+        mode.set("");
+        question.set("");
+        studio.set(v.draft ? "待审核练习" : "");
+        return;
+      }
+      response.set((await api.get(v.id)).content.response);
+      question.set("");
+      parent.set(v.id);
+      mode.set("对话");
+      await refresh();
+    });
+  }
+  function start(a: Activity) {
+    if (a.step === "check_source" || a.step === "locked") {
+      error.set(a.step === "locked" ? "请先完成前置练习" : "来源版本已改变，请核对后重新制作练习");
+      return;
+    }
+    safe(async () => {
+      quiz.set(await query<Exercise>("activity", { id: a.id }));
+      current.set(a);
+      reply.set("");
+      checks.set([]);
+      result.set(undefined);
+      studio.set("答题");
+    });
+  }
+  function submit(value: unknown) {
+    safe(async () => {
+      if (result()) return;
+      result.set(await run<Answer>({ op: "submit", activity: current()!.id, reply: value }));
+      await refresh();
+    });
+  }
+  const cardQ = signal(""),
+    cardA = signal("");
+  function card() {
+    safe(async () => {
+      const d = selected().find((x) => x.kind === "note");
+      if (!d || !cardQ().trim() || !cardA().trim()) throw Error("请勾选来源笔记，填写正反面");
+      await run({
+        op: "create_activity",
+        activity: {
+          source: d.id,
+          rev: d.rev,
+          topic: cardQ().slice(0, 40),
+          prompt: cardQ(),
+          explanation: cardA(),
+          exercise: { kind: "flashcard", back: cardA() },
+        },
+      });
+      cardQ.set("");
+      cardA.set("");
+      await refresh();
+      studio.set("");
+    });
+  }
+  const filtered = signal<Activity[]>([]);
+  function tool(i: number) {
+    if (i === 4 || i === 5) {
+      if (archived()) {
+        error.set("请先返回资料列表");
+        return;
+      }
+      if (!book()) {
+        error.set("请先打开一个笔记本");
+        return;
+      }
+      if (i === 4) form("新建笔记");
+      else studio.set(tools[i]);
+      return;
+    }
+    safe(async () => {
+      const list = activities().filter((a) => !["locked", "check_source"].includes(a.step));
+      if (i < 2) {
+        const types = await Promise.all(list.map((a) => query<Exercise>("activity", { id: a.id })));
+        filtered.set(list.filter((_, j) => (types[j].exercise.kind === "flashcard") === (i === 1)));
+      } else filtered.set(i === 3 ? list.filter((a) => a.attempts && !a.streak) : list);
+      studio.set(tools[i]);
+    });
+  }
+  function Grip(p: { right: boolean }) {
+    let x = 0,
+      initial = 0;
+    const size = p.right ? right : left;
+    return (
+      <View
+        style={{ width: 14 }}
+        hoverStyle={{ backgroundColor: "#e8e8f8" }}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={(e) => {
+          x = e.pageX;
+          initial = size();
+        }}
+        onResponderMove={(e) =>
+          size.set(Math.min(width() * 0.34, Math.max(246, initial + (e.pageX - x) * (p.right ? -1 : 1))))
+        }
+      />
+    );
+  }
+  function entry(d: Doc) {
+    if (!archived()) {
+      open(d);
+      return;
+    }
+    if (!leave()) return;
+    safe(async () => {
+      await api.apply({ op: "archive", id: d.id, rev: d.rev, archived: false });
+      await refresh(true);
+    });
+  }
+  const narrow = () => width() < 930;
+  const leftOn = () => showL() && (!narrow() || !showR()),
+    rightOn = () => showR() && (!narrow() || !showL());
+  const solo = () => width() < 640 && (leftOn() || rightOn());
+  const suggestions = () =>
+    archived()
+      ? []
+      : docs()
+          .filter((x) => chosen().includes(x.id))
+          .slice(0, 3);
+  function activityList(list: () => Activity[]) {
+    return (
+      <View style={{ gap: 6 }}>
+        <Each of={list()} key={(a) => a.id}>
+          {(a, i) => (
+            <View
+              role="button"
+              onPress={() => start(a())}
+              style={{ ...row, paddingVertical: 12, borderRadius: 12, gap: 13 }}
+              hoverStyle={{ backgroundColor: "#f8f8ff" }}
+            >
+              <View
+                style={{
+                  ...chip,
+                  width: 41,
+                  height: 42,
+                  paddingHorizontal: 0,
+                  backgroundColor: tints[i() % 3],
+                }}
+              >
+                <Icon name={glyphs[i() % 3]} color={colors[i() % 3]} size={21} />
+              </View>
+              <View style={{ flex: 1, gap: 5 }}>
+                <Text style={{ numberOfLines: 1, fontSize: 15, fontWeight: 550, color: ink }}>
+                  {a().topic}
+                </Text>
+                <Text style={{ ...small, fontSize: 12 }}>
+                  {a().step === "check_source"
+                    ? "需核对来源"
+                    : a().step === "locked"
+                      ? "等待前置练习"
+                      : a().step === "review"
+                        ? "到期复习"
+                        : a().attempts
+                          ? "已练习 " + a().attempts + " 次  ·  连续答对 " + a().streak + " 次"
+                          : "未开始  ·  " + (books().find((b) => b.id === a().book)?.title || "练习")}
+                </Text>
+              </View>
+              <Icon name="chevron-right" size={16} color="#989eb0" />
+            </View>
+          )}
+        </Each>
+        <If when={!list().length}>
+          <Text style={small}>暂无学习活动</Text>
+        </If>
+      </View>
+    );
+  }
+  return (
+    <View style={{ flex: 1, backgroundColor: "#f5f6fa" }} onLayout={(e) => width.set(e.bounds.size.width)}>
+      <View style={{ ...row, height: 74, paddingHorizontal: 24 }}>
+        <View role="button" onPress={() => change()} style={{ ...row, gap: 8 }}>
+          <Logo />
+          <Text style={{ fontSize: 23, fontWeight: 750, color: ink }}>格物</Text>
+        </View>
+        <View style={{ width: 1, height: 22, backgroundColor: "#d9dce7", marginHorizontal: 9 }} />
+        <View
+          role="button"
+          onPress={() => form("切换笔记本")}
+          style={{ ...row, padding: 6, borderRadius: 9 }}
+          hoverStyle={{ backgroundColor: "#ebeaf6" }}
+        >
+          <Icon name="book-open" color={violet} />
+          <Text style={{ numberOfLines: 1, fontSize: 16, fontWeight: 550, maxWidth: 200, color: ink }}>
+            {heading()}
+          </Text>
+          <Icon name="chevron-down" size={16} />
+        </View>
+        <View style={{ flex: 1 }} />
+        <If when={width() > 740}>
+          <Icon name="circle-check" size={16} color="#618f83" />
+          <Text style={small}>
+            {busy() ? "处理中…" : dirty() ? "尚未保存" : config().demo ? "本地示例库" : "本地工作库"}
+          </Text>
+          <View style={{ width: 8 }} />
+        </If>
+        <If when={!leftOn()}>
+          <Button
+            icon="panel-left"
+            action={() => {
+              showL.set(true);
+              if (narrow()) showR.set(false);
+            }}
+          />
+        </If>
+        <If when={!rightOn()}>
+          <Button
+            icon="panel-right"
+            action={() => {
+              showR.set(true);
+              if (narrow()) showL.set(false);
+            }}
+          />
+        </If>
+        <Button icon="settings" action={() => form("工作空间设置")} />
+      </View>
+      <If when={!!error()}>
+        <View
+          style={{
+            ...row,
+            marginHorizontal: 18,
+            paddingHorizontal: 15,
+            backgroundColor: "#ffebe8",
+            borderRadius: 12,
+          }}
+        >
+          <Text style={{ ...field, color: "#a34c41" }}>{error()}</Text>
+          <Button icon="x" action={() => error.set("")} />
+        </View>
+      </If>
+      <View style={{ flex: 1, flexDirection: "row", paddingHorizontal: 16, paddingBottom: 16 }}>
+        <If when={leftOn()}>
+          <View style={{ ...panel, width: solo() ? width() - 32 : Math.min(left(), width() * 0.32) }}>
+            <View style={h}>
+              <Text style={title}>{scope() ? "资料" : "笔记本"}</Text>
+              <Text style={{ ...small, color: violet, fontWeight: 600 }}>{docs().length}</Text>
+              <View style={{ flex: 1 }} />
+              <Button icon="panel-left" action={() => showL.set(false)} />
+            </View>
+            <View style={{ paddingHorizontal: 18, gap: 13 }}>
+              <View
+                role="button"
+                onPress={() => (book() ? upload() : form("新建笔记本"))}
+                style={{ ...chip, backgroundColor: pale, height: 44 }}
+                hoverStyle={{ backgroundColor: "#e3e1ff" }}
+              >
+                <Icon name="plus" color={violet} />
+                <Text style={{ fontSize: 15, color: violet, fontWeight: 600 }}>
+                  {scope() ? "添加资料" : "新建笔记本"}
+                </Text>
+              </View>
+              <View
+                style={{
+                  ...row,
+                  borderRadius: 10,
+                  height: 40,
+                  backgroundColor: "#f6f7fa",
+                  paddingHorizontal: 12,
+                }}
+              >
+                <Icon name="search" size={17} color="#9197aa" />
+                <Input
+                  style={{ ...field, fontSize: 14 }}
+                  placeholder={scope() ? "搜索资料" : "搜索笔记本"}
+                  value={filter()}
+                  onChange={(e) => filter.set(e.value)}
+                />
+              </View>
+            </View>
+            <View
+              role="button"
+              style={{ ...row, paddingHorizontal: 24, height: 56 }}
+              onPress={() => chosen.set(chosen().length === docs().length ? [] : docs().map((d) => d.id))}
+            >
+              <Text style={{ ...small, flex: 1 }}>
+                {archived() ? "点击恢复归档" : scope() ? "选择全部资料" : "选择全部笔记本"}
+              </Text>
+              <Box on={!!docs().length && chosen().length === docs().length} />
+            </View>
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ paddingHorizontal: 13, gap: 3 }}>
+                <Each
+                  of={docs().filter((d) => d.title.toLowerCase().includes(filter().toLowerCase()))}
+                  key={(d) => d.id}
+                >
+                  {(d, i) => (
+                    <View
+                      style={{
+                        ...row,
+                        borderRadius: 11,
+                        paddingLeft: 10,
+                        height: 55,
+                        gap: 0,
+                        backgroundColor: mode() === "阅读" && note()?.id === d().id ? pale : "#ffffff",
+                      }}
+                      hoverStyle={{ backgroundColor: "#f7f7fd" }}
+                    >
+                      <View
+                        role="button"
+                        onPress={() => entry(d())}
+                        style={{ ...row, flex: 1, height: 54, gap: 12 }}
+                      >
+                        <View
+                          style={{
+                            ...chip,
+                            width: 34,
+                            height: 36,
+                            paddingHorizontal: 0,
+                            backgroundColor: tints[i() % 6],
+                          }}
+                        >
+                          <Icon
+                            name={scope() ? "file-text" : "notebook-text"}
+                            color={colors[i() % 6]}
+                            size={19}
+                          />
+                        </View>
+                        <Text style={{ ...field, numberOfLines: 1 }}>{d().title}</Text>
+                      </View>
+                      <View
+                        role="button"
+                        style={{ padding: 11 }}
+                        onPress={() => chosen.set(toggle(chosen(), d().id))}
+                      >
+                        <Box on={chosen().includes(d().id)} />
+                      </View>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </Scroll>
+            <View style={{ ...row, borderTopWidth: 1, borderColor: line, padding: 11 }}>
+              <Button
+                icon="archive"
+                label={archived() ? "返回列表" : "归档"}
+                action={() => {
+                  if (!leave()) return;
+                  archived.set(!archived());
+                  mode.set("");
+                  safe(() => refresh(true));
+                }}
+              />
+              <View style={{ flex: 1 }} />
+              <If when={!!scope()}>
+                <Button icon="square-pen" label="写笔记" action={() => form("新建笔记")} />
+              </If>
+            </View>
+          </View>
+          <Grip right={false} />
+        </If>
+        <If when={!solo()}>
+          <View style={{ ...panel, flex: 1 }}>
+            <View style={h}>
+              <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
+              <Text style={title}>{mode() || "对话"}</Text>
+              <View style={{ flex: 1 }} />
+              <If when={threads().length > 0 && !mode()}>
+                <Button icon="clock" action={() => form("对话历史")} />
+              </If>
+              <If
+                when={!!mode()}
+                else={
+                  <Button
+                    icon="plus"
+                    label="新建对话"
+                    action={() => {
+                      parent.set(undefined);
+                      question.set("");
+                      chosen.set(docs().map((d) => d.id));
+                      form("新建对话");
+                    }}
+                  />
+                }
+              >
+                <Button
+                  icon="x"
+                  label={dirty() ? "放弃编辑" : ""}
+                  action={() => {
+                    if (!busy()) {
+                      dirty.set(false);
+                      parent.set(undefined);
+                      mode.set("");
+                    }
+                  }}
+                />
+              </If>
+            </View>
+            <If
+              when={mode() === "阅读"}
+              else={
+                <Scroll style={{ flex: 1 }}>
+                  <View style={{ paddingHorizontal: 30, paddingBottom: 18, gap: 19 }}>
+                    <If when={!mode()}>
+                      <View style={{ borderRadius: 17, overflow: "hidden" }}>
+                        <Landscape />
+                      </View>
+                      <View style={{ gap: 10, marginTop: 6 }}>
+                        <Text style={{ fontSize: 29, fontWeight: 700, color: ink }}>{heading()}</Text>
+                        <Text style={{ ...small, fontSize: 14 }}>
+                          {docs().length +
+                            (scope() ? " 份资料" : " 个笔记本") +
+                            "    ·    " +
+                            activities().length +
+                            " 个学习活动"}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 16, lineHeight: 26, color: "#50576d" }}>
+                        {scope()?.endsWith("000000000064") && config().demo
+                          ? "从函数与极限出发，理解导数、微分与积分之间的联系，探索微积分如何描述变化与累积。"
+                          : scope()
+                            ? "选择左侧资料，在这里查找内容，或前往 Studio 创建学习卡片。"
+                            : "在全部笔记本中查找知识，或打开一个笔记本专注学习。"}
+                      </Text>
+                      <If when={docs().length === 0 && !archived()}>
+                        <Button
+                          primary
+                          icon="plus"
+                          label={book() ? "写第一篇笔记" : "创建第一个笔记本"}
+                          action={() => form(book() ? "新建笔记" : "新建笔记本")}
+                        />
+                      </If>
+                      <If when={suggestions().length > 0}>
+                        <View style={{ ...row, marginTop: 7 }}>
+                          <Icon name="sparkles" color={violet} size={18} />
+                          <Text style={{ ...small, fontSize: 14, fontWeight: 550, color: "#515970" }}>
+                            {scope() ? "从这里开始" : "继续学习"}
+                          </Text>
+                        </View>
+                      </If>
+                      <View style={{ gap: 9 }}>
+                        <Each of={suggestions()} key={(d) => d.id}>
+                          {(d) => (
+                            <View
+                              role="button"
+                              onPress={() => entry(d())}
+                              style={{
+                                ...row,
+                                borderWidth: 1,
+                                borderColor: line,
+                                borderRadius: 12,
+                                height: 45,
+                                paddingHorizontal: 15,
+                              }}
+                              hoverStyle={{ backgroundColor: "#f7f7ff" }}
+                            >
+                              <Text style={{ ...field, color: "#494e64" }}>
+                                {(scope() ? "阅读  ·  " : "打开  ·  ") + d().title}
+                              </Text>
+                              <Icon name="arrow-up-right" size={16} />
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                    <If when={mode() === "新建笔记" || mode() === "新建笔记本"}>
+                      <Input
+                        style={{
+                          ...field,
+                          flex: undefined,
+                          height: 50,
+                          backgroundColor: "#f7f7fb",
+                          padding: 12,
+                        }}
+                        value={name()}
+                        onChange={(e) => name.set(e.value)}
+                        placeholder="输入标题"
+                        onSubmit={create}
+                      />
+                      <Button icon="plus" primary label="创建" action={create} />
+                    </If>
+                    <If when={mode() === "对话历史"}>
+                      <Each of={threads()} key={(d) => d.id}>
+                        {(d) => (
+                          <Button
+                            icon="message-square"
+                            label={d().title + " · " + d().id.slice(0, 6)}
+                            action={() =>
+                              safe(async () => {
+                                const v = await api.get(d().id);
+                                parent.set(v.id);
+                                prompt.set(v.content.prompt);
+                                response.set(v.content.response);
+                                mode.set("对话");
+                              })
+                            }
+                          />
+                        )}
+                      </Each>
+                    </If>
+                    <If when={mode() === "移动到"}>
+                      <Each of={books().filter((b) => b.id !== note()?.book)} key={(b) => b.id}>
+                        {(b) => (
+                          <Button
+                            icon="book-open"
+                            label={b().title}
+                            action={() =>
+                              safe(async () => {
+                                const d = note()!;
+                                await api.apply({ op: "move", id: d.id, rev: d.rev, book: b().id });
+                                mode.set("");
+                                await refresh();
+                              })
+                            }
+                          />
+                        )}
+                      </Each>
+                    </If>
+                    <If when={mode() === "切换笔记本"}>
+                      <Button icon="library" label="全部笔记本" action={() => change()} />
+                      <Each of={books()} key={(d) => d.id}>
+                        {(d) => <Button icon="book-open" label={d().title} action={() => change(d())} />}
+                      </Each>
+                      <Button icon="plus" primary label="新建笔记本" action={() => form("新建笔记本")} />
+                    </If>
+                    <If when={mode() === "工作空间设置"}>
+                      <Text style={title}>{config().model || "模型未配置"}</Text>
+                      <Text style={field}>
+                        {
+                          "单机模式 · 127.0.0.1\n在启动前设置 GEWU_MODEL、GEWU_PROVIDER 和对应的 API 密钥即可在笔记本内启用云端对话。"
+                        }
+                      </Text>
+                      <Button
+                        icon="panel-left"
+                        label="还原布局"
+                        action={() => {
+                          left.set(304);
+                          right.set(338);
+                          showL.set(true);
+                          showR.set(true);
+                          mode.set("");
+                        }}
+                      />
+                    </If>
+                    <If when={mode() === "新建对话"}>
+                      <Text style={title}>
+                        {cloud() ? "选好资料后，在下方输入问题。" : "在下方输入关键词，检索已选资料。"}
+                      </Text>
+                    </If>
+                    <If when={mode() === "本地检索"}>
+                      <Text style={title}>{"“" + prompt() + "”  ·  " + hits().length + " 条结果"}</Text>
+                      <Each of={hits()} key={(d) => d.id}>
+                        {(d) => <Button icon="file-text" label={d().title} action={() => open(d())} />}
+                      </Each>
+                    </If>
+                    <If when={mode() === "对话" || mode() === "发送预览"}>
+                      <Text style={title}>{prompt()}</Text>
+                      <Text style={{ fontSize: 16, lineHeight: 26, color: ink }}>{response()}</Text>
+                      <If when={mode() === "发送预览"}>
+                        <Button
+                          primary
+                          icon="arrow-up"
+                          label={"确认发送至 " + config().model}
+                          action={confirm}
+                        />
+                      </If>
+                    </If>
+                  </View>
+                </Scroll>
+              }
+            >
+              <View style={{ flex: 1, padding: 24, gap: 18 }}>
+                <Text style={{ ...title, fontSize: 25 }}>{note()?.title}</Text>
+                <Input
+                  multiline
+                  style={{ ...field, lineHeight: 27, fontSize: 16 }}
+                  readonly={note()?.kind !== "note"}
+                  value={body()}
+                  onChange={(e) => {
+                    body.set(e.value);
+                    dirty.set(true);
+                  }}
+                  placeholder="开始写 Markdown…"
+                />
+                <View style={row}>
+                  <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
+                  <If when={scope() === note()?.book}>
+                    <If when={books().length > 1}>
+                      <Button icon="folder-open" label="移动" action={() => form("移动到")} />
+                    </If>
+                    <Button
+                      icon="archive"
+                      label="归档"
+                      action={() => {
+                        if (!leave()) return;
+                        const d = note()!;
+                        safe(async () => {
+                          await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
+                          mode.set("");
+                          await refresh();
+                        });
+                      }}
+                    />
+                  </If>
+                  <If when={note()?.kind === "note"}>
+                    <Button primary icon="save" label="保存" action={save} />
+                  </If>
+                </View>
+              </View>
+            </If>
+            <If when={!archived() && ["", "新建对话", "本地检索", "对话"].includes(mode())}>
+              <View
+                style={{
+                  ...panel,
+                  borderColor: "#d8d9ef",
+                  marginHorizontal: 23,
+                  marginBottom: 22,
+                  paddingHorizontal: 17,
+                  paddingVertical: 13,
+                  gap: 7,
+                }}
+              >
+                <Input
+                  style={{ fontSize: 16, height: 36, color: ink }}
+                  placeholder={cloud() ? "基于已选资料提问…" : "输入关键词，搜索已选内容…"}
+                  value={question()}
+                  onChange={(e) => question.set(e.value)}
+                  onSubmit={(e) => send(e.text)}
+                />
+                <View style={row}>
+                  <Icon name="layers" color={violet} size={17} />
+                  <Text style={{ ...small, color: violet }}>{"已选 " + chosen().length + " 项"}</Text>
+                  <View style={{ flex: 1 }} />
+                  <Text style={small}>{cloud() ? config().model : "本地检索"}</Text>
+                  <View
+                    role="button"
+                    onPress={() => send()}
+                    style={{
+                      ...chip,
+                      width: 38,
+                      height: 38,
+                      borderRadius: 20,
+                      paddingHorizontal: 0,
+                      backgroundColor: violet,
+                    }}
+                  >
+                    <Icon name="arrow-up" color="#ffffff" size={23} />
+                  </View>
+                </View>
+              </View>
+            </If>
+          </View>
+        </If>
+        <If when={rightOn()}>
+          <Grip right={true} />
+          <View style={{ ...panel, width: solo() ? width() - 46 : Math.min(right(), width() * 0.32) }}>
+            <View style={h}>
+              <Text style={{ ...title, flex: 1, fontSize: 19 }}>{studio() || "Studio"}</Text>
+              <Button
+                icon={studio() ? "x" : "panel-right"}
+                action={() => (studio() ? studio.set("") : showR.set(false))}
+              />
+            </View>
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ paddingHorizontal: 18, gap: 13, paddingBottom: 16 }}>
+                <If when={studio() === "待审核练习"}>
+                  <Each of={drafts()} key={(d) => d.draft}>
+                    {(d) => (
+                      <View style={{ gap: 13 }}>
+                        <Text style={title}>{d().activity.topic}</Text>
+                        <Text style={{ fontSize: 16, color: ink }}>{d().activity.prompt}</Text>
+                        <Text style={small}>{JSON.stringify(d().activity.exercise)}</Text>
+                        <Text style={small}>{d().activity.explanation}</Text>
+                        <Button primary icon="check" label="加入学习活动" action={() => review(d(), true)} />
+                        <Button icon="x" label="驳回" action={() => review(d(), false)} />
+                      </View>
+                    )}
+                  </Each>
+                </If>
+                <If when={!studio()}>
+                  <If when={drafts().length > 0}>
+                    <Button
+                      icon="list-checks"
+                      label={"待审核练习 · " + drafts().length}
+                      action={() => studio.set("待审核练习")}
+                    />
+                  </If>
+                  <If when={cloud() && !archived()}>
+                    <Button primary icon="sparkles" label="基于首篇已选笔记出题" action={practice} />
+                  </If>
+                  {[0, 2, 4].map((n) => (
+                    <View style={row}>
+                      {[n, n + 1].map((i) => (
+                        <View
+                          role="button"
+                          onPress={() => tool(i)}
+                          style={{
+                            flex: 1,
+                            height: 87,
+                            padding: 14,
+                            borderRadius: 14,
+                            backgroundColor: tints[i],
+                            justifyContent: "space-between",
+                          }}
+                          hoverStyle={{ opacity: 0.76 }}
+                        >
+                          <View style={{ ...row, justifyContent: "space-between" }}>
+                            <Icon name={glyphs[i]} color={colors[i]} size={23} />
+                            <Icon name="arrow-up-right" color={colors[i]} size={15} />
+                          </View>
+                          <Text style={{ fontSize: 15, fontWeight: 580, color: ink }}>{tools[i]}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                  <View
+                    style={{ ...row, marginTop: 14, borderTopWidth: 1, borderColor: line, paddingTop: 23 }}
+                  >
+                    <Text style={{ ...title, fontSize: 16, flex: 1 }}>学习活动</Text>
+                    <Text style={small}>{activities().length + " 项"}</Text>
+                  </View>
+                  {activityList(activities)}
+                </If>
+                <If when={tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
+                <If when={studio() === "制作卡片"}>
+                  <Text style={small}>
+                    {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}
+                  </Text>
+                  <Input
+                    style={{ height: 60, backgroundColor: pale, padding: 10 }}
+                    value={cardQ()}
+                    onChange={(e) => cardQ.set(e.value)}
+                    placeholder="卡片正面"
+                  />
+                  <Input
+                    style={{ height: 90, backgroundColor: pale, padding: 10 }}
+                    multiline
+                    value={cardA()}
+                    onChange={(e) => cardA.set(e.value)}
+                    placeholder="卡片背面"
+                  />
+                  <Button primary icon="plus" label="加入学习活动" action={card} />
+                </If>
+                <If when={studio() === "答题"}>
+                  <Text style={{ ...small, color: violet }}>{current()?.topic}</Text>
+                  <Text style={{ fontSize: 19, lineHeight: 31, color: ink, fontWeight: 600 }}>
+                    {quiz()?.prompt}
+                  </Text>
+                  <If
+                    when={!!result()}
+                    else={
+                      <View style={{ gap: 14 }}>
+                        <If
+                          when={quiz()?.exercise.kind === "flashcard"}
+                          else={
+                            <View style={{ gap: 16 }}>
+                              <If
+                                when={quiz()?.exercise.kind === "multiple"}
+                                else={
+                                  <Input
+                                    style={{ height: 50, backgroundColor: pale, padding: 10 }}
+                                    value={reply()}
+                                    onChange={(e) => reply.set(e.value)}
+                                    placeholder="填写答案"
+                                  />
+                                }
+                              >
+                                <Each of={quiz()?.exercise.choices ?? []}>
+                                  {(c, i) => (
+                                    <View
+                                      style={{ ...row, paddingVertical: 9 }}
+                                      onPress={() =>
+                                        checks.set(
+                                          checks().includes(i())
+                                            ? checks().filter((v) => v !== i())
+                                            : [...checks(), i()],
+                                        )
+                                      }
+                                    >
+                                      <Box on={checks().includes(i())} />
+                                      <Text style={field}>{c()}</Text>
+                                    </View>
+                                  )}
+                                </Each>
+                              </If>
+                              <Button
+                                primary
+                                icon="check"
+                                label="提交答案"
+                                action={() =>
+                                  submit(
+                                    quiz()?.exercise.kind === "multiple"
+                                      ? checks()
+                                      : quiz()?.exercise.kind === "polynomial"
+                                        ? Number(reply())
+                                        : reply(),
+                                  )
+                                }
+                              />
+                            </View>
+                          }
+                        >
+                          <If
+                            when={!!quiz()?.back}
+                            else={
+                              <Button
+                                primary
+                                icon="layers"
+                                label="翻看答案"
+                                action={() =>
+                                  safe(async () => {
+                                    quiz.set({
+                                      ...quiz()!,
+                                      ...(await query<{ back: string }>("activity", {
+                                        id: current()?.id,
+                                        reveal: true,
+                                      })),
+                                    });
+                                  })
+                                }
+                              />
+                            }
+                          >
+                            <Text style={title}>{quiz()?.back}</Text>
+                            <Button primary icon="check" label="记住了" action={() => submit(true)} />
+                            <Button icon="rotate-ccw" label="还需复习" action={() => submit(false)} />
+                          </If>
+                        </If>
+                      </View>
+                    }
+                  >
+                    <View
+                      style={{
+                        gap: 14,
+                        padding: 15,
+                        borderRadius: 13,
+                        backgroundColor: result()?.correct ? tints[2] : tints[3],
+                      }}
+                    >
+                      <Text style={title}>{result()?.correct ? "回答正确" : "加入复习"}</Text>
+                      <Text style={{ fontSize: 15, lineHeight: 24, color: ink }}>
+                        {result()?.explanation}
+                      </Text>
+                    </View>
+                    <Button icon="rotate-ccw" label="再练一次" action={() => start(current()!)} />
+                    <Button primary icon="check" label="完成" action={() => studio.set("")} />
+                  </If>
+                </If>
+              </View>
+            </Scroll>
+            <View style={{ backgroundColor: "#f7f8fc", borderRadius: 13, padding: 16, margin: 17, gap: 11 }}>
+              <View style={row}>
+                <Icon name="chart-no-axes-column" color={violet} />
+                <Text style={{ ...field, fontWeight: 550 }}>{scope() ? "学习进度" : "全局进度"}</Text>
+                <Text style={{ ...small, color: violet }}>
+                  {activities().filter((a) => a.attempts).length + " / " + activities().length}
+                </Text>
+              </View>
+              <View style={{ height: 6, borderRadius: 4, backgroundColor: "#e4e6f0" }}>
+                <View
+                  style={{
+                    height: 6,
+                    borderRadius: 4,
+                    backgroundColor: violet,
+                    width: ((100 * activities().filter((a) => a.attempts).length) /
+                      Math.max(1, activities().length) +
+                      "%") as `${number}%`,
+                  }}
+                />
+              </View>
+              <Text style={small}>
+                {"累计练习 " +
+                  progress().attempts +
+                  " 次    ·    得分 " +
+                  progress().earned +
+                  " / " +
+                  progress().possible}
+              </Text>
+            </View>
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}
+function Box(p: { on: boolean }) {
+  return (
+    <View
+      style={{
+        width: 17,
+        height: 17,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: p.on ? violet : "#ffffff",
+        borderWidth: 1,
+        borderRadius: 5,
+        borderColor: p.on ? violet : "#c2c7d6",
+      }}
+    >
+      <If when={p.on}>
+        <Icon name="check" color="#ffffff" size={13} />
+      </If>
+    </View>
+  );
+}
+mount(App);

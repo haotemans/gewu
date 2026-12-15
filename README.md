@@ -16,7 +16,7 @@
 
 ## 后端开发进度
 
-[工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。当前为后端原型，尚未接入桌面和 Web 工作台。
+[工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。Windows 与本机 Web 预览版已共用 NSH 工作台和 Rust 引擎，支持资料管理、Markdown 编辑、检索和 Studio 练习。详见[启动与验证指南](docs/WORKBENCH.md)。
 
 - [P0–P5 后端功能、使用示例和验收范围](docs/BACKEND-P0-P5.md)
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)

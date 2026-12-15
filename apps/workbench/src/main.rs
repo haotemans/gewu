@@ -1,0 +1,274 @@
+//! Local-only bridge for a single trusted desktop user. Remote clients use the separate authenticated server.
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
+use gewu_engine::{Change, Command, Content, Engine, Query, Request, Result, Uuid};
+use serde_json::{Value, json};
+use std::{env, path::PathBuf};
+use tower_http::services::ServeDir;
+mod sample;
+const HOST: &str = "127.0.0.1:8792";
+
+#[derive(Clone)]
+struct App {
+    path: PathBuf,
+    demo: bool,
+    model: Option<String>,
+}
+fn client(headers: &HeaderMap) -> bool {
+    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    get("host") == Some(HOST)
+        && get("x-gewu-client") == Some("workbench")
+        && (get("origin").is_none() || get("origin") == Some("http://127.0.0.1:8792"))
+        && !headers.contains_key("x-forwarded-for")
+}
+fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
+    if op == "status" {
+        return Ok(json!({"demo":app.demo,"model":app.model}));
+    }
+    let mut engine = Engine::open(app.path)?;
+    match op {
+        "query" => engine.query(serde_json::from_slice(&body)?),
+        "run" => {
+            let req: Request = serde_json::from_slice(&body)?;
+            if !matches!(
+                req.command,
+                Command::Apply { .. }
+                    | Command::Answer { .. }
+                    | Command::CreateActivity { .. }
+                    | Command::ReviewActivity { .. }
+                    | Command::Submit { .. }
+            ) {
+                return Err("operation unavailable".into());
+            }
+            engine.run(req)
+        }
+        "list" => {
+            let args: Value = serde_json::from_slice(&body)?;
+            let mut after = None;
+            let mut out = vec![];
+            let book = serde_json::from_value(args["book"].clone())?;
+            loop {
+                let rows = engine.query(Query::Search {
+                    book,
+                    text: args["text"].as_str().unwrap_or("").into(),
+                    archived: args["archived"] == true,
+                    after,
+                })?;
+                let rows = rows.as_array().ok_or("bad result")?;
+                for row in rows {
+                    let id = serde_json::from_value(row["id"].clone())?;
+                    after = Some(id);
+                    if book.is_none() && row["id"] != row["book"] {
+                        continue;
+                    }
+                    if book.is_some() && row["id"] == row["book"] {
+                        continue;
+                    }
+                    out.push(row.clone())
+                }
+                if rows.len() < 100 {
+                    break;
+                }
+            }
+            Ok(Value::Array(out))
+        }
+        _ => Err("unknown operation".into()),
+    }
+}
+#[cfg(feature = "ai")]
+async fn ask(app: App, body: Bytes) -> Result<Value> {
+    let model = app.model.ok_or("model disabled")?;
+    let input: Value = serde_json::from_slice(&body)?;
+    if input["allow_cloud"] != true {
+        return Err("confirmation required".into());
+    }
+    let mut e = Engine::open(app.path)?;
+    let book = serde_json::from_value(input["book"].clone())?;
+    let ctx: gewu_engine::Context = serde_json::from_value(input["context"].clone())?;
+    if ctx.global || ctx.sources.is_empty() {
+        return Err("choose notebook sources".into());
+    }
+    let source = ctx
+        .sources
+        .iter()
+        .find_map(|s| e.find_note(s.id).ok().flatten())
+        .ok_or("select a Markdown note")?;
+    if source.book != book {
+        return Err("invalid notebook".into());
+    }
+    let preview = e.query(Query::Context {
+        book,
+        context: ctx.clone(),
+    })?;
+    if preview["digest"] != input["digest"] {
+        return Err("stale preview".into());
+    }
+    let task = if let Some(topic) = input.get("topic").and_then(Value::as_str) {
+        // Practice sends a whole note, never silently expand a preview of a quote.
+        let Content::Note { text } = &source.content else {
+            return Err("expected note".into());
+        };
+        if ctx.sources.len() != 1
+            || ctx.parent.is_some()
+            || !ctx.memories.is_empty()
+            || preview["evidence"]["sources"][0]["text"].as_str() != Some(text)
+            || topic.trim().is_empty()
+        {
+            return Err("preview one complete note".into());
+        }
+        json!({"role":"practice","topic":topic})
+    } else {
+        json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
+    };
+    let job = serde_json::from_value(json!({
+        "request":Uuid::new_v4(),"source":source.id,"revision":source.rev,
+        "model":model,"provider":env::var("GEWU_PROVIDER").unwrap_or_else(|_|"openai".into()),
+        "allow_cloud":true,"prompt":input["prompt"],"task":task
+    }))?;
+    e.ask(job).await
+}
+type Reply = std::result::Result<Json<Value>, StatusCode>;
+async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
+    if !client(&h) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "ai")]
+        if op == "ask" {
+            return tokio::runtime::Handle::current().block_on(ask(app, body));
+        }
+        local(app, &op, body)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    result.map(Json).map_err(|err| {
+        eprintln!("workbench: {err}");
+        StatusCode::CONFLICT
+    })
+}
+async fn import(
+    State(app): State<App>,
+    Path((book, title)): Path<(Uuid, String)>,
+    h: HeaderMap,
+    bytes: Bytes,
+) -> Reply {
+    if !client(&h) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut e = Engine::open(app.path)?;
+        let id = Uuid::new_v4();
+        let md = title.to_lowercase().ends_with(".md");
+        let mut value = e.import(Uuid::new_v4(), id, book, title, &bytes)?;
+        value["indexed"] = json!(md || e.extract(id, None).is_ok());
+        Ok(Json(value))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::CONFLICT)
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let path = PathBuf::from(
+        args.first()
+            .ok_or("usage: gewu-workbench DB [--demo] [--web DIR | --desktop]")?,
+    );
+    let demo = args.iter().any(|a| a == "--demo");
+    if demo && !path.exists() {
+        sample::seed(&mut Engine::open(&path)?)?;
+    }
+    drop(Engine::open(&path)?);
+    let model = if cfg!(feature = "ai") {
+        env::var("GEWU_MODEL").ok().filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let mut router = Router::new()
+        .route("/ui/{op}", post(api))
+        .route(
+            "/ui/import/{book}/{title}",
+            post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .with_state(App { path, demo, model });
+    if let Some(i) = args.iter().position(|v| v == "--web") {
+        let dir = PathBuf::from(args.get(i + 1).ok_or("missing web directory")?);
+        if !dir.join("index.html").is_file() {
+            return Err("expected packaged NSH site".into());
+        }
+        router = router.fallback_service(ServeDir::new(dir));
+    }
+    let listener = tokio::net::TcpListener::bind(HOST).await?;
+    println!("GEWU http://{HOST}");
+    if args.iter().any(|a| a == "--desktop") {
+        let mut child =
+            tokio::process::Command::new(env::current_exe()?.with_file_name("GEWU.exe"))
+                .env_remove("OPENAI_API_KEY")
+                .env_remove("DEEPSEEK_API_KEY")
+                .spawn()?;
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = child.wait().await;
+            })
+            .await?;
+    } else {
+        axum::serve(listener, router).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_foreign_pages_and_proxy_requests() {
+        let mut h = HeaderMap::new();
+        h.insert("host", HOST.parse().unwrap());
+        assert!(!client(&h));
+        h.insert("x-gewu-client", "workbench".parse().unwrap());
+        assert!(client(&h));
+        h.insert("origin", "https://example.org".parse().unwrap());
+        assert!(!client(&h));
+        h.insert("origin", "http://127.0.0.1:8792".parse().unwrap());
+        assert!(client(&h));
+        h.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+        assert!(!client(&h));
+    }
+
+    #[test]
+    fn sample_books_notes_and_progress() -> Result<()> {
+        let path = env::temp_dir().join(format!("gewu-{}.sqlite", Uuid::new_v4()));
+        let app = App {
+            path: path.clone(),
+            demo: true,
+            model: None,
+        };
+        sample::seed(&mut Engine::open(&path)?)?;
+        let call = |op, body: Value| local(app.clone(), op, body.to_string().into());
+        let books = call("list", json!({}))?;
+        assert_eq!(books.as_array().unwrap().len(), 3);
+        let book = &books[0]["id"];
+        let notes = call("list", json!({"book":book}))?;
+        assert_eq!(notes[0]["kind"], "note");
+        let plan = call("query", json!({"op":"schedule","book":book}))?;
+        let cmd = json!({"op":"submit","activity":plan[0]["id"],"reply":"4"});
+        assert_eq!(
+            call("run", json!({"request":Uuid::new_v4(),"command":cmd}))?["correct"],
+            true
+        );
+        for scope in [book, &Value::Null] {
+            assert_eq!(
+                call("query", json!({"op":"progress","book":scope}))?["earned"],
+                1
+            );
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+}

@@ -10,7 +10,10 @@ pub fn search(
     archived: bool,
     after: Option<Uuid>,
 ) -> Result<Value> {
-    let mut sql=String::from("SELECT id,book,rev,title FROM heads WHERE (?1 IS NULL OR book=?1)
+    let mut sql=String::from("SELECT id,book,rev,title,
+                (SELECT json_extract(data, '$.content.kind') FROM versions
+                    WHERE versions.id=heads.id AND versions.rev=heads.rev)
+                FROM heads WHERE (?1 IS NULL OR book=?1)
                 AND (archived OR EXISTS(SELECT 1 FROM heads parent WHERE parent.id=heads.book AND parent.archived))=?2
                 AND id>?4 ");
     let needle = if text.chars().count() >= 3 && !text.contains('\0') {
@@ -22,7 +25,7 @@ pub fn search(
     };
     sql.push_str("ORDER BY id LIMIT 100");
     let mut stmt = db.prepare(&sql)?;
-    let rows=stmt.query_map(params![book.map(|x|x.to_string()),archived,needle,after.map(|x|x.to_string()).unwrap_or_default()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,"rev":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?})))?;
+    let rows=stmt.query_map(params![book.map(|x|x.to_string()),archived,needle,after.map(|x|x.to_string()).unwrap_or_default()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,"rev":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?})))?;
     Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 pub fn timeline(db: &Connection, after: i64) -> Result<Value> {
