@@ -162,7 +162,10 @@ test("pair a PDF and a note, then close only the PDF", async () => {
   await app.waitFor("paper.pdf");
   await app.press("paper.pdf");
   await app.waitFor("并排写作");
-  await app.press("推导笔记 >> nth=1");
+  await app.press("整页");
+  await app.waitFor("适宽");
+  await app.press("适宽");
+  await app.press("推导笔记");
   await app.waitFor("结束分屏");
   await app.press("结束分屏");
   await app.waitFor("引用 0");

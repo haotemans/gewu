@@ -412,7 +412,19 @@ function App() {
       .join("");
   let request = "";
   const pinned = signal<Doc | undefined>(undefined),
-    ratio = signal(0.5);
+    ratio = signal(0.7),
+    wholePage = signal(false);
+  const splitWidth = () => width() - 46;
+  const paperWidth = () => Math.min(splitWidth() - 360, splitWidth() * ratio());
+  function FitButton() {
+    return (
+      <Button
+        icon="book-open"
+        label={wholePage() ? "适宽" : "整页"}
+        action={() => wholePage.set(!wholePage())}
+      />
+    );
+  }
   const paired = () => mode() === "阅读" && !!pinned() && !!page();
   const singlePage = () => !!page() && !paired();
   function pair(target: Doc) {
@@ -599,7 +611,7 @@ function App() {
     } else if (studio() === "文档引用") studio.set("");
     dirty.set(false);
     mode.set("阅读");
-    if (width() < 900) showL.set(false);
+    if (pdf || width() < 900) showL.set(false);
   }
   function open(d: Doc) {
     if (!leave()) return;
@@ -805,10 +817,10 @@ function App() {
         onStartShouldSetResponder={() => true}
         onResponderGrant={(e) => {
           start = e.pageX;
-          initial = ratio();
+          initial = paperWidth() / splitWidth();
         }}
         onResponderMove={(e) =>
-          ratio.set(Math.max(0.42, Math.min(0.58, initial + (e.pageX - start) / (width() - 46))))
+          ratio.set(Math.max(0.4, Math.min(0.85, initial + (e.pageX - start) / splitWidth())))
         }
       >
         <View style={{ width: 4, height: 42, borderRadius: 2, backgroundColor: "#ccd0e4" }} />
@@ -1092,23 +1104,34 @@ function App() {
           <Grip right={false} />
         </If>
         <If when={paired() && !narrow()}>
-          <View style={{ ...panel, width: (width() - 46) * ratio() }}>
+          <View style={{ ...panel, width: paperWidth() }}>
             <View style={h}>
               <Icon name="book-open" color={violet} size={21} />
               <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
+              <FitButton />
               <Button icon="x" label="结束分屏" action={unpin} />
             </View>
-            <View style={{ flex: 1, paddingHorizontal: 18, paddingBottom: 18, gap: 12 }}>
-              <Paper page={page()!} highlights={highlights()} pick={pick} />
-              <Text style={{ ...small, color: range().length ? ink : muted }}>
-                {excerpt().replace(/\s+/g, " ").slice(0, 64) ||
-                  (page()?.words.length ? "依次点击首词和末词，选取要引用的文字" : "本页只读")}
-              </Text>
+            <View style={{ flex: 1, paddingHorizontal: 9, paddingBottom: 6, gap: 4 }}>
+              <Paper
+                whole={wholePage()}
+                locating={!!anchor()}
+                page={page()!}
+                highlights={highlights()}
+                pick={pick}
+              />
               <View style={row}>
                 <Button icon="minus" action={() => navigate(-1)} />
                 <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
                 <Button icon="plus" action={() => navigate(1)} />
-                <View style={{ flex: 1 }} />
+                <Text style={{ ...small, flex: 1 }}>
+                  {paperWidth() > 640
+                    ? range().length
+                      ? selectedWords().length + " 个词块已选中"
+                      : page()?.words.length
+                        ? "点击首尾词选取原文"
+                        : "本页只读"
+                    : ""}
+                </Text>
                 <If when={range().length > 0}>
                   <Button
                     primary
@@ -1128,6 +1151,9 @@ function App() {
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
               <Text style={title}>{paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
+              <If when={singlePage() && mode() === "阅读"}>
+                <FitButton />
+              </If>
               <If when={mode() === "阅读" && note()?.kind === "note"}>
                 <Button
                   icon="book-open"
@@ -1364,8 +1390,8 @@ function App() {
                 </Scroll>
               }
             >
-              <View style={{ flex: 1, padding: 24, gap: 18 }}>
-                <Text style={{ ...title, fontSize: 25 }}>{note()?.title}</Text>
+              <View style={{ flex: 1, padding: paired() ? 16 : 24, gap: paired() ? 12 : 18 }}>
+                <Text style={{ ...title, fontSize: paired() ? 21 : 25 }}>{note()?.title}</Text>
                 <If when={conflict()}>
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>
@@ -1415,7 +1441,13 @@ function App() {
                     </If>
                   }
                 >
-                  <Paper page={page()!} highlights={highlights()} pick={pick} />
+                  <Paper
+                    whole={wholePage()}
+                    locating={!!anchor()}
+                    page={page()!}
+                    highlights={highlights()}
+                    pick={pick}
+                  />
                   <View style={{ ...row, justifyContent: "center" }}>
                     <Button icon="minus" label="上一页" action={() => navigate(-1)} />
                     <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
