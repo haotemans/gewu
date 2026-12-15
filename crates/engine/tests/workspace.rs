@@ -365,12 +365,17 @@ fn citation_links_track_restored_revision() -> Result<()> {
 #[cfg(feature = "backup")]
 #[test]
 fn encrypted_roundtrip_and_tamper() -> Result<()> {
-    let (root, e, _, n) = fixture()?;
+    let (root, mut e, _, n) = fixture()?;
     let file = root.path().join("safe");
     let restored = root.path().join("restored");
     let pass = "test-very-long-passphrase";
-    #[cfg(feature = "ai")]
-    let mut e = e;
+    e.checkpoint(gewu_engine::Checkpoint::Put {
+        slot: id(),
+        doc: n,
+        rev: 1,
+        generation: 1,
+        text: "local only".into(),
+    })?;
     #[cfg(feature = "ai")]
     e.enqueue(&serde_json::from_value(json!({
      "request":id(),"source":n,"revision":1,"provider":"openai","model":"mock","prompt":"test",
@@ -381,7 +386,15 @@ fn encrypted_roundtrip_and_tamper() -> Result<()> {
     assert!(gewu_engine::backup::restore(&file, &restored, "not-the-password").is_err());
     assert!(!restored.exists());
     gewu_engine::backup::restore(&file, &restored, pass)?;
-    let copy = Engine::open(&restored)?;
+    let mut copy = Engine::open(&restored)?;
+    assert_eq!(copy.checkpoint(gewu_engine::Checkpoint::List)?, json!([]));
+    assert_eq!(
+        e.checkpoint(gewu_engine::Checkpoint::List)?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     #[cfg(feature = "ai")]
     {
         assert_eq!(copy.jobs()?[0]["state"], "failed");

@@ -52,7 +52,7 @@ gewu-engine remote.sqlite serve
 {"request":"40000000-0000-4000-a000-000000000001","provider":"openai","model":"替换为可用模型","source":"30000000-0000-4000-a000-000000000001","revision":1,"task":{"role":"study"},"prompt":"针对这节课生成一道选择题","allow_cloud":true}
 ```
 
-ai 立即运行，enqueue 仅入队，work 领取一项，jobs 查看状态。tutor 保存问答，study 生成练习，organize 提议标题，arbitrate 需要额外的 proposal。模型不能返回任意系统命令。过期的任务领取凭据无法提交。中断后确认原任务停止，再用 reset JOB_UUID 重新排队。重复请求可能产生模型费用。练习格式校验不保证知识正确，须核对原文。
+ai 立即运行，enqueue 仅入队，work 领取一项，work JOB_UUID 仅领取指定任务，jobs 查看状态。tutor 保存问答，study 生成练习，organize 提议标题，arbitrate 需要额外的 proposal。模型不能返回任意系统命令。过期的任务领取凭据无法提交。运行中的有效租约禁止重置。中断后用 recover-jobs 标记过期任务，确认需要重新调用供应商时再用 reset JOB_UUID 排队。重复请求可能产生模型费用。练习格式校验不保证知识正确，须核对原文。
 
 ## 备份
 

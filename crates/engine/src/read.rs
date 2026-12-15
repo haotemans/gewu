@@ -239,7 +239,8 @@ impl Engine {
         } else {
             json!([])
         };
-        let plan = self.query(Query::Schedule { book: active })?;
+        let settings = library::settings(&tx, active)?;
+        let plan = adaptive::schedule(&tx, active, settings.daily_reviews)?;
         let progress = self.query(Query::Progress { book: active })?;
         let document = opened
             .map(|id| self.query(Query::Get { id, version: None }))
@@ -247,7 +248,7 @@ impl Engine {
         tx.commit()?;
         Ok(
             json!({"cursor":cursor,"books":books,"items":items,"drafts":drafts,
-                   "plan":plan,"progress":progress,"document":document}),
+                   "plan":plan,"progress":progress,"document":document,"autosaveMs":settings.autosave_ms}),
         )
     }
 }

@@ -18,7 +18,9 @@ pub use gewu_backup as backup;
 pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
 mod library;
+mod recovery;
 pub use library::Settings;
+pub use recovery::Checkpoint;
 mod read;
 mod write;
 

@@ -5,6 +5,7 @@ import {
   SessionChanged,
   query,
   run,
+  type Recovery,
   type Doc,
   type Activity,
   type Progress,
@@ -172,6 +173,7 @@ function App() {
         .filter((d) => reset || previous.has(d.id))
         .map((d) => d.id),
     );
+    autosaveMs = snapshot.autosaveMs ?? 1500;
     cursor = snapshot.cursor;
   }
   async function follow() {
@@ -199,16 +201,144 @@ function App() {
       }
     }
   }
-  function saveCopy() {
+  const recovery = signal<Recovery[]>([]),
+    draftState = signal(""),
+    checking = signal(""),
+    publishing = signal(false);
+  let slot = "",
+    sequence = 0,
+    saved = 0,
+    autosaveMs = 1500,
+    timer: number | undefined,
+    pending: Promise<void> | undefined;
+  let persisted: string | undefined;
+  function clearTimer() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+  cleanup(clearTimer);
+  function resetDraft() {
+    clearTimer();
+    slot = "";
+    sequence = 0;
+    saved = 0;
+    persisted = undefined;
+    draftState.set("");
+    dirty.set(false);
+    conflict.set(false);
+  }
+  async function checkpoint() {
+    while (pending) await pending;
+    if (!dirty() || !note()) return;
+    if (persisted === body()) {
+      draftState.set("草稿已保存");
+      return;
+    }
+    if (!slot) slot = crypto.randomUUID();
+    const text = body(),
+      n = ++sequence;
+    pending = api
+      .put(slot, note()!, n, text)
+      .then(() => {
+        saved = n;
+        persisted = text;
+        if (body() === text) draftState.set("草稿已保存");
+      })
+      .catch(() => {
+        persisted = undefined;
+        draftState.set("草稿保存失败");
+      });
+    try {
+      await pending;
+    } finally {
+      pending = undefined;
+    }
+  }
+  function edited(text: string) {
+    body.set(text);
+    dirty.set(true);
+    draftState.set("等待保存草稿");
+    // Throttle rather than postpone indefinitely during continuous typing.
+    if (timer === undefined)
+      timer = setTimeout(() => {
+        timer = undefined;
+        void checkpoint();
+      }, autosaveMs);
+  }
+  function save() {
+    if (!dirty()) return;
     safe(async () => {
-      const d = note()!,
-        text = body();
-      if (!books().some((b) => b.id === d.book)) throw Error("原笔记本已归档，请先复制正文或恢复笔记本");
-      const copy = await api.create(d.title + "（本地副本）", d.book, text);
-      note.set({ ...d, id: copy.id, rev: copy.rev, title: d.title + "（本地副本）" });
-      dirty.set(body() !== text);
-      conflict.set(false);
-      await refresh();
+      publishing.set(true);
+      clearTimer();
+      try {
+        await checkpoint();
+        if (!saved || persisted !== body()) throw Error("无法写入草稿，请先复制正文，检查本地服务与磁盘空间");
+        const d = note()!;
+        // Force a fresh checkpoint on retry if another window consumed it.
+        persisted = undefined;
+        const result = await api.publish(
+          slot,
+          saved,
+          conflict(),
+          books().some((b) => b.id === d.book) ? d.book : scope(),
+        );
+        const copy = conflict();
+        resetDraft();
+        note.set({ ...d, id: result.id, rev: result.rev, book: result.book });
+        if (copy) await read(note()!);
+        await refresh();
+      } finally {
+        publishing.set(false);
+      }
+    });
+  }
+  function closeEditor() {
+    safe(async () => {
+      publishing.set(true);
+      clearTimer();
+      try {
+        while (pending) await pending;
+        if (saved) await api.discard(slot, saved);
+        resetDraft();
+        parent.set(undefined);
+        mode.set("");
+      } finally {
+        publishing.set(false);
+      }
+    });
+  }
+  function recover(r: Recovery) {
+    safe(async () => {
+      const target = books().find((b) => b.id === r.book) ?? book();
+      if (!target) throw Error("原笔记本已归档，请进入其他笔记本再恢复");
+      const restored = await api.publish(r.slot, r.generation, true, target.id);
+      recovery.set(recovery().filter((v) => v.slot !== r.slot));
+      book.set(target);
+      filter.set("");
+      archived.set(false);
+      studio.set("");
+      parent.set(undefined);
+      question.set("");
+      await refresh(true);
+      await read(docs().find((d) => d.id === restored.id)!);
+    });
+  }
+  function listRecovery() {
+    if (!leave()) return;
+    safe(async () => {
+      recovery.set(await api.checkpoints());
+      mode.set("草稿恢复");
+    });
+  }
+  function checkDatabase() {
+    safe(async () => {
+      checking.set("检查中…");
+      try {
+        await api.check();
+        checking.set("数据库、外键和原件校验通过");
+      } catch {
+        checking.set("检查未通过，请保留原库并检查本地服务日志");
+      }
     });
   }
   function change(d?: Doc) {
@@ -227,7 +357,10 @@ function App() {
     config.set(await api.status());
     if (config().demo) book.set((await api.list())[0]);
     await refresh(true);
-    if (config().session) void follow();
+    if (config().session) {
+      void follow();
+      recovery.set(await api.checkpoints());
+    }
   });
   function form(m: string) {
     if (!leave()) return;
@@ -249,7 +382,7 @@ function App() {
       }
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
     }
-    conflict.set(false);
+    resetDraft();
     note.set({ ...v, kind: v.content.kind });
     body.set(text);
     dirty.set(false);
@@ -278,16 +411,6 @@ function App() {
       filter.set("");
       await refresh(true);
       if (!newBook) await read(docs().find((d) => d.id === v.id)!);
-    });
-  }
-  function save() {
-    safe(async () => {
-      const d = note()!,
-        text = body();
-      await api.apply({ op: "edit", id: d.id, rev: d.rev, text });
-      note.set({ ...d, rev: d.rev + 1 });
-      dirty.set(body() !== text);
-      await refresh();
     });
   }
   function upload() {
@@ -572,7 +695,7 @@ function App() {
         <If when={width() > 740}>
           <Icon name="circle-check" size={16} color="#618f83" />
           <Text style={small}>
-            {busy() ? "处理中…" : dirty() ? "尚未保存" : config().demo ? "本地示例库" : "本地工作库"}
+            {busy() ? "处理中…" : dirty() ? draftState() : config().demo ? "本地示例库" : "本地工作库"}
           </Text>
           <View style={{ width: 8 }} />
         </If>
@@ -593,6 +716,9 @@ function App() {
               if (narrow()) showL.set(false);
             }}
           />
+        </If>
+        <If when={recovery().length > 0}>
+          <Button icon="clock" label={"待恢复 " + recovery().length} action={listRecovery} />
         </If>
         <Button icon="settings" action={() => form("工作空间设置")} />
       </View>
@@ -757,17 +883,7 @@ function App() {
                   />
                 }
               >
-                <Button
-                  icon="x"
-                  label={dirty() ? "放弃编辑" : ""}
-                  action={() => {
-                    if (!busy()) {
-                      dirty.set(false);
-                      parent.set(undefined);
-                      mode.set("");
-                    }
-                  }}
-                />
+                <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor} />
               </If>
             </View>
             <If
@@ -897,7 +1013,36 @@ function App() {
                       </Each>
                       <Button icon="plus" primary label="新建笔记本" action={() => form("新建笔记本")} />
                     </If>
+                    <If when={mode() === "草稿恢复"}>
+                      <Text style={small}>
+                        恢复将创建独立的笔记副本。其他窗口正在编辑的草稿也可能出现在这里。
+                      </Text>
+                      <If when={!recovery().length}>
+                        <Text style={title}>没有待恢复的草稿</Text>
+                      </If>
+                      <Each of={recovery()} key={(r) => r.slot}>
+                        {(r) => (
+                          <View style={{ gap: 8 }}>
+                            <Text style={title}>{r().title}</Text>
+                            <Text style={small}>
+                              {(books().find((b) => b.id === r().book)?.title ??
+                                "恢复到 " + (book()?.title ?? "其他笔记本")) +
+                                " · 版本 " +
+                                r().rev +
+                                " · " +
+                                new Date(r().updated * 1000).toLocaleString()}
+                            </Text>
+                            <Button primary icon="save" label="恢复为副本" action={() => recover(r())} />
+                          </View>
+                        )}
+                      </Each>
+                    </If>
                     <If when={mode() === "工作空间设置"}>
+                      <Button icon="clock" label="查看未保存草稿" action={listRecovery} />
+                      <Button icon="circle-check" label="检查数据库完整性" action={checkDatabase} />
+                      <If when={!!checking()}>
+                        <Text style={small}>{checking()}</Text>
+                      </If>
                       <Text style={title}>{config().model || "模型未配置"}</Text>
                       <Text style={field}>
                         {
@@ -951,12 +1096,9 @@ function App() {
                 <Input
                   multiline
                   style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                  readonly={note()?.kind !== "note"}
+                  readonly={publishing() || note()?.kind !== "note"}
                   value={body()}
-                  onChange={(e) => {
-                    body.set(e.value);
-                    dirty.set(true);
-                  }}
+                  onChange={(e) => edited(e.value)}
                   placeholder="开始写 Markdown…"
                 />
                 <View style={row}>
@@ -980,12 +1122,7 @@ function App() {
                     />
                   </If>
                   <If when={note()?.kind === "note"}>
-                    <Button
-                      primary
-                      icon="save"
-                      label={conflict() ? "另存副本" : "保存"}
-                      action={() => (conflict() ? saveCopy() : save())}
-                    />
+                    <Button primary icon="save" label={conflict() ? "另存副本" : "保存"} action={save} />
                   </If>
                 </View>
               </View>

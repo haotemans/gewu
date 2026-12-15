@@ -44,11 +44,15 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
         return Ok(json!({"demo":app.demo,"model":app.model,"session":app.feed.session}));
     }
+    if op == "check" {
+        return Engine::check_workspace(&app.path, true);
+    }
     if op == "snapshot" {
         return app.feed.snapshot(serde_json::from_slice(&body)?);
     }
     let mut engine = Engine::open(app.path)?;
     match op {
+        "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
         "query" => engine.query(serde_json::from_slice(&body)?),
         "run" => {
             let req: Request = serde_json::from_slice(&body)?;
@@ -196,10 +200,18 @@ async fn main() -> Result<()> {
             .ok_or("usage: gewu-workbench DB [--demo] [--web DIR | --desktop]")?,
     );
     let demo = args.iter().any(|a| a == "--demo");
+    if path.exists() && path.metadata()?.len() > 0 {
+        Engine::check_workspace(&path, false)?;
+    }
     if demo && !path.exists() {
         sample::seed(&mut Engine::open(&path)?)?;
     }
-    let feed = changes::Feed::start(Engine::open(&path)?)?;
+    let engine = Engine::open(&path)?;
+    let interrupted = engine.recover_jobs()?;
+    if interrupted > 0 {
+        eprintln!("Paused {interrupted} interrupted jobs. Review before retrying.")
+    }
+    let feed = changes::Feed::start(engine)?;
     let model = if cfg!(feature = "ai") {
         env::var("GEWU_MODEL").ok().filter(|s| !s.is_empty())
     } else {

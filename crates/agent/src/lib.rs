@@ -33,7 +33,9 @@ pub fn list(db: &Connection) -> Result<Value> {
 
 pub fn reset(db: &Connection, id: Uuid) -> Result<()> {
     if db.execute(
-        "UPDATE jobs SET state='queued',lease=NULL WHERE id=? AND state IN ('failed','running')",
+        "UPDATE jobs SET state='queued',lease=NULL WHERE id=? AND (state='failed' OR
+          (state='running' AND NOT EXISTS(SELECT 1 FROM job_deadlines d
+           WHERE d.job=jobs.id AND d.lease=jobs.lease AND d.expires>unixepoch())))",
         [id.to_string()],
     )? != 1
     {
@@ -78,11 +80,21 @@ pub fn fail(db: &Connection, claim: &Claim) -> Result<()> {
 /// The transaction must also contain the generated output. A stale claim rolls both back.
 pub fn finish(tx: &Transaction<'_>, id: Uuid, lease: &str) -> Result<()> {
     if tx.execute(
-        "UPDATE jobs SET state='done',lease=NULL WHERE id=? AND state='running' AND lease=?",
+        "UPDATE jobs SET state='done',lease=NULL WHERE id=? AND state='running' AND lease=?
+        AND EXISTS(SELECT 1 FROM job_deadlines d WHERE d.job=jobs.id AND d.lease=jobs.lease AND d.expires>unixepoch())",
         params![id.to_string(), lease],
     )? != 1
     {
         return Err("job claim expired".into());
+    }
+    Ok(())
+}
+
+/// Refresh before each external call, including every step of a review.
+/// An expired worker cannot reclaim its lease by renewing it late.
+pub fn renew(db: &Connection, id: Uuid, lease: &str) -> Result<()> {
+    if db.execute("UPDATE job_deadlines SET expires=unixepoch()+900 WHERE job=? AND lease=? AND expires>unixepoch()",params![id.to_string(),lease])?!=1{
+        return Err("job claim expired or cancelled".into());
     }
     Ok(())
 }

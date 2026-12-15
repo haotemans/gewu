@@ -76,3 +76,25 @@ CREATE TABLE IF NOT EXISTS activity_drafts(id TEXT PRIMARY KEY,book TEXT,data TE
 CREATE INDEX IF NOT EXISTS skills_time ON skills_log(created);
 -- Keep causal IDs, never prior memory values. Empty name denotes workspace or book settings.
 CREATE TABLE IF NOT EXISTS preference_changes(scope TEXT,name TEXT,request TEXT,PRIMARY KEY(scope,name,request));
+
+-- Private editor checkpoints never update heads, search, or the event log.
+CREATE TABLE IF NOT EXISTS editor_drafts(
+ slot TEXT PRIMARY KEY,doc TEXT NOT NULL,rev INTEGER NOT NULL,
+ generation INTEGER NOT NULL,body TEXT NOT NULL,updated INTEGER NOT NULL,
+ FOREIGN KEY(doc,rev) REFERENCES versions(id,rev)
+);
+
+-- Bound each claim to one provider call (600 s timeout plus safety margin).
+CREATE TABLE IF NOT EXISTS job_deadlines(
+ job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+ lease TEXT NOT NULL,expires INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS job_claimed AFTER UPDATE OF lease,state ON jobs
+WHEN NEW.state='running' AND NEW.lease IS NOT NULL BEGIN
+ INSERT INTO job_deadlines(job,lease,expires) VALUES(NEW.id,NEW.lease,unixepoch()+900)
+ ON CONFLICT(job) DO UPDATE SET lease=excluded.lease,expires=excluded.expires;
+END;
+CREATE TRIGGER IF NOT EXISTS job_released AFTER UPDATE OF state ON jobs
+WHEN NEW.state!='running' BEGIN
+ DELETE FROM job_deadlines WHERE job=NEW.id;
+END;

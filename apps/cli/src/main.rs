@@ -13,6 +13,10 @@ fn main() -> Result<()> {
     let [db, op, rest @ ..] = args.as_slice() else {
         return Err("usage: gewu-engine DB OP".into());
     };
+    if op == "check" && rest.is_empty() {
+        println!("{}", Engine::check_workspace(db.as_ref(), true)?);
+        return Ok(());
+    }
     #[cfg(feature = "backup")]
     if let ("restore-incremental", [manifest]) = (op.as_str(), rest) {
         return gewu_engine::backup::incremental::restore(
@@ -55,6 +59,7 @@ fn main() -> Result<()> {
             | "work"
             | "enqueue"
             | "jobs"
+            | "recover-jobs"
             | "reset"
             | "vectorize"
             | "similar"
@@ -210,7 +215,12 @@ fn main() -> Result<()> {
         #[cfg(feature = "ai")]
         ("work", []) => tokio::runtime::Runtime::new()?.block_on(engine.work(None))?,
         #[cfg(feature = "ai")]
+        ("work", [id]) => {
+            tokio::runtime::Runtime::new()?.block_on(engine.work(Some(id.parse()?)))?
+        }
+        #[cfg(feature = "ai")]
         ("jobs", []) => engine.jobs()?,
+        ("recover-jobs", []) => serde_json::json!({"failed":engine.recover_jobs()?}),
         #[cfg(feature = "ai")]
         ("cancel", [id]) => {
             engine.cancel_job(id.parse()?)?;

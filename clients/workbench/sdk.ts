@@ -11,7 +11,17 @@ export type Activity = {
 };
 export type Progress = { attempts: number; earned: number; possible: number };
 export type Config = { model: string | null; demo: boolean; session: string };
+export type Recovery = {
+  slot: string;
+  generation: number;
+  doc: string;
+  rev: number;
+  book: string;
+  title: string;
+  updated: number;
+};
 export type Snapshot = {
+  autosaveMs: number;
   cursor: string;
   books: Doc[];
   items: Doc[] | null;
@@ -57,6 +67,19 @@ export const api = {
     session = status.session;
     return status;
   },
+  checkpoints: () => post<Recovery[]>("checkpoint", { op: "list" }),
+  put: (slot: string, d: Doc, generation: number, text: string) =>
+    post<{ generation: number }>("checkpoint", { op: "put", slot, doc: d.id, rev: d.rev, generation, text }),
+  discard: (slot: string, generation: number) => post("checkpoint", { op: "discard", slot, generation }),
+  publish: (slot: string, generation: number, copy: boolean, book?: string) =>
+    post<{ id: string; rev: number; book: string }>("checkpoint", {
+      op: "publish",
+      slot,
+      generation,
+      copy,
+      book,
+    }),
+  check: () => post<{ ok: boolean }>("check", {}),
   snapshot: (book?: string, archived = false, opened?: string) =>
     post<Snapshot>("snapshot", { book, archived, opened }),
   changes: (after: string, signal: AbortSignal) =>

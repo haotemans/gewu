@@ -39,7 +39,8 @@ pub fn backup(db: &Connection, target: impl AsRef<Path>, password: &str) -> Resu
         let copy = Connection::open(snapshot.path())?;
         copy.execute_batch(
             "PRAGMA journal_mode=DELETE;
-              UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
+              PRAGMA secure_delete=ON; DROP TABLE IF EXISTS editor_drafts;
+        UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
               DELETE FROM search_index; DELETE FROM passages; DELETE FROM vault_base;
               VACUUM;",
         )?;

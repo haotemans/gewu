@@ -22,8 +22,18 @@ impl Feed {
         std::thread::Builder::new()
             .name("gewu-journal".into())
             .spawn(move || {
+                let mut swept = std::time::Instant::now();
                 while !tx.is_closed() {
                     std::thread::sleep(Duration::from_millis(400));
+                    if swept.elapsed() >= Duration::from_secs(60) {
+                        if let Some(db) = weak.upgrade()
+                            && let Ok(engine) = db.lock()
+                            && let Err(err) = engine.recover_jobs()
+                        {
+                            eprintln!("job recovery: {err}")
+                        }
+                        swept = std::time::Instant::now();
+                    }
                     // Only the router holds a receiver while there are no requests.
                     if tx.receiver_count() <= 1 {
                         continue;

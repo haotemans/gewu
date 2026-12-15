@@ -57,6 +57,7 @@ impl Engine {
         Ok(json!({"id":job.request,"state":"queued"}))
     }
     pub fn jobs(&self) -> Result<Value> {
+        self.recover_jobs()?;
         gewu_agent::list(&self.db)
     }
     pub fn reset_job(&mut self, id: Uuid) -> Result<()> {
@@ -81,6 +82,7 @@ impl Engine {
         Ok(first)
     }
     pub async fn work(&mut self, selected: Option<Uuid>) -> Result<Value> {
+        self.recover_jobs()?;
         let claim = gewu_agent::claim(&self.db, selected)?;
         let result = async {
             let job: Job = serde_json::from_str(&claim.body)?;
@@ -160,6 +162,7 @@ impl Engine {
                 "Merge both edits against base. Flag conflicting claims. Return JSON only with text (complete Markdown) and reason (evidence and risks)."
             }
         };
+        gewu_agent::renew(&self.db, job.request, lease)?;
         let response = complete(job.provider, &job.model, instruction, &context).await?;
         self.commit_job(job, lease, d, response)
     }
@@ -177,14 +180,7 @@ impl Engine {
             if payload.to_string().chars().count() > budget + 4096 {
                 return Err("reduce context or raise character limit".into());
             }
-            let active: bool = self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND lease=? AND state='running')",
-                params![job.request.to_string(), lease],
-                |r| r.get(0),
-            )?;
-            if !active {
-                return Err("job cancelled".into());
-            }
+            gewu_agent::renew(&self.db, job.request, lease)?;
             complete(job.provider, &job.model, instruction, &payload).await
         };
         let response = if matches!(&job.task, Task::Dialogue { review: true, .. }) {

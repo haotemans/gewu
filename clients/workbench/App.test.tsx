@@ -78,3 +78,49 @@ test("resume after a disconnect and never acknowledge a failed snapshot", async 
   await app.waitFor("服务已重启，请先保留编辑内容，再重新打开工作台");
   expect(cursors.join(",")).toBe("1,1,1,8");
 });
+
+test("restore a local checkpoint to a new note without editing the source", async () => {
+  const book = { id: "a", book: "a", title: "数学", kind: "book", rev: 1 };
+  const copy = { id: "copy", book: "a", title: "求导（恢复副本）", kind: "note", rev: 1 };
+  let action = "";
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { session: "current", model: null, demo: false } },
+      ["POST " + endpoint + "changes"]: { open: true },
+      ["POST " + endpoint + "snapshot"]: ({ body }) => ({
+        body: {
+          cursor: "1",
+          books: [book],
+          items: JSON.parse(body!).book ? [copy] : null,
+          drafts: [],
+          plan: [],
+          progress: { attempts: 0, earned: 0, possible: 0 },
+        },
+      }),
+      ["POST " + endpoint + "checkpoint"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        if (req.op === "list")
+          return {
+            body: [
+              { slot: "old", generation: 7, doc: "source", rev: 1, book: "a", title: "求导", updated: 1 },
+            ],
+          };
+        action = [req.op, req.slot, req.generation, req.copy, req.book].join(",");
+        return { body: copy };
+      },
+      ["POST " + endpoint + "query"]: {
+        body: { ...copy, content: { kind: "note", text: "draft contents" } },
+      },
+    },
+  });
+  await app.waitFor("待恢复 1");
+  await app.press("待恢复 1");
+  await app.waitFor("恢复为副本");
+  await app.press("恢复为副本");
+  await app.waitFor("阅读");
+  expect(action).toBe("publish,old,7,true,a");
+  expect(app.texts()).toContain("求导（恢复副本）");
+});

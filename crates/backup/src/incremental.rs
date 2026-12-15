@@ -86,6 +86,7 @@ pub fn save(db: &Connection, dir: &Path, password: &str) -> Result<Value> {
         let copy = Connection::open(snapshot.path())?;
         copy.execute_batch(
             "PRAGMA journal_mode=DELETE;
+        PRAGMA secure_delete=ON; DROP TABLE IF EXISTS editor_drafts;
         UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
         DELETE FROM vault_base;",
         )?;
