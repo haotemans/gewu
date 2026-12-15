@@ -171,3 +171,46 @@ test("pair a PDF and a note, then close only the PDF", async () => {
   await app.waitFor("引用 0");
   expect(app.texts()).toContain("推导笔记");
 });
+
+test("practice replaces the dashboard and stays accessible with the sidebars hidden", async () => {
+  const book = { id: "a", book: "a", kind: "book", title: "微积分", rev: 1 };
+  const activity = {
+    id: "q",
+    book: "a",
+    topic: "导数自测",
+    kind: "polynomial",
+    attempts: 0,
+    streak: 0,
+    step: "ready",
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: {
+        body: {
+          books: [book],
+          items: [],
+          drafts: [],
+          plan: [activity],
+          progress: { attempts: 0, earned: 0, possible: 0 },
+          cursor: "0",
+        },
+      },
+      ["POST " + endpoint + "query"]: { body: { prompt: "求导数", exercise: { kind: "polynomial" } } },
+    },
+  });
+  await app.waitFor("导数自测");
+  await app.press("导数自测");
+  await app.waitFor("求导数");
+  expect(app.texts()).toContain("演算草稿");
+  expect(app.texts().includes("新建对话")).toBe(false);
+  expect(app.texts().includes("添加资料")).toBe(false);
+  await app.press("提交答案");
+  await app.waitFor("请填写有效的数字答案");
+  await app.press("退出练习");
+  await app.waitFor("新建对话");
+});

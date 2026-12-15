@@ -739,7 +739,16 @@ function App() {
       await refresh();
     });
   }
+  const practicing = () => mode() === "答题";
+  const scratch = signal(""),
+    hideActivities = signal(false);
+  function finishPractice() {
+    if (busy()) return;
+    mode.set("");
+    studio.set("");
+  }
   function start(a: Activity) {
+    if (!leave()) return;
     if (a.step === "check_source" || a.step === "locked") {
       error.set(a.step === "locked" ? "请先完成前置练习" : "来源版本已改变，请核对后重新制作练习");
       return;
@@ -750,10 +759,21 @@ function App() {
       reply.set("");
       checks.set([]);
       result.set(undefined);
-      studio.set("答题");
+      if (!practicing()) hideActivities.set(false);
+      scratch.set("");
+      studio.set("");
+      mode.set("答题");
     });
   }
   function submit(value: unknown) {
+    if (typeof value === "number" && (!reply().trim() || !Number.isFinite(value))) {
+      error.set("请填写有效的数字答案");
+      return;
+    }
+    if ((typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length)) {
+      error.set("请先作答");
+      return;
+    }
     safe(async () => {
       if (result()) return;
       result.set(await run<Answer>({ op: "submit", activity: current()!.id, reply: value }));
@@ -858,8 +878,9 @@ function App() {
     });
   }
   const narrow = () => width() < 930;
-  const leftOn = () => !paired() && showL() && (!narrow() || !showR()),
-    rightOn = () => !paired() && showR() && (!narrow() || !showL());
+  const leftOn = () => !practicing() && !paired() && showL() && (!narrow() || !showR()),
+    rightOn = () =>
+      practicing() ? !narrow() && !hideActivities() : !paired() && showR() && (!narrow() || !showL());
   const solo = () => width() < 640 && (leftOn() || rightOn());
   const suggestions = () =>
     archived()
@@ -874,8 +895,17 @@ function App() {
           {(a, i) => (
             <View
               role="button"
-              onPress={() => start(a())}
-              style={{ ...row, paddingVertical: 12, borderRadius: 12, gap: 13 }}
+              onPress={() => {
+                if (!practicing() || current()?.id !== a().id) start(a());
+              }}
+              style={{
+                ...row,
+                paddingHorizontal: practicing() ? 8 : 0,
+                backgroundColor: practicing() && current()?.id === a().id ? pale : "#ffffff",
+                paddingVertical: 12,
+                borderRadius: 12,
+                gap: 13,
+              }}
               hoverStyle={{ backgroundColor: "#f8f8ff" }}
             >
               <View
@@ -943,7 +973,7 @@ function App() {
           </Text>
           <View style={{ width: 8 }} />
         </If>
-        <If when={!paired() && !leftOn()}>
+        <If when={!practicing() && !paired() && !leftOn()}>
           <Button
             icon="panel-left"
             action={() => {
@@ -952,10 +982,14 @@ function App() {
             }}
           />
         </If>
-        <If when={!paired() && !rightOn()}>
+        <If when={!paired() && !rightOn() && (!practicing() || !narrow())}>
           <Button
             icon="panel-right"
             action={() => {
+              if (practicing()) {
+                hideActivities.set(false);
+                return;
+              }
               showR.set(true);
               if (narrow()) showL.set(false);
             }}
@@ -1145,7 +1179,171 @@ function App() {
           </View>
           <Divider />
         </If>
-        <If when={!solo()}>
+        <If when={practicing()}>
+          <View style={{ ...panel, flex: 1 }}>
+            <View style={{ ...h, borderBottomWidth: 1, borderColor: line }}>
+              <Icon
+                name={quiz()?.exercise.kind === "flashcard" ? "layers" : "list-checks"}
+                color={violet}
+                size={22}
+              />
+              <Text style={title}>{quiz()?.exercise.kind === "flashcard" ? "学习卡片" : "练习测试"}</Text>
+              <View style={{ flex: 1 }} />
+              <Button icon="x" label="退出练习" action={finishPractice} />
+            </View>
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ paddingHorizontal: width() < 700 ? 18 : 48, paddingVertical: 36, gap: 24 }}>
+                <Text style={{ color: violet, fontSize: 17, fontWeight: 600 }}>{current()?.topic}</Text>
+                <Text
+                  style={{ fontSize: width() < 700 ? 22 : 28, lineHeight: 42, fontWeight: 650, color: ink }}
+                >
+                  {quiz()?.prompt}
+                </Text>
+                <If
+                  when={!!result()}
+                  else={
+                    <View style={{ gap: 14 }}>
+                      <If
+                        when={quiz()?.exercise.kind === "flashcard"}
+                        else={
+                          <View style={{ gap: 16 }}>
+                            <If
+                              when={quiz()?.exercise.kind === "multiple"}
+                              else={
+                                <Input
+                                  style={{
+                                    height: 60,
+                                    fontSize: 19,
+                                    borderWidth: 1,
+                                    borderColor: "#c9c6f0",
+                                    borderRadius: 12,
+                                    backgroundColor: "#f8f8ff",
+                                    padding: 16,
+                                  }}
+                                  value={reply()}
+                                  onChange={(e) => reply.set(e.value)}
+                                  placeholder="填写答案"
+                                />
+                              }
+                            >
+                              <Each of={quiz()?.exercise.choices ?? []}>
+                                {(c, i) => (
+                                  <View
+                                    style={{
+                                      ...row,
+                                      padding: 16,
+                                      borderRadius: 12,
+                                      backgroundColor: checks().includes(i()) ? pale : "#f7f8fc",
+                                    }}
+                                    onPress={() =>
+                                      checks.set(
+                                        checks().includes(i())
+                                          ? checks().filter((v) => v !== i())
+                                          : [...checks(), i()],
+                                      )
+                                    }
+                                  >
+                                    <Box on={checks().includes(i())} />
+                                    <Text style={field}>{c()}</Text>
+                                  </View>
+                                )}
+                              </Each>
+                            </If>
+                            <Text style={{ ...title, fontSize: 16 }}>演算草稿</Text>
+                            <Input
+                              multiline
+                              value={scratch()}
+                              onChange={(e) => scratch.set(e.value)}
+                              placeholder="写下解题思路，仅本题可见，不参与评分"
+                              style={{
+                                height: 144,
+                                fontSize: 16,
+                                lineHeight: 26,
+                                padding: 16,
+                                borderRadius: 12,
+                                borderWidth: 1,
+                                borderColor: line,
+                              }}
+                            />
+                            <Button
+                              primary
+                              icon="check"
+                              label="提交答案"
+                              action={() =>
+                                submit(
+                                  quiz()?.exercise.kind === "multiple"
+                                    ? checks()
+                                    : quiz()?.exercise.kind === "polynomial"
+                                      ? Number(reply())
+                                      : reply(),
+                                )
+                              }
+                            />
+                          </View>
+                        }
+                      >
+                        <If
+                          when={!!quiz()?.back}
+                          else={
+                            <Button
+                              primary
+                              icon="layers"
+                              label="翻看答案"
+                              action={() =>
+                                safe(async () => {
+                                  quiz.set({
+                                    ...quiz()!,
+                                    ...(await query<{ back: string }>("activity", {
+                                      id: current()?.id,
+                                      reveal: true,
+                                    })),
+                                  });
+                                })
+                              }
+                            />
+                          }
+                        >
+                          <Text style={title}>{quiz()?.back}</Text>
+                          <Button primary icon="check" label="记住了" action={() => submit(true)} />
+                          <Button icon="rotate-ccw" label="还需复习" action={() => submit(false)} />
+                        </If>
+                      </If>
+                    </View>
+                  }
+                >
+                  <If when={quiz()?.exercise.kind !== "flashcard"}>
+                    <Text style={title}>
+                      {"你的答案  ·  " +
+                        (quiz()?.exercise.kind === "multiple"
+                          ? checks()
+                              .map((i) => quiz()?.exercise.choices?.[i])
+                              .join("、")
+                          : reply())}
+                    </Text>
+                  </If>
+                  <View
+                    style={{
+                      gap: 14,
+                      padding: 24,
+                      borderRadius: 13,
+                      backgroundColor: result()?.correct ? tints[2] : tints[3],
+                    }}
+                  >
+                    <Text style={title}>{result()?.correct ? "回答正确" : "加入复习"}</Text>
+                    <Text style={{ fontSize: 18, lineHeight: 30, color: ink }}>{result()?.explanation}</Text>
+                  </View>
+                  <If when={!!scratch().trim()}>
+                    <Text style={small}>演算草稿</Text>
+                    <Text style={{ fontSize: 16, lineHeight: 26, color: ink }}>{scratch()}</Text>
+                  </If>
+                  <Button icon="rotate-ccw" label="再练一次" action={() => start(current()!)} />
+                  <Button primary icon="check" label="完成" action={finishPractice} />
+                </If>
+              </View>
+            </Scroll>
+          </View>
+        </If>
+        <If when={!solo() && !practicing()}>
           <View style={{ ...panel, flex: 1 }}>
             <View style={h}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
@@ -1528,10 +1726,14 @@ function App() {
           <Grip right={true} />
           <View style={{ ...panel, width: solo() ? width() - 46 : Math.min(right(), width() * 0.32) }}>
             <View style={h}>
-              <Text style={{ ...title, flex: 1, fontSize: 19 }}>{studio() || "Studio"}</Text>
+              <Text style={{ ...title, flex: 1, fontSize: 19 }}>
+                {practicing() ? "学习活动" : studio() || "Studio"}
+              </Text>
               <Button
                 icon={studio() ? "x" : "panel-right"}
-                action={() => (studio() ? studio.set("") : showR.set(false))}
+                action={() =>
+                  practicing() ? hideActivities.set(true) : studio() ? studio.set("") : showR.set(false)
+                }
               />
             </View>
             <Scroll style={{ flex: 1 }}>
@@ -1611,7 +1813,8 @@ function App() {
                     )}
                   </Each>
                 </If>
-                <If when={!studio()}>
+                <If when={practicing()}>{activityList(activities)}</If>
+                <If when={!practicing() && !studio()}>
                   <If when={drafts().length > 0}>
                     <Button
                       icon="list-checks"
@@ -1674,111 +1877,6 @@ function App() {
                     placeholder="卡片背面"
                   />
                   <Button primary icon="plus" label="加入学习活动" action={card} />
-                </If>
-                <If when={studio() === "答题"}>
-                  <Text style={{ ...small, color: violet }}>{current()?.topic}</Text>
-                  <Text style={{ fontSize: 19, lineHeight: 31, color: ink, fontWeight: 600 }}>
-                    {quiz()?.prompt}
-                  </Text>
-                  <If
-                    when={!!result()}
-                    else={
-                      <View style={{ gap: 14 }}>
-                        <If
-                          when={quiz()?.exercise.kind === "flashcard"}
-                          else={
-                            <View style={{ gap: 16 }}>
-                              <If
-                                when={quiz()?.exercise.kind === "multiple"}
-                                else={
-                                  <Input
-                                    style={{ height: 50, backgroundColor: pale, padding: 10 }}
-                                    value={reply()}
-                                    onChange={(e) => reply.set(e.value)}
-                                    placeholder="填写答案"
-                                  />
-                                }
-                              >
-                                <Each of={quiz()?.exercise.choices ?? []}>
-                                  {(c, i) => (
-                                    <View
-                                      style={{ ...row, paddingVertical: 9 }}
-                                      onPress={() =>
-                                        checks.set(
-                                          checks().includes(i())
-                                            ? checks().filter((v) => v !== i())
-                                            : [...checks(), i()],
-                                        )
-                                      }
-                                    >
-                                      <Box on={checks().includes(i())} />
-                                      <Text style={field}>{c()}</Text>
-                                    </View>
-                                  )}
-                                </Each>
-                              </If>
-                              <Button
-                                primary
-                                icon="check"
-                                label="提交答案"
-                                action={() =>
-                                  submit(
-                                    quiz()?.exercise.kind === "multiple"
-                                      ? checks()
-                                      : quiz()?.exercise.kind === "polynomial"
-                                        ? Number(reply())
-                                        : reply(),
-                                  )
-                                }
-                              />
-                            </View>
-                          }
-                        >
-                          <If
-                            when={!!quiz()?.back}
-                            else={
-                              <Button
-                                primary
-                                icon="layers"
-                                label="翻看答案"
-                                action={() =>
-                                  safe(async () => {
-                                    quiz.set({
-                                      ...quiz()!,
-                                      ...(await query<{ back: string }>("activity", {
-                                        id: current()?.id,
-                                        reveal: true,
-                                      })),
-                                    });
-                                  })
-                                }
-                              />
-                            }
-                          >
-                            <Text style={title}>{quiz()?.back}</Text>
-                            <Button primary icon="check" label="记住了" action={() => submit(true)} />
-                            <Button icon="rotate-ccw" label="还需复习" action={() => submit(false)} />
-                          </If>
-                        </If>
-                      </View>
-                    }
-                  >
-                    <View
-                      style={{
-                        gap: 14,
-                        padding: 15,
-                        borderRadius: 13,
-                        backgroundColor: result()?.correct ? tints[2] : tints[3],
-                      }}
-                    >
-                      <Text style={title}>{result()?.correct ? "回答正确" : "加入复习"}</Text>
-                      <Text style={{ fontSize: 15, lineHeight: 24, color: ink }}>
-                        {result()?.explanation}
-                      </Text>
-                    </View>
-                    <Button icon="rotate-ccw" label="再练一次" action={() => start(current()!)} />
-                    <Button primary icon="check" label="完成" action={() => studio.set("")} />
-                  </If>
                 </If>
               </View>
             </Scroll>
