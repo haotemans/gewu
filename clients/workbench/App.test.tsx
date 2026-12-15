@@ -221,11 +221,13 @@ test("practice replaces the dashboard and stays accessible with the sidebars hid
   await app.waitFor("新建对话");
 });
 
-function savedReaderFixture(pdfFails = false) {
+function savedReaderFixture(pdfFails = false, withTabs = false) {
   const book = { id: "a", book: "a", title: "预存笔记本", kind: "book", rev: 1 };
   const file = { id: "f", book: "a", title: "paper.pdf", kind: "file", rev: 2 };
   const note = { id: "n", book: "a", title: "已存笔记", kind: "note", rev: 3 };
-  const layout = { note: note.id, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62 };
+  const other = { ...note, id: "next", title: "另一篇笔记" };
+  const layout = { note: note.id, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62,
+    ...(withTabs ? { tabs: [other.id, note.id] } : {}) };
   const requests: unknown[] = [];
   const pages: unknown[] = [];
   const launch = () => open("./App.tsx", {
@@ -246,7 +248,7 @@ function savedReaderFixture(pdfFails = false) {
         body: {
           cursor: "0",
           books: [book],
-          items: JSON.parse(body!).book ? [file, note] : null,
+          items: JSON.parse(body!).book ? [file, note, ...(withTabs ? [other] : [])] : null,
           drafts: [],
           plan: [],
           progress: { attempts: 0, earned: 0, possible: 0 },
@@ -254,7 +256,7 @@ function savedReaderFixture(pdfFails = false) {
       }),
       ["POST " + endpoint + "query"]: ({ body }) => {
         const req = JSON.parse(body!);
-        const d = req.id === file.id ? file : note;
+        const d = req.id === file.id ? file : req.id === other.id ? other : note;
         return { body: req.op === "links" ? [] : { ...d, content: { kind: d.kind, text: "已保存正文" } } };
       },
       ["POST " + endpoint + "page"]: ({ body }) => {
@@ -545,4 +547,26 @@ test("compare history without writing and require fresh confirmation after a con
   await app.press("历史");
   await app.waitFor("请先保存或放弃编辑");
   expect(app.value("id:note-editor")).toBe("原文草稿");
+});
+
+test("restore saved tabs and keep the PDF page and dirty draft when switching", async () => {
+  const { launch, pages, requests, layout } = savedReaderFixture(false, true);
+  const app = await launch();
+  await app.waitFor("label:切换：已存笔记");
+  await app.waitFor("2 / 3");
+  await app.press("label:切换：另一篇笔记");
+  await app.waitFor("另一篇笔记");
+  await app.waitFor("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
+  expect(app.texts()).toContain("2 / 3");
+  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(requests).toEqual([
+    { op: "get", window: "main" },
+    { op: "save", window: "main", book: "a", expected: 7, layout: { ...layout, note: "next" } },
+  ]);
+  await app.type("id:note-editor", "保留草稿");
+  await app.press("label:切换：已存笔记");
+  await app.waitFor("请先保存或放弃编辑");
+  expect(app.value("id:note-editor")).toBe("已保存正文保留草稿");
+  expect(app.texts()).toContain("另一篇笔记");
+  expect(requests.length).toBe(2);
 });

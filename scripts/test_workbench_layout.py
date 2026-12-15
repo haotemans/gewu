@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import http.client
 import json
 import os
+import sqlite3
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
@@ -177,6 +178,9 @@ def verify(args, root):
         apply(op="create", id=book, book=book, title=title, content={"kind": "book"})
         apply(op="create", id=note, book=book, title=f"Notes {title}",
               content={"kind": "note", "text": NOTE_TEXT})
+    alternate = fresh()
+    apply(op="create", id=alternate, book=book_a, title="A2",
+          content={"kind": "note", "text": NOTE_TEXT})
     source = root / "paper.pdf"
     make_pdf(source)
     doc = run("import", fresh(), pdf, book_a, source.name, source)
@@ -213,6 +217,16 @@ def verify(args, root):
         layout_save(session, book_a, auxiliary, window="secondary",
                     expected=before_secondary["generation"])
 
+        tab_layout = {**a, "tabs": [alternate, note_a]}
+        saved_tabs = layout_save(session, book_a, tab_layout, window="tabs", expected=0)
+        assert layout_get(session, window="tabs") == saved_tabs
+        layout_save(session, book_a, {**tab_layout, "tabs": [note_a, note_b]},
+                    window="tabs", expected=saved_tabs["generation"], status=409)
+        layout_save(session, book_a, {**tab_layout, "tabs": [note_a, note_a]},
+                    window="tabs", expected=saved_tabs["generation"], status=409)
+        layout_save(session, book_a, tab_layout, window="older", expected=0)
+        assert layout_get(session, window="tabs") == saved_tabs
+
         saved_a = layout_get(session, book=book_a)
         saved_b = layout_get(session, book=book_b)
         saved_secondary = layout_get(session, window="secondary")
@@ -233,6 +247,11 @@ def verify(args, root):
     sqlite_aux = {db.with_name(db.name + suffix) for suffix in ("-wal", "-shm", "-journal")}
     assert db_after - sqlite_aux == db_files - sqlite_aux, db_after
 
+    with sqlite3.connect(next(p for p in sidecars if p.name.endswith(".layout.sqlite"))) as sidecar:
+        base = sidecar.execute("SELECT layout FROM reading_layout WHERE window='older'").fetchone()[0]
+        assert json.loads(base) == a  # base row is still readable by the previous host
+        sidecar.execute("UPDATE reading_layout SET generation=generation+1 WHERE window='older'")
+
     with workbench(args.workbench, db, env) as second_session:
         assert second_session != session
         expect("layout", get_last, credentials(session), 412)
@@ -241,6 +260,11 @@ def verify(args, root):
         assert layout_get(second_session, window="secondary") == saved_secondary
         assert timeline() == original_timeline
 
+        assert layout_get(second_session, window="tabs") == saved_tabs
+        assert layout_get(second_session, window="older")["layout"] == a
+        apply(op="archive", id=note_a, rev=1, archived=True)
+        assert layout_get(second_session, window="tabs")["layout"] == {**a, "note": alternate}
+        apply(op="archive", id=note_a, rev=2, archived=False)
         apply(op="archive", id=pdf, rev=doc["rev"], archived=True)
         archive_timeline = timeline()
         assert len(archive_timeline) > len(original_timeline)
@@ -255,7 +279,7 @@ def verify(args, root):
         assert isolated["layout"] is None, isolated
         assert layout_get(independent_session)["book"] is None
     print("PASS layout: session, stale write, notebook/window/profile isolation, restart, "
-          "archived PDF fallback, unchanged document events", flush=True)
+          "active tab fallback, notebook isolation, old-host layout compatibility, unchanged document events", flush=True)
 
     if args.backup:
         run("backup", backup)

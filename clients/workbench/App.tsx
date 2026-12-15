@@ -55,10 +55,11 @@ const colors = ["#7161d8", "#3784d3", "#20987f", "#cb7841", "#b9588d", "#5572d9"
 const tints = ["#efebff", "#e4f1ff", "#def6ee", "#fff0e1", "#fce8f1", "#e9edff"];
 const tools = ["练习测试", "学习卡片", "学习计划", "错题复习", "新建笔记", "制作卡片"];
 const glyphs = ["list-checks", "layers", "graduation-cap", "rotate-ccw", "square-pen", "sparkles"];
-function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean }) {
+function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean; accessibleLabel?: string }) {
   return (
     <View
       role="button"
+      accessibilityLabel={p.accessibleLabel}
       onPress={p.action}
       style={{
         ...chip,
@@ -129,8 +130,8 @@ function App() {
     }
   };
   const leave = () => {
-    if (dirty() || busy()) {
-      error.set(dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
+    if (dirty() || busy() || noteComposing) {
+      error.set(noteComposing ? "请先确认正在输入的文字" : dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
       return false;
     }
     return true;
@@ -595,6 +596,7 @@ function App() {
       .map((w, i, a) => (i ? (a[i - 1].line === w.line ? " " : "\n") : "") + w.text)
       .join("");
   let request = "";
+  const tabs = signal<string[]>([]);
   const pinned = signal<Doc | undefined>(undefined),
     ratio = signal(0.7),
     wholePage = signal(false);
@@ -604,7 +606,7 @@ function App() {
   const layoutFingerprint = (layout: ReadingLayout | null) =>
     JSON.stringify([
       layout?.note, layout?.pdf?.id, layout?.pdf?.rev, layout?.pdf?.page,
-      layout?.pdf?.whole_page, layout?.split,
+      layout?.pdf?.whole_page, layout?.split, layout?.tabs ?? [],
     ]);
   function detachReaderProfile() {
     if (pendingReader !== undefined) clearTimeout(pendingReader);
@@ -614,6 +616,7 @@ function App() {
   cleanup(detachReaderProfile);
 
   function clearReader() {
+    tabs.set([]);
     pinned.set(undefined);
     page.set(undefined);
     pick(-1);
@@ -632,7 +635,13 @@ function App() {
       ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage() }
       : null;
     const id = current?.kind === "note" ? current.id : null;
-    const layout = id || pdf ? { note: id, pdf, split: ratio() } : null;
+    const open = id ? tabs().filter((x) => x === id || docs().some(
+      (d) => d.id === x && d.book === bookID && d.kind === "note",
+    )) : [];
+    if (id && !open.includes(id)) open.push(id);
+    const layout: ReadingLayout | null = id || pdf
+      ? { note: id, pdf, split: ratio(), ...(open.length > 1 ? { tabs: open } : {}) }
+      : null;
     const key = layoutFingerprint(layout);
     if (pendingReader !== undefined) clearTimeout(pendingReader);
     const queue = () => {
@@ -695,7 +704,8 @@ function App() {
     // restores draft text or the previous citation selection.
     const available = (id: string | null, kind: string) =>
       docs().find((d) => d.id === id && d.book === target.id && d.kind === kind);
-    const memo = available(layout.note, "note");
+    tabs.set((layout.tabs ?? []).filter((id) => !!available(id, "note")).slice(0, 6));
+    const memo = available(layout.note, "note") ?? available(tabs()[0] ?? null, "note");
     let openedNote = false;
     if (memo) {
       try {
@@ -961,7 +971,12 @@ function App() {
     links.set(citations);
     rendered.set(render);
     pinned.set(beside);
+    if (v.content.kind === "note" && v.book === scope() && !tabs().includes(d.id)) {
+      tabs.set([...tabs().slice(-5), d.id]);
+    }
     if (beside) {
+      range.set([]);
+      anchor.set(undefined);
       studio.set("");
       mode.set("阅读");
       return;
@@ -977,6 +992,34 @@ function App() {
     mode.set("阅读");
     if (pdf || width() < 900) showL.set(false);
   }
+  function switchTab(d: Doc) {
+    if (!leave() || d.id === note()?.id) return;
+    safe(async () => {
+      await read(d, undefined, false, paired() ? pinned() : undefined);
+      rememberReader();
+    });
+  }
+  function removeTab(d: Doc) {
+    if (!leave()) return;
+    const remaining = tabs().filter((id) => id !== d.id);
+    if (d.id === note()?.id) {
+      const next = remaining.map((id) => docs().find((v) => v.id === id && v.book === scope() && v.kind === "note"))
+        .find((v) => v !== undefined);
+      if (!next) return;
+      safe(async () => {
+        await read(next, undefined, false, paired() ? pinned() : undefined);
+        tabs.set(remaining);
+        rememberReader();
+      });
+    } else {
+      tabs.set(remaining);
+      rememberReader();
+    }
+  }
+  const visibleTabs = () => tabs().flatMap((id) => {
+    const d = docs().find((v) => v.id === id && v.book === scope() && v.kind === "note");
+    return d ? [d] : [];
+  });
   function open(d: Doc) {
     if (!leave()) return;
     if (d.kind === "book") change(d);
@@ -1981,6 +2024,23 @@ function App() {
               }
             >
               <View style={{ flex: 1, padding: paired() ? 16 : 24, gap: paired() ? 12 : 18 }}>
+                <If when={note()?.kind === "note" && visibleTabs().length > 1 && !historyOpen()}>
+                  <View style={{ ...row, flexWrap: "wrap", gap: 4 }}>
+                    <Each of={visibleTabs()} key={(d) => d.id}>
+                      {(d) => (
+                        <View style={{ ...row, gap: 0, borderRadius: 10,
+                          backgroundColor: d().id === note()?.id ? pale : "#f5f6fa" }}>
+                          <Button icon="file-text" label={d().title} accessibleLabel={"切换：" + d().title} action={() => switchTab(d())} />
+                          <View role="button" accessibilityLabel={"关闭标签：" + d().title} tooltip="关闭标签"
+                            onPress={() => removeTab(d())}
+                            style={{ ...chip, paddingHorizontal: 8 }}>
+                            <Icon name="x" color={muted} />
+                          </View>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
                 <Text style={{ ...title, fontSize: paired() ? 21 : 25 }}>{note()?.title}</Text>
                 <If when={conflict()}>
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>

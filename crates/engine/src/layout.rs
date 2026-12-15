@@ -4,6 +4,7 @@ use rusqlite::{OpenFlags, TransactionBehavior};
 use std::{fs, path::PathBuf, time::Duration};
 
 const APP_ID: i64 = 0x4745_574c; // GEWL, separate from the workspace database
+const MAX_TABS: usize = 6;
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +26,8 @@ pub enum LayoutRequest {
 #[serde(deny_unknown_fields)]
 pub struct ReadingLayout {
     note: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tabs: Vec<Uuid>,
     pdf: Option<PdfView>,
     split: f64,
 }
@@ -109,6 +112,9 @@ fn open_profile(path: &Path, write: bool) -> Result<Option<Connection>> {
     if write {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check(&tx, true)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS reading_tabs(
+            book TEXT NOT NULL, window TEXT NOT NULL, generation INTEGER NOT NULL, tabs TEXT NOT NULL,
+            PRIMARY KEY(book,window)) WITHOUT ROWID;")?;
         tx.commit()?;
     } else {
         check(&db, false)?;
@@ -126,7 +132,26 @@ fn saved(db: &Connection, book: Uuid, window: &str) -> Result<(i64, Option<Readi
         .optional()?;
     match row {
         None => Ok((0, None)),
-        Some((generation, body)) => Ok((generation, serde_json::from_str(&body)?)),
+        Some((generation, body)) => {
+            let mut layout: Option<ReadingLayout> = serde_json::from_str(&body)?;
+            let has_tabs: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='reading_tabs' AND type='table')",
+                [], |r| r.get(0),
+            )?;
+            if let Some(l) = layout.as_mut().filter(|_| has_tabs) {
+                let tabs: Option<String> = db
+                    .query_row(
+                        "SELECT tabs FROM reading_tabs WHERE book=? AND window=? AND generation=?",
+                        params![book.to_string(), window, generation],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(tabs) = tabs {
+                    l.tabs = serde_json::from_str(&tabs)?;
+                }
+            }
+            Ok((generation, layout))
+        }
     }
 }
 
@@ -149,13 +174,19 @@ fn is_book(db: &Connection, id: Uuid) -> Result<bool> {
     Ok(active(db, id)?.is_some_and(|d| d.book == id && matches!(d.content, Content::Book)))
 }
 
+fn is_note(db: &Connection, book: Uuid, id: Uuid) -> Result<bool> {
+    Ok(
+        active(db, id)?
+            .is_some_and(|d| d.book == book && matches!(d.content, Content::Note { .. })),
+    )
+}
+
 fn usable(db: &Connection, book: Uuid, layout: &ReadingLayout) -> Result<(bool, bool)> {
     if !(0.4..=0.85).contains(&layout.split) {
         return Err("invalid split ratio".into());
     }
     let note = match layout.note {
-        Some(id) => active(db, id)?
-            .is_some_and(|d| d.book == book && matches!(d.content, Content::Note { .. })),
+        Some(id) => is_note(db, book, id)?,
         None => false,
     };
     let pdf = match &layout.pdf {
@@ -211,13 +242,20 @@ impl Engine {
                     (generation, layout) = saved(db, book, window)?;
                     if let Some(l) = layout.as_mut() {
                         let (note, pdf) = usable(&domain, book, l)?;
-                        if !note {
-                            l.note = None;
+                        let mut tabs = Vec::new();
+                        for id in l.tabs.iter().take(MAX_TABS).copied() {
+                            if !tabs.contains(&id) && is_note(&domain, book, id)? {
+                                tabs.push(id);
+                            }
                         }
+                        if !note {
+                            l.note = tabs.first().copied();
+                        }
+                        l.tabs = if tabs.len() > 1 { tabs } else { Vec::new() };
                         if !pdf {
                             l.pdf = None;
                         }
-                        if !note && !pdf {
+                        if l.note.is_none() && !pdf {
                             layout = None;
                         }
                     }
@@ -242,6 +280,18 @@ impl Engine {
                     if (!note && !pdf) || (l.note.is_some() && !note) || (l.pdf.is_some() && !pdf) {
                         return Err("layout contains unavailable or foreign documents".into());
                     }
+                    if !l.tabs.is_empty() {
+                        if l.tabs.len() > MAX_TABS || !l.note.is_some_and(|id| l.tabs.contains(&id))
+                        {
+                            return Err("invalid note tabs".into());
+                        }
+                        let mut unique = std::collections::HashSet::new();
+                        for id in &l.tabs {
+                            if !unique.insert(*id) || !is_note(&domain, *book, *id)? {
+                                return Err("unavailable or duplicate note tab".into());
+                            }
+                        }
+                    }
                 }
                 fs::create_dir_all(path.parent().ok_or("missing profile directory")?)?;
                 let mut db = open_profile(path, true)?.ok_or("local profile unavailable")?;
@@ -251,9 +301,26 @@ impl Engine {
                     return Err("layout generation conflict".into());
                 }
                 let generation = prev + 1;
+                // Base JSON remains readable by earlier hosts. Generation ties the
+                // extension to this write; an older host's later save drops stale tabs.
+                let mut base = layout.clone();
+                if let Some(l) = base.as_mut() {
+                    let tabs = std::mem::take(&mut l.tabs);
+                    if !tabs.is_empty() {
+                        tx.execute("INSERT INTO reading_tabs VALUES(?,?,?,?)
+                            ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,tabs=excluded.tabs",
+                            params![book.to_string(),window,generation,serde_json::to_string(&tabs)?])?;
+                    }
+                }
+                if !layout.as_ref().is_some_and(|l| !l.tabs.is_empty()) {
+                    tx.execute(
+                        "DELETE FROM reading_tabs WHERE book=? AND window=?",
+                        params![book.to_string(), window],
+                    )?;
+                }
                 tx.execute("INSERT INTO reading_layout VALUES(?,?,?,?)
                     ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,layout=excluded.layout",
-                    params![book.to_string(),window,generation,serde_json::to_string(layout)?])?;
+                    params![book.to_string(),window,generation,serde_json::to_string(&base)?])?;
                 tx.execute("INSERT INTO reading_last VALUES(?,?) ON CONFLICT(window) DO UPDATE SET book=excluded.book",
                     params![window,book.to_string()])?;
                 tx.commit()?;
