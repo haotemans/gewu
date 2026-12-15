@@ -63,6 +63,7 @@ export function Paper(props: {
         style={{ width: w(), height: h() }}
       >
         <View
+          testID="pdf-page"
           style={{
             width: props.page.width * scale(),
             height: props.page.height * scale(),

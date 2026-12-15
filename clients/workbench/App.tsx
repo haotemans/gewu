@@ -1,4 +1,4 @@
-import { type ScrollRef, cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { type ScrollRef, type InputRef, cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
 import { Paper } from "./Paper";
 import { Input, TextView } from "nsh/base";
 import {
@@ -610,7 +610,17 @@ function App() {
     pick(-1);
     rememberReader();
   }
-  function appendSelection() {
+  let noteEditor: InputRef | undefined;
+  let noteSelection: { start: number; end: number } | undefined;
+  let noteComposing = false;
+  function trackNoteEditor(ref: InputRef | null | undefined) {
+    if (noteEditor !== ref) {
+      noteEditor = ref ?? undefined;
+      noteSelection = undefined;
+      noteComposing = false;
+    }
+  }
+  async function appendSelection() {
     if (!range().length || !paired()) return;
     if (conflict()) {
       error.set("请先将冲突的笔记另存为副本");
@@ -620,7 +630,13 @@ function App() {
       error.set("单条引用最多选择 1024 个词块");
       return;
     }
-    safe(async () => {
+    if (noteComposing) {
+      error.set("请先确认正在输入的文字，再插入引用");
+      return;
+    }
+    const editor = noteEditor, selection = noteSelection, before = body(), doc = note()?.id;
+    let appended = false;
+    await safe(async () => {
       publishing.set(true);
       try {
         const hasEdits = dirty();
@@ -633,18 +649,32 @@ function App() {
           throw e;
         }
         pick(-1);
-        await refresh();
-        rendered.set(true);
-        focusLink.set(link);
-        anchor.set(await reader.resolve(link));
+        try {
+          await refresh();
+        } catch {
+          throw Error("引用已保存，但笔记未能刷新。请重新打开笔记，不要重复插入。");
+        }
+        appended = true;
+        if (paired()) {
+          try {
+            anchor.set(await reader.resolve(link));
+          } catch {
+            error.set("引用已保存，暂时无法定位原文。");
+          }
+        }
       } finally {
         publishing.set(false);
       }
     });
+    // Citation writes append to the note. Restore UTF-16 offsets only if the
+    // whole original prefix survived and the same editor is still mounted.
+    if (appended && editor && editor === noteEditor && note()?.id === doc && body().startsWith(before)) {
+      editor.focus();
+      if (selection) editor.setSelection(selection.start, selection.end);
+    }
   }
   function pick(i: number) {
     if (i >= 0 && busy()) return;
-    if (paired()) focusLink.set("");
     anchor.set(undefined);
     range.set(i < 0 ? [] : range().length === 1 ? [range()[0], i] : [i]);
     request = crypto.randomUUID();
@@ -709,7 +739,6 @@ function App() {
         pick(-1);
         page.set(next);
         anchor.set(loc);
-        focusLink.set(c.link);
         rememberReader();
       });
       return;
@@ -1558,7 +1587,9 @@ function App() {
                 <Button
                   icon="book-open"
                   label={rendered() ? "编辑" : "预览"}
-                  action={() => rendered.set(!rendered())}
+                  action={() => {
+                    if (!busy() && !noteComposing) rendered.set(!rendered());
+                  }}
                 />
                 <If when={!paired()}>
                   <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
@@ -1804,6 +1835,10 @@ function App() {
                       else={
                         <Input
                           multiline
+                          testID="note-editor"
+                          ref={trackNoteEditor}
+                          onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
+                          onCompositionChange={(e) => { noteComposing = e.composing; }}
                           style={{ ...field, lineHeight: 27, fontSize: 16 }}
                           readonly={busy() || publishing() || note()?.kind !== "note"}
                           value={body()}
@@ -1817,6 +1852,7 @@ function App() {
                           <Each of={sections()}>
                             {(section) => (
                               <View
+                                testID={section().focus ? "focused-note-citation" : undefined}
                                 style={{
                                   padding: section().focus ? 12 : 0,
                                   backgroundColor: section().focus ? "#fff5d8" : "#ffffff",

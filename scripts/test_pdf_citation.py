@@ -11,9 +11,12 @@ import xml.etree.ElementTree as ET
 QUOTE = "Standard error follows the\nsample size."
 
 
-def make_pdf(path, suffix=""):
+def make_pdf(path, suffix="", repeated=False):
     def stream(x, y):
-        data = f"BT /F1 16 Tf {x} {y} Td (Standard error follows the) Tj 0 -24 Td (sample size.) Tj ET\n".encode()
+        def block(left, bottom):
+            return (f"BT /F1 16 Tf {left} {bottom} Td (Standard error follows the) "
+                    "Tj 0 -24 Td (sample size.) Tj ET\n")
+        data = (block(x, y) + (block(x + 45, y - 110) if repeated else "")).encode()
         return f"<< /Length {len(data)} >>\nstream\n".encode() + data + b"endstream"
 
     objects = [

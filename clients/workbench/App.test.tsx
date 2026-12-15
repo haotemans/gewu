@@ -298,3 +298,113 @@ test("a saved PDF that cannot render leaves the note open without changing the p
   expect(pages).toEqual([{ id: "f", index: 1 }]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
 });
+
+test("append distinct PDF references without leaving the Markdown editor", async () => {
+  const book = { id: "a", book: "a", title: "微积分", kind: "book", rev: 1 };
+  const file = { id: "aabb", book: "a", title: "paired.pdf", kind: "file", rev: 1 };
+  const note = { id: "n", book: "a", title: "我的笔记", kind: "note", rev: 1 };
+  let stored = "甲😀乙";
+  let draft = "";
+  const citations: { link: string; first: number; rev: number }[] = [];
+  const resolved: string[] = [];
+  const views = () => citations.map(({ link }) => ({
+    link, note: note.id, source: file.id, noteTitle: note.title, sourceTitle: file.title,
+    active: true, page: 0, quote: "同一句",
+  }));
+  const document = (d: typeof file | typeof note) => ({
+    ...d, content: { kind: d.kind, text: d.id === note.id ? stored : "" },
+  });
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        return {
+          body: {
+            cursor: "0", books: [book], items: [file, note], drafts: [], plan: [],
+            progress: { attempts: 0, earned: 0, possible: 0 },
+            document: req.opened ? document(note) : undefined,
+            links: views(),
+          },
+        };
+      },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        if (req.op === "links") return { body: req.id === note.id ? views() : [] };
+        if (req.op === "resolve") {
+          resolved.push(req.link);
+          return { body: { page_index: 0, quote: "同一句", rects: [] } };
+        }
+        return { body: document(req.id === file.id ? file : note) };
+      },
+      ["POST " + endpoint + "page"]: {
+        body: {
+          index: 0, pages: 2, width: 612, height: 792, rotation: 0, x: 0, y: 0, src: "", token: "pdf0",
+          words: [20, 100].map((top, line) => ({ text: "同一句", left: 10, right: 90, top, bottom: top + 24, line })),
+        },
+      },
+      ["POST " + endpoint + "checkpoint"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        if (req.op === "put") {
+          draft = req.text;
+          return { body: { generation: req.generation } };
+        }
+        if (req.op === "publish") {
+          stored = draft;
+          return { body: { ...note, rev: ++note.rev } };
+        }
+        return { body: [] };
+      },
+      ["POST " + endpoint + "cite"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        citations.push({ link: req.request, first: req.first, rev: req.rev });
+        stored += "\n\n> 同一句\n\n[PDF · p. 1](./aabb.pdf#page=1) <!-- gewu:" + req.request + " -->\n";
+        return { body: { rev: ++note.rev } };
+      },
+    },
+  });
+  await app.waitFor("paired.pdf");
+  await app.press("paired.pdf");
+  await app.waitFor("并排写作");
+  await app.press("我的笔记");
+  await app.waitFor("结束分屏");
+  const editor = "id:note-editor";
+  const paper = "id:pdf-page";
+  const pickWord = async (y: number) => {
+    const ratio = app.layout(paper)!.width / 612;
+    await app.press(paper, { position: { x: 25 * ratio, y: y * ratio } });
+  };
+  await app.type(editor, "已改");
+  await pickWord(30);
+  await app.compose(editor, "xin");
+  await app.press("保存并引用");
+  await app.waitFor("请先确认正在输入的文字，再插入引用");
+  expect(citations).toHaveLength(0);
+  await app.compose(editor, "");
+  await app.press("保存并引用");
+  await app.waitFor("版本 3");
+  expect(app.value(editor)).toBe(stored);
+  expect(stored.startsWith("甲😀乙已改\n\n> 同一句")).toBe(true);
+  await app.keyboard.press("x");
+  expect(app.value(editor)).toBe(stored + "x");
+  await pickWord(110);
+  await app.press("保存并引用");
+  await app.waitFor("版本 5");
+  expect(app.value(editor)).toBe(stored);
+  expect(citations.map(({ first, rev }) => [first, rev])).toEqual([[0, 2], [1, 4]]);
+  expect(citations[1].link === citations[0].link).toBe(false);
+  expect(resolved).toEqual(citations.map(({ link }) => link));
+  await app.press("预览");
+  await app.waitFor("返回原文 · 第 1 页");
+  await app.press("返回原文 · 第 1 页 >> nth=0");
+  expect(resolved).toEqual([citations[0].link, citations[1].link, citations[0].link]);
+  await app.waitFor("编辑");
+  expect(app.value(editor)).toBe(null);
+  expect(app.count("id:focused-note-citation")).toBe(0);
+  await app.press("编辑");
+  expect(app.value(editor)).toBe(stored);
+});
