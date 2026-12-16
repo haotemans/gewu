@@ -50,11 +50,25 @@ pub fn extract(title: &str, data: &[u8], ocr: Option<&str>) -> Result<Vec<Part>>
 }
 fn bib(s: &str) -> Result<Vec<Part>> {
     let b = Bibliography::parse(s)?;
-    b.iter().map(|entry|{
-        let field=|k:&str|entry.get(k).map(|v|v.format_verbatim());
-        let doi=field("doi").map(|s|s.trim().trim_start_matches("https://doi.org/").to_lowercase());
-        Ok(Part{label:entry.key.clone(),text:entry.to_bibtex_string()?,metadata:json!({"key":entry.key,"title":field("title"),"author":field("author"),"year":field("year"),"doi":doi})})
-    }).collect()
+    b.iter()
+        .map(|entry| {
+            let field = |k: &str| entry.get(k).map(|v| v.format_verbatim());
+            // Preserve the pre-normalized field for comparisons. Keep the
+            // legacy display/search field for existing literature queries.
+            let doi_raw = field("doi");
+            let doi = doi_raw.as_deref().map(|s| {
+                s.trim()
+                    .trim_start_matches("https://doi.org/")
+                    .to_lowercase()
+            });
+            Ok(Part {
+                label: entry.key.clone(),
+                text: entry.to_bibtex_string()?,
+                metadata: json!({"key":entry.key,"title":field("title"),
+                    "author":field("author"),"year":field("year"),"doi":doi,"doi_raw":doi_raw}),
+            })
+        })
+        .collect()
 }
 fn run(c: &mut Command) -> Result<String> {
     let out = c.output()?;

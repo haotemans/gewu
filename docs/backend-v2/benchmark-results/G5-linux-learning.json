@@ -1,0 +1,108 @@
+{
+  "source_commit": "2be93adfe7b21487877c95405e8b00931be21e49",
+  "fixture_source_sha256": "716ab4a2725779acee1b640eaf533e83dbe316e372990bef8e859700d35193e4",
+  "release_binary_sha256": "3e86aeef3e204dcc361b40e401057ddcad3e44a0a2be65feedc2b81ef03ac9bb",
+  "environment": {
+    "date_utc": "2026-12-16",
+    "os": "Debian GNU/Linux 13 x86_64",
+    "processor": "AMD EPYC 9V74",
+    "available_logical_cpus": 9,
+    "mem_total_kib": 10206448,
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "build": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo build --offline --locked --release -p gewu-engine --example learning_stress",
+    "temporary_storage": "tmpfs",
+    "interference": "shared cloud host, cache not controlled, no concurrent writers to test databases",
+    "process_measurement": "million run only: Python monotonic wall clock wraps executable; Linux getrusage(RUSAGE_CHILDREN) ru_maxrss; 90s timeout"
+  },
+  "runs": {
+    "studio_1k_a": {
+      "arch": "x86_64",
+      "book_attempts": [
+        1750,
+        250
+      ],
+      "book_earned": [
+        1404,
+        209
+      ],
+      "database_bytes": 1970176,
+      "debug_assertions": false,
+      "elapsed_ms": {
+        "first_studio_recommendation": 0.459033,
+        "next_studio_recommendation": 5.2477160000000005,
+        "progress_generate_import": 5.438875,
+        "progress_generate_replay": 2.771561,
+        "reopen_both_handles": 0.822651,
+        "reopened_scope_and_total_queries": 6.048634,
+        "reopened_studio_replay": 6.569001,
+        "studio_submit_including_remediation_check": 352.058228
+      },
+      "fixture_sha256": "f8bc93c112b3f3533df8ef1a9c27067e8d5156ed8ac240ae156d88d999142ee1",
+      "os": "linux",
+      "progress_batch_max": 1024,
+      "progress_score_only_events": 1000,
+      "seed": 20261216,
+      "studio_graded_events": 1000
+    },
+    "studio_1k_b": {
+      "arch": "x86_64",
+      "book_attempts": [
+        1750,
+        250
+      ],
+      "book_earned": [
+        1404,
+        209
+      ],
+      "database_bytes": 1970176,
+      "debug_assertions": false,
+      "elapsed_ms": {
+        "first_studio_recommendation": 0.41099,
+        "next_studio_recommendation": 4.900193,
+        "progress_generate_import": 4.790066,
+        "progress_generate_replay": 2.625601,
+        "reopen_both_handles": 0.8302620000000001,
+        "reopened_scope_and_total_queries": 5.503633,
+        "reopened_studio_replay": 6.431422,
+        "studio_submit_including_remediation_check": 338.802359
+      },
+      "fixture_sha256": "f8bc93c112b3f3533df8ef1a9c27067e8d5156ed8ac240ae156d88d999142ee1",
+      "os": "linux",
+      "progress_batch_max": 1024,
+      "progress_score_only_events": 1000,
+      "seed": 20261216,
+      "studio_graded_events": 1000
+    },
+    "progress_1m": {
+      "arch": "x86_64",
+      "book_attempts": [
+        750004,
+        250000
+      ],
+      "book_earned": [
+        599956,
+        199591
+      ],
+      "database_bytes": 90529792,
+      "debug_assertions": false,
+      "elapsed_ms": {
+        "first_studio_recommendation": 0.569609,
+        "next_studio_recommendation": 0.42625300000000005,
+        "progress_generate_import": 16016.765030999999,
+        "progress_generate_replay": 6194.259134,
+        "reopen_both_handles": 0.96847,
+        "reopened_scope_and_total_queries": 251.08623400000002,
+        "reopened_studio_replay": 0.07459299999999999,
+        "studio_submit_including_remediation_check": 1.489237
+      },
+      "fixture_sha256": "2da0495c7824f3b54fe200317a633b7a47d65c26aca53b72bf8687bc0a77315d",
+      "os": "linux",
+      "progress_batch_max": 1024,
+      "progress_score_only_events": 1000000,
+      "seed": 20261216,
+      "studio_graded_events": 4,
+      "process_wall_s": 23.331759654999587,
+      "process_peak_rss_kib": 9728
+    }
+  }
+}

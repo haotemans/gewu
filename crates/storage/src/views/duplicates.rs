@@ -40,6 +40,7 @@ struct EntryRef {
     id: Uuid,
     rev: i64,
     part: usize,
+    legacy_metadata: bool,
 }
 
 impl EntryRef {
@@ -57,11 +58,19 @@ pub fn literature_duplicates(
     after: Option<(Uuid, usize)>,
 ) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT e.doc,h.rev,e.part,json_extract(e.metadata,'$.doi')
-         FROM heads h JOIN extracted e ON e.doc=h.id JOIN heads b ON b.id=h.book
-         WHERE h.book=?1 AND NOT b.archived AND NOT h.archived
-           AND json_type(e.metadata,'$.key')='text' AND json_type(e.metadata,'$.doi')='text'
-         ORDER BY e.doc,e.part",
+        "WITH literature AS (
+             SELECT e.doc,h.rev,e.part,
+                CASE WHEN json_type(e.metadata,'$.doi_raw') IS NULL
+                    THEN json_extract(e.metadata,'$.doi')
+                    ELSE json_extract(e.metadata,'$.doi_raw')
+                END AS raw,
+                json_type(e.metadata,'$.doi_raw') IS NULL AS legacy
+             FROM heads h JOIN extracted e ON e.doc=h.id JOIN heads b ON b.id=h.book
+             WHERE h.book=?1 AND NOT b.archived AND NOT h.archived
+               AND json_type(e.metadata,'$.key')='text'
+         )
+         SELECT doc,rev,part,raw,legacy FROM literature
+         WHERE typeof(raw)='text' ORDER BY doc,part",
     )?;
     let mut rows = stmt.query([book.to_string()])?;
     let mut first = HashMap::new();
@@ -74,6 +83,7 @@ pub fn literature_duplicates(
             id: row.get_ref(0)?.as_str()?.parse()?,
             rev: row.get(1)?,
             part: row.get(2)?,
+            legacy_metadata: row.get(4)?,
         };
         match first.entry(doi) {
             Entry::Vacant(slot) => {
@@ -84,7 +94,8 @@ pub fn literature_duplicates(
                     continue;
                 }
                 out.push(json!({
-                    "doi":slot.key(), "first":slot.get().source(), "candidate":entry.source()
+                    "doi":slot.key(), "first":slot.get().source(), "candidate":entry.source(),
+                    "legacy_metadata":slot.get().legacy_metadata || entry.legacy_metadata,
                 }));
                 if out.len() == 50 {
                     break;
@@ -97,7 +108,42 @@ pub fn literature_duplicates(
 
 #[cfg(test)]
 mod tests {
-    use super::comparison_key;
+    use super::*;
+
+    #[test]
+    fn legacy_records_remain_candidates_but_are_marked_for_reextraction() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE heads(id TEXT,book TEXT,rev INTEGER,archived INTEGER);
+             CREATE TABLE extracted(doc TEXT,part INTEGER,metadata TEXT);",
+        )?;
+        let book = Uuid::from_u128(1).to_string();
+        let doc = Uuid::from_u128(2).to_string();
+        db.execute(
+            "INSERT INTO heads VALUES(?1,?1,1,0),(?2,?1,1,0)",
+            params![book, doc],
+        )?;
+        for (i, metadata) in [
+            json!({"key":"legacy","doi":"10.0000/k"}),
+            json!({"key":"new","doi":"10.0000/k","doi_raw":"10.0000/K"}),
+            json!({"key":"ambiguous","doi":"10.0000/k","doi_raw":"10.0000/K"}),
+            json!({"key":"invalid","doi":"10.0000/k","doi_raw":null}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            db.execute(
+                "INSERT INTO extracted VALUES(?,?,?)",
+                params![doc, i, metadata.to_string()],
+            )?;
+        }
+        let matches = literature_duplicates(&db, book.parse()?, None)?;
+        assert_eq!(matches.as_array().unwrap().len(), 1);
+        assert_eq!(matches[0]["legacy_metadata"], true);
+        assert_eq!(matches[0]["first"]["part"], 0);
+        assert_eq!(matches[0]["candidate"]["part"], 1);
+        Ok(())
+    }
 
     #[test]
     fn compare_only_unambiguous_identifier_spellings() {

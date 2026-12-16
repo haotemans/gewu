@@ -83,7 +83,7 @@ fn exact_doi_across_files_is_scoped_and_never_merges_originals() -> Result<()> {
     let cursor = engine.event_cursor()?;
     let expected = json!([{
         "doi":"10.0000/alpha", "first":{"id":first,"rev":1,"part":0},
-        "candidate":{"id":candidate,"rev":1,"part":0}
+        "candidate":{"id":candidate,"rev":1,"part":0},"legacy_metadata":false
     }]);
     assert_eq!(cli(&db, book, None)?, expected);
     assert_eq!(cli(&db, other, None)?, json!([]));
@@ -149,10 +149,37 @@ fn thousand_entries_page_without_forgetting_the_first_occurrence() -> Result<()>
         rest,
         json!([{
             "doi":"10.0000/test0", "first":{"id":id,"rev":1,"part":0},
-            "candidate":{"id":id,"rev":1,"part":51}
+            "candidate":{"id":id,"rev":1,"part":51},"legacy_metadata":false
         }])
     );
     assert_eq!(cli(&db, book, Some((id, 51)))?, json!([]));
+    assert_eq!(engine.export(id)?, bib.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn strict_comparison_uses_doi_before_legacy_metadata_normalization() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("library.sqlite");
+    let mut engine = Engine::open(&db)?;
+    let book = notebook(&mut engine)?;
+    let id = Uuid::new_v4();
+    let bib = r#"
+@article{valid1,doi={10.0000/Prefix}}
+@article{nested,doi={https://doi.org/https://doi.org/10.0000/Prefix}}
+@article{valid2,doi={10.0000/K}}
+@article{unicode,doi={10.0000/K}}
+@article{same2,doi={HTTPS://DOI.ORG/10.0000/k}}"#;
+    index(&mut engine, book, id, bib)?;
+    let hits = cli(&db, book, None)?;
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits[0]["doi"], "10.0000/k");
+    assert_eq!(hits[0]["first"]["part"], 2);
+    assert_eq!(hits[0]["candidate"]["part"], 4);
+    assert_eq!(hits[0]["legacy_metadata"], false);
+    let parts = engine.query(Query::Parts { id, offset: 0 })?;
+    assert_eq!(parts[3]["metadata"]["doi"], "10.0000/k");
+    assert_eq!(parts[3]["metadata"]["doi_raw"], "10.0000/K");
     assert_eq!(engine.export(id)?, bib.as_bytes());
     Ok(())
 }
