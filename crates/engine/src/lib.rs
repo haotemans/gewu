@@ -26,6 +26,7 @@ pub use recovery::Checkpoint;
 mod read;
 pub mod read_tools;
 mod reader;
+mod research_note;
 pub use reader::PageRange;
 mod write;
 
@@ -34,6 +35,12 @@ pub use gewu_permission::Policy;
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    PublishResearchNote {
+        book: Uuid,
+        chat: Uuid,
+        title: String,
+        approval_digest: String,
+    },
     ReviewActivity {
         draft: Uuid,
         approve: bool,

@@ -22,6 +22,11 @@ export type LearningPath = {
   steps: { topic: string; blocked_by: string[]; reason: string; attempts: number }[];
 };
 export type Progress = { attempts: number; earned: number; possible: number };
+export type ReviewContinuation = {
+  book: string;
+  after: string | null;
+  items: { question: string; failed_tips: number; step: string }[];
+};
 export type OutboundPreview = {
   request: string;
   provider: string;
@@ -121,6 +126,8 @@ async function layoutRequest(window: string, body: object): Promise<ReadingLayou
   }
 }
 export const api = {
+  reviewContinuation: (book: string, after?: string) =>
+    query<ReviewContinuation>("review_continuation", { book, after }),
   learningGoal: (book: string) => query<LearningGoal>("learning_goal", { book }),
   changeGoal: ({ book, revision: expected }: LearningGoal, goal: string | null) =>
     run<{ book: string; revision: string }>(goal === null

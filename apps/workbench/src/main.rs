@@ -82,7 +82,13 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
             }
         }
         "cite" => engine.cite_range(serde_json::from_slice(&body)?),
-        "query" => engine.query(serde_json::from_slice(&body)?),
+        "query" => {
+            let q = serde_json::from_slice(&body)?;
+            if matches!(q, Query::ResearchNotePreview { .. }) {
+                return Err("operation unavailable".into());
+            }
+            engine.query(q)
+        }
         "run" => {
             let req: Request = serde_json::from_slice(&body)?;
             if !matches!(

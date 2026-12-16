@@ -226,11 +226,11 @@ fn review_continuation_matches_only_current_materials_in_the_selected_book() -> 
     let next = |e: &Engine, book| e.query(Query::ReviewContinuation { book, after: None });
     let item = |step| json!([{"question":advanced,"step":step,"failed_tips":1}]);
     assert_eq!(next(&engine, other)?["items"], item("need_material"));
-    assert_eq!(next(&engine, book)?["items"], item("locked"));
+    assert_eq!(next(&engine, book)?["items"], item("verify_material"));
     for _ in 0..2 {
         engine.run(submit(intro, Uuid::new_v4(), "4"))?;
     }
-    assert_eq!(next(&engine, book)?["items"], item("retry_activity"));
+    assert_eq!(next(&engine, book)?["items"], item("verify_material"));
     run(
         &mut engine,
         Command::Apply {

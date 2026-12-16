@@ -23,6 +23,7 @@ import {
   type LearningGoal,
   type CoursePlanHistory,
   type Progress,
+  type ReviewContinuation,
   type Answer,
   type Exercise,
   type Part,
@@ -1478,7 +1479,27 @@ function App() {
       return i !== 3 || (!!a.attempts && !a.streak);
     });
   }
+  const reviewHandoff = signal<ReviewContinuation | undefined>(undefined);
+  const shownHandoff = () => reviewHandoff()?.book === scope() ? reviewHandoff() : undefined;
+  const needsMaterial = () => shownHandoff()?.items.filter((item) =>
+    ["verify_material", "need_material", "check_source"].includes(item.step)) ?? [];
+  function checkHandoff(more = false) {
+    const book = scope(), shown = shownHandoff();
+    if (!book || (more && !shown?.after)) return;
+    safe(async () => {
+      const data = await api.reviewContinuation(book, more ? shown?.after ?? undefined : undefined);
+      reviewHandoff.set({
+        ...data, items: more && shown ? [...shown.items, ...data.items] : data.items,
+      });
+    });
+  }
   function tool(i: number) {
+    if (i === 3) {
+      if (busy()) return;
+      studio.set(tools[i]);
+      checkHandoff();
+      return;
+    }
     if (i === 2) {
       const b = scope();
       if (busy()) return;
@@ -2610,6 +2631,18 @@ function App() {
                   {activityList(activities)}
                 </If>
                 <If when={studio() === "学习计划"}>{learningPanel()}</If>
+                <If when={studio() === "错题复习"}>
+                  <If when={needsMaterial().length > 0}>
+                    <View style={{ gap: 6, backgroundColor: pale, borderRadius: 12, padding: 10 }}>
+                      <Text style={title}>{"核对资料 · " + needsMaterial().length + " 题"}</Text>
+                      <Text style={small}>成绩已同步。请先核对来源，必要时从可信备份合入题目和原作答。</Text>
+                      <Button icon="rotate-ccw" label="重新核对" action={() => checkHandoff()} />
+                    </View>
+                  </If>
+                  <If when={!!shownHandoff()?.after}>
+                    <Button icon="chevron-down" label="更多同步错题" action={() => checkHandoff(true)} />
+                  </If>
+                </If>
                 <If when={studio() !== "学习计划" && tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
                 <If when={studio() === "制作卡片"}>
                   <Text style={small}>

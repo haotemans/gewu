@@ -170,3 +170,38 @@ test("course history restores only on an explicit action and refreshes after a s
   await app.waitFor("已保存：极限");
   expect(writes).toEqual(["r2", "r3"]);
 });
+
+test("synced wrong questions request material checks without starting local grading", async () => {
+  const book = { id: "book", book: "book", kind: "book", title: "数学", rev: 1 };
+  let checks = 0;
+  let writes = 0;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: { body: {
+        books: [book], cursor: "0", items: [], drafts: [], plan: [],
+        progress: { attempts: 1, earned: 0, possible: 1 },
+      } },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        expect(JSON.parse(body!)).toEqual({ op: "review_continuation", book: "book" });
+        checks++;
+        return { body: { book: "book", after: null, items: [
+          { question: "q", failed_tips: 1, step: "verify_material" },
+        ] } };
+      },
+      ["POST " + endpoint + "run"]: () => {
+        writes++;
+        return { status: 409 };
+      },
+    },
+  });
+  await app.waitFor("错题复习");
+  await app.press("错题复习");
+  await app.waitFor("核对资料 · 1 题");
+  await app.press("重新核对");
+  await app.waitFor("核对资料 · 1 题");
+  expect(checks).toBe(2);
+  expect(writes).toBe(0);
+});

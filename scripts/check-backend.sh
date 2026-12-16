@@ -25,6 +25,7 @@ python3 -B scripts/test_workbench_layout.py "${CARGO_TARGET_DIR:-target}/debug/g
 python3 -B scripts/test_learning_path.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine" "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 
 python3 -B scripts/test_agent_review.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
+python3 -B scripts/test_research_publication.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine" "${CARGO_TARGET_DIR:-target}/debug/gewu-progress" "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_workbench_outbound.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_passage_hits.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 

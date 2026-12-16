@@ -96,9 +96,55 @@ const TIP_QUERY: &str = "SELECT id,clock FROM progress_tips
 /// Attach a newly scored question to all known tips in the same transaction.
 /// Neither UUID sort order nor an observation timestamp establishes causality.
 pub fn track_question(db: &Connection, book: &str, id: &str, question: &str) -> Result<()> {
+    record_question(db, book, id, question, TIP_QUERY)
+}
+
+/// Only an actual graded response in this workspace authorizes covering a tip.
+/// The v3 wire gives a score and question UUID, not the material it was graded
+/// against. Matching local prompts/revision numbers do not prove equivalence.
+#[cfg(feature = "workspace")]
+pub fn track_graded_question(
+    db: &Connection,
+    book: &str,
+    id: &str,
+    question: &str,
+    grade: QuestionGrade,
+) -> Result<()> {
+    let sql = match grade {
+        QuestionGrade::Studio => {
+            "SELECT q.id,q.clock FROM progress_tips q JOIN attempts s USING(book,id)
+             WHERE q.book=? AND q.question=? AND EXISTS (
+                 SELECT 1 FROM responses r WHERE r.id=q.id AND r.activity=q.question
+                    AND r.correct=(s.earned=s.possible))
+             ORDER BY q.clock DESC,q.id LIMIT ?"
+        }
+        QuestionGrade::Quiz => {
+            "SELECT q.id,q.clock FROM progress_tips q JOIN attempts s USING(book,id)
+             WHERE q.book=? AND q.question=? AND EXISTS (
+                 SELECT 1 FROM answers r WHERE r.id=q.id AND r.book=q.book AND r.quiz=q.question
+                    AND r.correct=(s.earned=s.possible))
+             ORDER BY q.clock DESC,q.id LIMIT ?"
+        }
+    };
+    record_question(db, book, id, question, sql)
+}
+
+#[cfg(feature = "workspace")]
+pub enum QuestionGrade {
+    Studio,
+    Quiz,
+}
+
+fn record_question(
+    db: &Connection,
+    book: &str,
+    id: &str,
+    question: &str,
+    query: &str,
+) -> Result<()> {
     // In a long, linear history almost every row has a child. Index the actual
     // tips rather than scanning the history until 32 misses (often only one).
-    let mut stmt = db.prepare_cached(TIP_QUERY)?;
+    let mut stmt = db.prepare_cached(query)?;
     let parents = stmt
         .query_map(params![book, question, MAX_PARENTS], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -109,9 +155,16 @@ pub fn track_question(db: &Connection, book: &str, id: &str, question: &str) -> 
     // and are bounded by MAX_PARENTS. An empty frontier is only valid on a new
     // question. Full integrity checking separately detects partially missing tips.
     if parents.is_empty() {
-        if db
-            .prepare_cached("SELECT 1 FROM progress_questions WHERE book=? AND question=? LIMIT 1")?
+        // An empty *eligible* set may be valid: observed score-only tips can
+        // exist without portable grading evidence in this workspace.
+        if !db
+            .prepare_cached("SELECT 1 FROM progress_tips WHERE book=? AND question=? LIMIT 1")?
             .exists(params![book, question])?
+            && db
+                .prepare_cached(
+                    "SELECT 1 FROM progress_questions WHERE book=? AND question=? LIMIT 1",
+                )?
+                .exists(params![book, question])?
         {
             return Err(TIP_ERROR.into());
         }

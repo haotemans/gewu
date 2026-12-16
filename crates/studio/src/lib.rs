@@ -123,7 +123,13 @@ pub fn answer(
         "INSERT INTO attempts(book,id,earned,possible) VALUES(?,?,?,1)",
         params![d.book.to_string(), key.to_string(), correct],
     )?;
-    gewu_storage::track_question(db, &d.book.to_string(), &key.to_string(), &quiz.to_string())?;
+    gewu_storage::track_graded_question(
+        db,
+        &d.book.to_string(),
+        &key.to_string(),
+        &quiz.to_string(),
+        gewu_storage::QuestionGrade::Quiz,
+    )?;
     let latest = document(db, source, None)?;
     let stale = latest.archived || latest.book != d.book || latest.rev != source_rev;
     if !stale {

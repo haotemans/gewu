@@ -14,6 +14,11 @@ pub(crate) fn bytes(db: &Connection, d: &Document) -> Result<Vec<u8>> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    ResearchNotePreview {
+        book: Uuid,
+        chat: Uuid,
+        title: String,
+    },
     Drafts {
         book: Uuid,
     },
@@ -179,6 +184,12 @@ impl Engine {
         use Query::*;
         let db = &self.db;
         Ok(match q {
+            ResearchNotePreview { book, chat, title } => {
+                let tx = db.unchecked_transaction()?;
+                let preview = research_note::preview(&tx, book, chat, title)?.json()?;
+                tx.commit()?;
+                preview
+            }
             Drafts { book } => adaptive::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,
             Graph { book } => {

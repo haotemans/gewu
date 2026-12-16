@@ -1,8 +1,8 @@
 //! SQLite setup shared by the progress-only client and the full workspace.
 mod questions;
-#[cfg(feature = "workspace")]
-pub use questions::strip_question_tips_from_snapshot;
 pub use questions::{MAX_PARENTS, review_status, track_question};
+#[cfg(feature = "workspace")]
+pub use questions::{QuestionGrade, strip_question_tips_from_snapshot, track_graded_question};
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
 #[cfg(feature = "workspace")]

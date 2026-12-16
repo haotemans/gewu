@@ -30,3 +30,9 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 
 - G2-AD01-HISTORY：`REVIEWED`。独立提交 `9046237`，集成工作树构建后 CLI 与实际 Workbench HTTP 验证跨本、旧版本、资料修改、恢复与重放；NSH 无窗口 22 项，Rust 全功能 109 项、格式、Clippy 和边界检查通过。[范围](agents/G2-08-course-history.md)。不是完整课程树或 Windows GUI 通过。
 - G5-STUDIO-PATH-10K：`REVIEWED`。独立提交 `e256dd2`，真实 Workbench HTTP 同库 10,004 次评分后完整响应相同；主代理用集成宿主对旧版 Release 又核对 3 条完整输出。此小规模复核为 Debug/Release 混合，仅比输出不比速度。[实测](agents/G5-learning-path-read.md)。
+
+- G2-AR01-LOCAL-PUBLISH：`REVIEWED`。提交 `56b233b`、`933e525`；真实本地 CLI 核对后写入、跨本/失效证据拒绝、重启重放与并发去重，个人服务器和 Workbench 通用桥接都不能执行审批。四角色运行用合成模型响应，未验证真实上游与专用 GUI。
+- G2-CL01-MATERIAL：`REVIEWED`。提交 `6997e20`；真实三库 HTTP 复现同 ID 不同判分规则，修复后未核对的作答保留远端错题、匹配私有备份后继续；旧版客户端行为、历史记录处理和 Windows GUI 不在验收范围。
+- 上述合跑：Linux Rust 全功能 110 项、Clippy/格式/架构边界、NSH 无窗口 23 项和 TypeScript；两个 CLI/HTTP 场景经主代理复跑。G2 非整体 PASS。
+
+- G5-STUDIO-PATH-MILLION：`TESTED`。Linux Release 同种子双样本，语料、分数、隔离及重放一致，推荐 14.79 → 5.24 秒；写入耗时、库大小和不可外推范围见 [G5](reports/g5.md#百万答题--读取优化复测)。

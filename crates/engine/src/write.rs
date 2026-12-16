@@ -7,10 +7,14 @@ fn note(d: &Document) -> Result<&str> {
         _ => Err("expected Markdown note".into()),
     }
 }
-fn validate(db: &Connection, d: &Document) -> Result<()> {
-    if d.title.trim().is_empty() || d.title.len() > 512 || d.title.chars().any(char::is_control) {
+pub(super) fn validate_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() || title.len() > 512 || title.chars().any(char::is_control) {
         return Err("invalid title".into());
     }
+    Ok(())
+}
+fn validate(db: &Connection, d: &Document) -> Result<()> {
+    validate_title(&d.title)?;
     match &d.content {
         Content::Book if d.id != d.book => return Err("notebook ID must equal book".into()),
         Content::Book => return Ok(()),
@@ -278,6 +282,12 @@ fn settle(db: &Connection, proposal: Uuid, rev: i64) -> Result<()> {
 pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static str, Value)> {
     use Command::*;
     let result = match cmd {
+        PublishResearchNote {
+            book,
+            chat,
+            title,
+            approval_digest,
+        } => research_note::publish(db, key, book, chat, title, &approval_digest)?,
         ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
         SetLearningGoal {

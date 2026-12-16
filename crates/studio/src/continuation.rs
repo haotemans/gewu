@@ -10,7 +10,11 @@ const PAGE: usize = 100;
 pub fn review_continuation(db: &Connection, book: Uuid, after: Option<Uuid>) -> Result<Value> {
     let mut stmt = db.prepare(
         "WITH unresolved AS (
-            SELECT q.question, count(*) AS failed_tips
+            SELECT q.question, count(*) AS failed_tips,
+                sum(EXISTS(SELECT 1 FROM responses r
+                    WHERE r.id=q.id AND r.activity=q.question AND NOT r.correct)) AS studio_grades,
+                sum(EXISTS(SELECT 1 FROM answers r
+                    WHERE r.id=q.id AND r.book=q.book AND r.quiz=q.question AND NOT r.correct)) AS quiz_grades
             FROM progress_questions q JOIN attempts s USING(book,id)
             WHERE q.book=?1 AND q.question>?2 AND s.earned<s.possible
               AND NOT EXISTS (
@@ -24,10 +28,12 @@ pub fn review_continuation(db: &Connection, book: Uuid, after: Option<Uuid>) -> 
               WHEN b.archived OR (a.id IS NOT NULL AND d.id IS NOT NULL) THEN 'check_source'
               WHEN a.id IS NOT NULL THEN
                 CASE WHEN src.id IS NULL THEN 'check_source'
+                     WHEN u.studio_grades<u.failed_tips THEN 'verify_material'
                      WHEN a.requires IS NOT NULL AND coalesce(p.streak,0)<2 THEN 'locked'
                      ELSE 'retry_activity' END
               WHEN json_extract(v.data,'$.content.kind') IS NOT 'quiz' THEN 'need_material'
               WHEN d.archived OR ref.id IS NULL THEN 'check_source'
+              WHEN u.quiz_grades<u.failed_tips THEN 'verify_material'
               ELSE 'retry_quiz'
             END
         FROM unresolved u

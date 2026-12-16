@@ -10,3 +10,5 @@
 证据与确切源码在 [G5 报告](reports/g5.md)；百万个评分写入和完整重放已验证，下一步推荐约 14.8 秒应独立分析。不要把单题合成压力夹具当作真实设备同步或 GUI 验收。优化版精确 Windows ZIP 已验包及 CI 宿主验证，不等同桌面实机。
 
 课程目标版本接续 [G2-08](agents/G2-08-course-history.md)；目标恢复按当前资料和作答重算，不是完整课程树回滚。读路径 [G5 对照](agents/G5-learning-path-read.md) 已有万次同库证据，后续可用完全相同的百万答题种子复测，另核对 CI 是否避开无关第三方 apt 源。
+
+后续 G2 交接：[G2-CL01](agents/G2-CL01-material-check.md) 与 [G2-10](agents/G2-10-research-publication.md)。只有私有备份中匹配的实际作答/资料能把 score-only 记录转为可接力，旧客户端仍可能按旧规则覆盖历史因果。科研审阅的批准、去重及证据绑定实现在 Engine 中，当前本机 CLI 是唯一对外发布入口；不要把摘要当作认证令牌，不要在通用 HTTP 层直接暴露。

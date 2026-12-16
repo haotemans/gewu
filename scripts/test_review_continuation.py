@@ -36,6 +36,24 @@ def sync(device):
     subprocess.check_call([BIN / "gewu-progress", device, "sync", book, URL], env=ENV, timeout=15)
 
 
+def seed(device, *, differing=False):
+    for key, body in [(book, {"kind": "book"}), (source, {"kind": "note", "text": "secret-note"})]:
+        write(device, "apply", change=dict(op="create", id=key, book=book, title="secret-title", content=body))
+    write(device, "create_activity", request=question, activity=dict(
+        topic="secret-topic", requires=None, source=source, rev=1,
+        prompt="secret-other-question" if differing else "secret-question",
+        explanation="secret-explanation",
+        exercise=dict(kind="fill", accepted=["secret-other-correct" if differing else "secret-correct"]),
+    ))
+
+
+def private_snapshot(device, op, path):
+    env = {**ENV, "GEWU_BACKUP_PASSWORD": "temporary-synthetic-backup"}
+    return json.loads(subprocess.check_output(
+        [BIN / "gewu-engine", device, op, path], env=env, timeout=30
+    ))
+
+
 def check(device, expected):
     result = call(device, "query", op="review_continuation", book=book)
     items = [] if not expected else [dict(question=question, failed_tips=1, step=expected)]
@@ -45,15 +63,9 @@ def check(device, expected):
 with tempfile.TemporaryDirectory() as root:
     a, b, c, server = (Path(root) / f"{x}.sqlite" for x in "abcs")
     book, source, question = uid(), uid(), uid()
-    # A and B already own the same materials. C has only the progress database.
-    for device in (a, b):
-        for key, body in [(book, {"kind": "book"}), (source, {"kind": "note", "text": "secret-note"})]:
-            write(device, "apply", change=dict(op="create", id=key, book=book, title="secret-title", content=body))
-        write(device, "create_activity", request=question, activity=dict(
-            topic="secret-topic", requires=None, source=source, rev=1,
-            prompt="secret-question", explanation="secret-explanation",
-            exercise=dict(kind="fill", accepted=["secret-correct"]),
-        ))
+    # A and B have identical content but separate provenance. C starts empty.
+    seed(a)
+    seed(b)
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 8789))  # Never use a pre-existing personal server.
@@ -76,9 +88,37 @@ with tempfile.TemporaryDirectory() as root:
         sync(c)
         sync(b)
         check(c, "need_material")
-        check(b, "retry_activity")
+        with sqlite3.connect(c) as db:
+            assert "secret-" not in "\n".join(db.iterdump())
+        check(a, "retry_activity")
+        check(b, "verify_material")  # Even identical-looking material is unverified.
         assert not call(b, "query", op="mastery", book=book)
-        assert call(b, "query", op="activity", id=question)["prompt"] == "secret-question"
+        seed(c, differing=True)  # Same book / activity / source UUID and rev, different material.
+        assert call(c, "query", op="activity", id=question)["prompt"] == "secret-other-question"
+        check(c, "verify_material")
+
+        # The user may still practice privately. A verified local grade does
+        # not consume another device's unverified causal branch.
+        for device, answer in [(b, "secret-correct"), (c, "secret-other-correct")]:
+            attempt = uid()
+            for _ in range(2):
+                assert write(device, "submit", request=attempt, activity=question, reply=answer)["correct"]
+            sync(device)
+        for device in (a, b, c):
+            sync(device)
+            check(device, "retry_activity" if device == a else "verify_material")
+            assert call(device, "query", op="progress", book=book) == dict(
+                attempts=3, earned=2, possible=3, review=[question],
+            )
+
+        # Separately authorized encrypted backup carries actual material and
+        # graded response. Different definitions conflict without affecting C.
+        manifest = private_snapshot(a, "incremental", Path(root) / "synthetic-backup")["manifest"]
+        assert private_snapshot(c, "merge-snapshot", manifest)["state"] == "conflict"
+        check(c, "verify_material")
+        assert call(c, "query", op="activity", id=question)["prompt"] == "secret-other-question"
+        assert private_snapshot(b, "merge-snapshot", manifest)["state"] == "merged"
+        check(b, "retry_activity")
         retry = uid()
         for _ in range(2):
             assert write(b, "submit", request=retry, activity=question, reply="secret-correct")["correct"]
@@ -87,12 +127,11 @@ with tempfile.TemporaryDirectory() as root:
             sync(device)
             check(device, None)
             assert call(device, "query", op="progress", book=book) == dict(
-                attempts=2, earned=1, possible=2, review=[]
+                attempts=4, earned=3, possible=4, review=[],
             )
-        for path in (server, c):
-            with sqlite3.connect(path) as db:
-                assert "secret-" not in "\n".join(db.iterdump())
-        print("PASS v3 CLI/HTTP: wrong A -> retry B, missing materials C -> replay-safe convergence")
+        with sqlite3.connect(server) as db:
+            assert "secret-" not in "\n".join(db.iterdump())
+        print("PASS v3 CLI/HTTP: identical/different unverified, private merge conflict, verified retry, two safe replays")
     finally:
         process.terminate()
         process.wait(timeout=10)

@@ -389,6 +389,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_dag_hands_off_to_explicit_research_publication_after_restart() -> Result<()> {
+        let (temp, mut e, book, source) = fixture()?;
+        let mut job = dialogue(&e, book, source, true)?;
+        job.allow_cloud = true; // Injected sender only, not a provider connection.
+        let chat = job.request;
+        e.enqueue(&job)?;
+        let calls = Cell::new(0);
+        let answer = "依据原文，a=b。";
+        e.work_with(Some(chat), |chat| {
+            calls.set(calls.get() + 1);
+            let role = &chat.messages[0].content;
+            std::future::ready(Ok(if role.starts_with("Planner") {
+                r#"{"steps":["verify"],"tools":[]}"#.into()
+            } else if role.starts_with("Reviewer") {
+                answer.into()
+            } else {
+                "a=b".into()
+            }))
+        })
+        .await?;
+        assert_eq!(calls.get(), 4);
+        drop(e);
+
+        let mut e = Engine::open(temp.path().join("outbound"))?;
+        let title: String = "研究笔记".into();
+        let preview = e.query(Query::ResearchNotePreview {
+            book,
+            chat,
+            title: title.clone(),
+        })?;
+        assert_eq!(preview["note"]["sources"][0]["text"], "a=b");
+        let id: Uuid = serde_json::from_value(preview["note"]["id"].clone())?;
+        assert!(e.find_note(id)?.is_none());
+        let receipt = e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::PublishResearchNote {
+                book,
+                chat,
+                title,
+                approval_digest: preview["digest"].as_str().unwrap().into(),
+            },
+        })?;
+        assert_eq!(receipt["id"], json!(id));
+        let text = e.export(id)?;
+        assert!(std::str::from_utf8(&text)?.starts_with(answer));
+        assert_eq!(
+            text,
+            preview["note"]["markdown"].as_str().unwrap().as_bytes()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn edited_source_blocks_remaining_review_calls() -> Result<()> {
         let (temp, mut e, book, source) = fixture()?;
         let mut job = dialogue(&e, book, source, true)?;
