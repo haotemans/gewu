@@ -19,16 +19,24 @@ QUERY = "变化率"
 QUERY_RUNS = 20
 SEARCH_LIMIT = 100
 TOPICS = ("数列", "极限", "导数", "积分", "矩阵", "概率", "向量", "微分")
+LONG_QUERY = "从函数连续性到极限再到导数和定积分的几何意义"
+MIXED_QUERY = "计算 derivative 导数"
 
 
-def write_notes(folder, count, seed):
+def write_notes(folder, count, seed, *, matrix=False):
     rng = random.Random(seed)
     digest = hashlib.sha256()
     for i in range(count):
         name = f"{i}.md"
         topic = TOPICS[rng.getrandbits(3)]
         # Every note matches the query and has one predictable outgoing link.
-        data = (f"数学 {i} [[{(i + 1) % count}]]\n" + f"{topic}与变化率" * 100).encode("utf8")
+        text = f"数学 {i} [[{(i + 1) % count}]]\n" + f"{topic}与变化率" * 100
+        if matrix:
+            if i % 5 == 0:
+                text += "\n" + LONG_QUERY
+            if i % 7 == 0:
+                text += "\n" + MIXED_QUERY
+        data = text.encode("utf8")
         (folder / name).write_bytes(data)
         digest.update(name.encode("utf8") + b"\0" + data + b"\0")
     return digest.hexdigest()
@@ -42,7 +50,55 @@ def measure(binary, db, *args, body=None):
     return elapsed_ms, json.loads(data)
 
 
-def benchmark(binary, count, seed):
+def search_matrix(binary, db, book, imports, seed):
+    """Check membership, not just row counts. Keep the original single-query baseline separate."""
+    by_index = {int(Path(item["path"]).stem): item["id"] for item in imports}
+    all_ids = set(by_index.values())
+    if len(all_ids) != len(imports) or set(by_index) != set(range(len(imports))):
+        raise RuntimeError("vault did not import distinct notes")
+
+    def every(n):
+        return {uid for i, uid in by_index.items() if i % n == 0}
+
+    other = str(uuid.uuid5(uuid.UUID(book), "other"))
+    cases = {
+        "frequent": (QUERY, None, all_ids),
+        "rare": ("数学 0 [[", None, {by_index[0]}),
+        "missing": ("未收录文献", None, set()),
+        "short": ("变", None, all_ids),
+        "long": (LONG_QUERY, None, every(5)),
+        "mixed": (MIXED_QUERY, None, every(7)),
+        "scoped": (MIXED_QUERY, book, every(7)),
+        "other_book": (QUERY, other, set()),
+    }
+    rng = random.Random(seed)
+    samples = {name: [] for name in cases}
+    order = list(cases)
+    for _ in range(QUERY_RUNS):
+        rng.shuffle(order)
+        for name in order:
+            text, scope, allowed = cases[name]
+            elapsed, hits = measure(
+                binary, db, "query", body=dict(op="search", text=text, book=scope),
+            )
+            ids = {hit["id"] for hit in hits}
+            if (len(hits) != min(SEARCH_LIMIT, len(allowed)) or len(ids) != len(hits)
+                    or not ids <= allowed or any(hit["book"] != book for hit in hits)):
+                raise RuntimeError(f"{name}: unexpected search results")
+            samples[name].append(elapsed)
+    return {
+        name: dict(
+            text=cases[name][0], book=cases[name][1],
+            expected_hits=min(SEARCH_LIMIT, len(cases[name][2])),
+            p50_ms=statistics.median(values),
+            p95_ms=sorted(values)[math.ceil(0.95 * len(values)) - 1],
+            samples_ms=values,
+        )
+        for name, values in samples.items()
+    }
+
+
+def benchmark(binary, count, seed, *, matrix=False):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         db = root / "bench.sqlite"
@@ -60,20 +116,24 @@ def benchmark(binary, count, seed):
             ),
         )
 
-        fixture_sha256 = write_notes(vault, count, seed)
+        fixture_sha256 = write_notes(vault, count, seed, matrix=matrix)
         ingestion, rows = measure(binary, db, "vault", book, vault)
         if len(rows) != count:
             raise RuntimeError(f"expected {count} imported notes, got {len(rows)}")
 
-        samples = []
-        expected = min(SEARCH_LIMIT, count)
-        for _ in range(QUERY_RUNS):
-            ms, rows = measure(binary, db, "query", body=dict(op="search", text=QUERY))
-            if len(rows) != expected:
-                raise RuntimeError(f"expected {expected} search hits, got {len(rows)}")
-            samples.append(ms)
+        if matrix:
+            series = search_matrix(binary, db, book, rows, seed)
+            samples = series["frequent"]["samples_ms"]
+        else:
+            samples = []
+            expected = min(SEARCH_LIMIT, count)
+            for _ in range(QUERY_RUNS):
+                ms, rows = measure(binary, db, "query", body=dict(op="search", text=QUERY))
+                if len(rows) != expected:
+                    raise RuntimeError(f"expected {expected} search hits, got {len(rows)}")
+                samples.append(ms)
 
-        return dict(
+        result = dict(
             notes=count,
             startup_ms=startup,
             ingestion_ms=ingestion,
@@ -95,6 +155,12 @@ def benchmark(binary, count, seed):
                 python=platform.python_version(),
             ),
         )
+        if matrix:
+            result["matrix"] = series
+            result["measurement"]["search_cache"] = (
+                "seeded interleaved queries; operating-system cache state not controlled"
+            )
+        return result
 
 
 def main():
@@ -102,10 +168,14 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("count", type=int, nargs="?", default=1000)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument("--matrix", action="store_true",
+                        help="use the extended corpus and eight seeded interleaved search cases")
     args = parser.parse_args()
     if args.count < 0:
         parser.error("count must be non-negative")
-    print(json.dumps(benchmark(args.binary.resolve(), args.count, args.seed)))
+    if args.matrix and not args.count:
+        parser.error("--matrix needs at least one note")
+    print(json.dumps(benchmark(args.binary.resolve(), args.count, args.seed, matrix=args.matrix)))
 
 
 if __name__ == "__main__":

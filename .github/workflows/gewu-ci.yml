@@ -1,0 +1,171 @@
+name: GEWU checks
+
+on:
+  push:
+    branches: [main, feat/workspace-engine, feat/backend-foundation-v2]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      large:
+        description: Include 513 MiB backup and 10k/100k note runs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gewu-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # for the pinned v1 migration fixture
+      - name: Install host dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils espeak-ng ffmpeg \
+            tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          for tool in pdftoppm pdftotext pdfinfo espeak-ng ffmpeg ffprobe tesseract; do
+            command -v "$tool"
+          done
+          python3 -m venv "$RUNNER_TEMP/formats"
+          "$RUNNER_TEMP/formats/bin/pip" install --only-binary=:all: \
+            python-docx==1.2.0 python-pptx==1.0.2 openpyxl==3.1.5
+          "$RUNNER_TEMP/formats/bin/python" -c 'import docx, openpyxl, pptx'
+      - name: Default, all features, individual components and local hosts
+        run: |
+          cargo check --locked --workspace
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          sh scripts/check-backend.sh
+          "$RUNNER_TEMP/formats/bin/python" scripts/test_formats.py target/debug/gewu-engine
+          python3 scripts/test_writer_contention.py target/debug/gewu-engine
+      - name: Migrate a real v1 database from a separate build
+        run: |
+          mkdir "$RUNNER_TEMP/v1"
+          git archive 12dfdb94117e5ac3d58d41a35f3bf05312761ac0 | tar -x -C "$RUNNER_TEMP/v1"
+          cargo build --locked -p gewu-cli --manifest-path "$RUNNER_TEMP/v1/Cargo.toml" \
+            --target-dir "$RUNNER_TEMP/v1-target"
+          python3 scripts/test_workspace_upgrade.py "$RUNNER_TEMP/v1-target/debug/gewu-engine" \
+            target/debug/gewu-engine
+      - name: Release binaries and seeded CLI benchmark
+        run: |
+          cargo build --release --locked --workspace --all-features
+          mkdir evidence
+          { git rev-parse HEAD; rustc -Vv; python3 -V; lscpu; free -m; } > evidence/environment.txt
+          for count in 100 1000; do
+            python3 scripts/benchmark.py target/release/gewu-engine "$count" --matrix \
+              > "evidence/search-$count.json"
+          done
+          tar czf "GEWU-Linux-$GITHUB_SHA.tar.gz" LICENSE README.md -C target/release \
+            gewu-engine gewu-progress gewu-progress-server gewu-workbench gewu-citation
+          sha256sum GEWU-Linux-*.tar.gz target/release/gewu-engine > evidence/sha256.txt
+      - name: Optional stress tests
+        if: github.event_name == 'workflow_dispatch' && inputs.large
+        run: |
+          python3 scripts/test_large.py target/release/gewu-engine
+          for count in 10000 100000; do
+            python3 scripts/benchmark.py target/release/gewu-engine "$count" --matrix \
+              > "evidence/search-$count.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-${{ github.sha }}
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: GEWU-Linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  native-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Native Shell 0.9.0 and TypeScript 5.9.3
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz -o nsh.tgz
+          curl -fsSL --retry 3 https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o tsc.tgz
+          echo 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  nsh.tgz' | sha256sum -c -
+          echo '10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3  tsc.tgz' | sha256sum -c -
+          tar xzf nsh.tgz
+          tar xzf tsc.tgz
+          echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
+          echo "$PWD/package/bin" >> "$GITHUB_PATH"
+      - name: Type check and run headless workbench
+        working-directory: clients/workbench
+        run: |
+          nsh --version
+          tsc --version
+          nsh build
+          tsc
+          nsh test
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Windows x64 host and CLI
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --release -p gewu-workbench -p gewu-cli --features ai
+      - name: Prepare verified NSH Windows and Web runtimes
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/longbridge/nsh/releases/download/v0.9.0
+          curl -fsSL --retry 3 "$base/nsh-windows-x86_64.zip" -o nsh.zip
+          curl -fsSL --retry 3 "$base/nsh-web.tar.gz" -o web.tgz
+          echo '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4  nsh.zip' | sha256sum -c -
+          echo '25b0b940799c221c70b54a1e4716808fce2d1c844f84216d46f3bdda8ecfb32f  web.tgz' | sha256sum -c -
+          python -m zipfile -e nsh.zip .
+          tar xzf web.tgz
+          cygpath -w "$PWD/nsh/bin" >> "$GITHUB_PATH"
+      - name: Package and test the extracted Windows host (not GUI)
+        run: |
+          nsh --version
+          output="target/GEWU-Windows-x64-$GITHUB_SHA"
+          python scripts/package-workbench.py target/release/gewu-workbench.exe "$output"
+          python -m zipfile -t "$output.zip"
+          python -m zipfile -e "$output.zip" target/unpacked
+          for file in GEWU.exe gewu-workbench.exe nsh/bundle.nshc web/index.html Demo.cmd Start.cmd StartWeb.cmd DemoWeb.cmd; do
+            test -s "target/unpacked/GEWU/$file"
+          done
+          cmp target/release/gewu-workbench.exe target/unpacked/GEWU/gewu-workbench.exe
+          python scripts/test_workbench_recovery.py target/unpacked/GEWU/gewu-workbench.exe target/release/gewu-engine.exe
+          sha256sum "$output.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: target/GEWU-Windows-x64-*.zip
+          retention-days: 7
+          if-no-files-found: error

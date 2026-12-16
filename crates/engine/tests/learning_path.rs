@@ -1,0 +1,271 @@
+use gewu_engine::adaptive::{self, Activity, Exercise};
+use gewu_engine::{Change, Command, Content, Engine, Query, Request, Result, Uuid};
+use serde_json::{Value, json};
+
+fn run(e: &mut Engine, command: Command) -> Result<Value> {
+    e.run(Request {
+        request: Uuid::new_v4(),
+        command,
+    })
+}
+
+fn notebook(e: &mut Engine) -> Result<(Uuid, Uuid)> {
+    let book = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    for (id, content) in [
+        (book, Content::Book),
+        (
+            source,
+            Content::Note {
+                text: "x + 0 = x".into(),
+            },
+        ),
+    ] {
+        run(
+            e,
+            Command::Apply {
+                change: Change::Create {
+                    id,
+                    book,
+                    title: "课程".into(),
+                    content,
+                },
+            },
+        )?;
+    }
+    Ok((book, source))
+}
+
+fn question(e: &mut Engine, source: Uuid, topic: &str, parent: Option<&str>) -> Result<Uuid> {
+    let q = run(
+        e,
+        Command::CreateActivity {
+            activity: Activity {
+                source,
+                rev: 1,
+                topic: topic.into(),
+                requires: parent.map(String::from),
+                prompt: "x + 0 = ?".into(),
+                explanation: "additive identity".into(),
+                exercise: Exercise::Fill {
+                    accepted: vec!["x".into()],
+                },
+            },
+        },
+    )?;
+    Ok(serde_json::from_value(q["id"].clone())?)
+}
+
+fn answer(e: &mut Engine, activity: Uuid, correct: bool) -> Result<Uuid> {
+    let key = Uuid::new_v4();
+    let attempt = || Request {
+        request: key,
+        command: Command::Submit {
+            activity,
+            reply: json!(if correct { "x" } else { "wrong" }),
+        },
+    };
+    let result = e.run(attempt())?;
+    assert_eq!(result["correct"], correct);
+    assert_eq!(e.run(attempt())?, result);
+    Ok(key)
+}
+
+fn path(e: &Engine, book: Uuid, goal: &str) -> Result<Value> {
+    let q = serde_json::from_value(json!({"op":"learning_path","book":book,"goal":goal}))?;
+    e.query(q)
+}
+
+#[test]
+fn goal_tracks_mistakes_prerequisites_and_recovery_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("offline.db");
+    let mut e = Engine::open(&db)?;
+    let (book, source) = notebook(&mut e)?;
+    let a = question(&mut e, source, "极限", None)?;
+    let b = question(&mut e, source, "连续", Some("极限"))?;
+    let c = question(&mut e, source, "导数", Some("连续"))?;
+    let (other, other_source) = notebook(&mut e)?;
+    question(&mut e, other_source, "极限", None)?;
+    let cursor = e.event_cursor()?;
+    let start = path(&e, book, "导数")?;
+    assert_eq!(start["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        start["next"],
+        json!({"activity":a,"topic":"极限","reason":"diagnose"})
+    );
+    assert_eq!(start["steps"][1]["blocked_by"], json!(["极限"]));
+    assert_eq!(start["steps"][2]["blocked_by"], json!(["连续"]));
+    assert_eq!(e.event_cursor()?, cursor);
+    let first = answer(&mut e, a, false)?;
+    let first_path = path(&e, book, "导数")?;
+    assert_eq!(first_path["next"]["reason"], "retry");
+    assert_eq!(first_path["steps"][0]["attempts"], 1);
+    assert_eq!(first_path["steps"][0]["success_estimate"], 1. / 3.);
+    let second = answer(&mut e, a, false)?;
+    let repair = path(&e, book, "导数")?;
+    assert_eq!(repair["next"]["reason"], "remediate");
+    assert_eq!(repair["steps"][0]["evidence"][0]["event"], json!(second));
+    assert_eq!(repair["steps"][0]["evidence"][1]["event"], json!(first));
+    assert!(!repair.to_string().contains("wrong"));
+    assert_eq!(path(&e, other, "极限")?["steps"][0]["attempts"], 0);
+    drop(e);
+    let mut e = Engine::open(&db)?;
+    assert_eq!(path(&e, book, "导数")?, repair);
+    for (activity, next) in [(a, Some(b)), (b, Some(c)), (c, None)] {
+        answer(&mut e, activity, true)?;
+        assert_eq!(path(&e, book, "导数")?["next"]["reason"], "reinforce");
+        answer(&mut e, activity, true)?;
+        let plan = path(&e, book, "导数")?;
+        if let Some(next) = next {
+            assert_eq!(plan["next"]["activity"], json!(next));
+            e.query(Query::Activity {
+                id: next,
+                reveal: false,
+            })?;
+        } else {
+            assert_eq!(plan["ready"], true);
+            assert!(plan["next"].is_null());
+        }
+    }
+    rusqlite::Connection::open(&db)?.execute(
+        "UPDATE skills SET due=0 WHERE book=? AND topic='极限'",
+        [book.to_string()],
+    )?;
+    let due = path(&e, book, "导数")?;
+    assert_eq!(due["next"]["reason"], "review");
+    assert_eq!(due["ready"], false);
+    assert!(!due.to_string().contains("additive identity"));
+    Ok(())
+}
+
+#[test]
+fn same_topic_other_questions_do_not_clear_mistakes_or_drop_parents() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut e = Engine::open(dir.path().join("offline.db"))?;
+    let (book, source) = notebook(&mut e)?;
+    let a = question(&mut e, source, "A", None)?;
+    let b = question(&mut e, source, "A", None)?;
+    question(&mut e, source, "B", None)?;
+    question(&mut e, source, "C", Some("B"))?;
+    question(&mut e, source, "C", Some("A"))?;
+    let missed = answer(&mut e, a, false)?;
+    answer(&mut e, b, true)?;
+    answer(&mut e, b, true)?;
+    let plan = path(&e, book, "C")?;
+    assert_eq!(plan["steps"][2]["blocked_by"], json!(["A", "B"]));
+    assert_eq!(plan["steps"][0]["unresolved_event"], json!(missed));
+    assert_eq!(plan["next"]["activity"], json!(a));
+    assert_eq!(plan["next"]["reason"], "retry");
+    answer(&mut e, a, true)?;
+    assert_eq!(path(&e, book, "C")?["steps"][2]["blocked_by"], json!(["B"]));
+    Ok(())
+}
+
+#[test]
+fn merged_cycles_missing_parents_and_invalid_sources_are_not_executable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("offline.db");
+    let mut e = Engine::open(&file)?;
+    let (book, source) = notebook(&mut e)?;
+    let a = question(&mut e, source, "A", None)?;
+    question(&mut e, source, "B", Some("A"))?;
+    assert!(path(&e, book, "unknown").is_err());
+    assert!(path(&e, book, "  ").is_err());
+    assert!(path(&e, source, "A").is_err());
+    let db = rusqlite::Connection::open(file)?;
+    for (parent, reason) in [
+        ("B", "cyclic prerequisite"),
+        ("gone", "missing prerequisite"),
+    ] {
+        db.execute(
+            "UPDATE activities SET requires=? WHERE id=?",
+            [parent, &a.to_string()],
+        )?;
+        assert_eq!(path(&e, book, "B").unwrap_err().to_string(), reason);
+    }
+    db.execute(
+        "UPDATE activities SET requires=NULL WHERE id=?",
+        [a.to_string()],
+    )?;
+    run(
+        &mut e,
+        Command::Apply {
+            change: Change::Edit {
+                id: source,
+                rev: 1,
+                text: "changed".into(),
+            },
+        },
+    )?;
+    let stale = path(&e, book, "B")?;
+    assert_eq!(stale["steps"][0]["reason"], "check_source");
+    assert!(stale["next"].is_null());
+    assert_eq!(stale["ready"], false);
+    run(
+        &mut e,
+        Command::Apply {
+            change: Change::Archive {
+                id: book,
+                rev: 1,
+                archived: true,
+            },
+        },
+    )?;
+    assert!(path(&e, book, "B").is_err());
+    Ok(())
+}
+
+// 100 isolated learner histories, each with a daily answer for 90 virtual days.
+// Exercise the real Studio grader and projection in a test-only transaction;
+// backdate only submission timestamps. The last answer and due date are current.
+#[test]
+fn replay_100_learners_for_90_days() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("cohort.db");
+    let mut engine = Engine::open(&file)?;
+    let mut db = rusqlite::Connection::open(&file)?;
+    let today: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    for learner in 0..100 {
+        let (book, source) = notebook(&mut engine)?;
+        let id = question(&mut engine, source, "函数", None)?;
+        let tx = db.transaction()?;
+        let mut earned = 0;
+        for day in 0..90 {
+            let key = Uuid::from_u128((1 + learner * 90 + day) as u128);
+            let correct = match day {
+                88 => learner % 4 >= 2,
+                89 => learner % 2 == 1,
+                _ => (learner * 31 + day * 7) % 13 >= 4,
+            };
+            earned += i64::from(correct);
+            let reply = json!(if correct { "x" } else { "miss" });
+            let grade = adaptive::submit(&tx, key, id, reply)?;
+            assert_eq!(grade["correct"], correct);
+            let time = today - (89 - day) * 86_400;
+            tx.execute(
+                "UPDATE skills_log SET created=? WHERE id=?",
+                rusqlite::params![time * 1000, key.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE responses SET created=? WHERE id=?",
+                rusqlite::params![time, key.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        let plan = path(&engine, book, "函数")?;
+        let topic = &plan["steps"][0];
+        assert_eq!(topic["attempts"], 90);
+        assert_eq!(topic["earned"], earned);
+        assert_eq!(
+            topic["reason"],
+            ["remediate", "reinforce", "retry", "ready"][learner as usize % 4]
+        );
+        assert_eq!(plan["ready"], learner % 4 == 3);
+        assert_eq!(
+            topic["evidence"][0]["event"],
+            json!(Uuid::from_u128((learner * 90 + 90) as u128))
+        );
+    }
+    Ok(())
+}

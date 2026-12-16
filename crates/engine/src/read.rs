@@ -35,6 +35,10 @@ pub enum Query {
         #[serde(default)]
         reveal: bool,
     },
+    LearningPath {
+        book: Uuid,
+        goal: String,
+    },
     Schedule {
         book: Option<Uuid>,
     },
@@ -147,6 +151,13 @@ impl Engine {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
             Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            LearningPath { book, goal } => {
+                let tx = db.unchecked_transaction()?;
+                active_book(&tx, book)?;
+                let path = adaptive::learning_path(&tx, book, &goal)?;
+                tx.commit()?;
+                path
+            }
             Schedule { book } => {
                 adaptive::schedule(db, book, library::settings(db, book)?.daily_reviews)?
             }

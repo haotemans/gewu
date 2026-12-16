@@ -1,5 +1,7 @@
 //! Declarative activities, with no executable content. All mutations share Engine's request transaction.
+mod path;
 use super::*;
+pub use path::learning_path;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 

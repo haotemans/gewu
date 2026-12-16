@@ -22,3 +22,4 @@ python3 scripts/test_product.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 python3 -B scripts/test_workbench_citations.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench" "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 python3 -B scripts/test_workbench_recovery.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench" "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 python3 -B scripts/test_workbench_layout.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench" "${CARGO_TARGET_DIR:-target}/debug/gewu-engine" --backup
+python3 -B scripts/test_learning_path.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
