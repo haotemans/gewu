@@ -68,6 +68,12 @@ export type ResearchPreview = {
   };
 };
 export type ResearchReceipt = { id: string; book: string; rev: number };
+export type ResearchSourcePin = { id: string; rev: number };
+export type PublishedResearchSources = {
+  published: boolean;
+  pins?: ResearchSourcePin[];
+  sources: { title: string; text: string; rev: number; part: number; truncated: boolean }[] | null;
+};
 export const researchPublication = {
   list: (book: string, after?: ResearchCursor) =>
     post<ReviewedChatPage>("research-publication", { op: "list", book, after }),
@@ -75,6 +81,8 @@ export const researchPublication = {
     post<ResearchPreview>("research-publication", { op: "preview", book, chat, title }),
   confirm: (token: string) => post<ResearchReceipt>("research-publication", { op: "confirm", token, approve: true }),
   discard: (token: string) => post("research-publication", { op: "discard", token }),
+  sources: (book: string, note: string, rev: number, reveal: boolean) =>
+    post<PublishedResearchSources>("research-publication", { op: "sources", book, note, rev, reveal }),
 };
 export type Recovery = {
   slot: string;

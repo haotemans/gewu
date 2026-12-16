@@ -88,7 +88,8 @@ def check_http_boundary(root, db, book, request, command, progress, desktop):
           "Workbench generic preview and write closed")
 
 
-def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, change, verify):
+def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, change, verify,
+                          cli_receipt, change_native_source):
     from test_workbench_layout import CLIENT, credentials, expect, profile, request, workbench
 
     # Run the actual packaged launcher mode. Linux uses a harmless stand-in
@@ -115,11 +116,16 @@ def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, chan
     def confirm(token):
         return dict(op="confirm", token=token, approve=True)
 
+    def sources(id, reveal=True, rev=1, scope=book):
+        return dict(op="sources", book=scope, note=id, rev=rev, reveal=reveal)
+
+    cli_source = sources(cli_receipt["id"])
     for args in [("--web", site), ("--desktop", "--web", site)]:
         with workbench(executable, db, native_env, args=args) as session:
             h = credentials(session)
             assert expect("status", {}, h)["research_publication"] is False
             expect(route, listing, h, 409)
+            expect(route, cli_source, h, 409)
     with workbench(executable, db, native_env, args=native) as session:
         h = credentials(session)
         assert expect("status", {}, h)["research_publication"] is True
@@ -129,6 +135,18 @@ def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, chan
         expect(route, listing, {**h, "sec-fetch-mode": "cors"}, 403)
         assert expect(route, dict(op="list", book=other), h) == {"items": [], "next": None}
         assert {row["chat"] for row in expect(route, listing, h)["items"]} == {chat, stale_chat}
+        expect(route, cli_source, CLIENT, 412)
+        expect(route, cli_source, dict(h, origin="http://127.0.0.1:8792"), 403)
+        expect(route, dict(cli_source, position=0), h, 400)
+        assert expect(route, sources(cli_receipt["id"], reveal=False), h) == {
+            "published": True, "sources": None,
+            "pins": [
+                {"id": row["id"], "rev": row["rev"]} for row in cli_receipt["sources"]
+            ] + [{"id": cli_receipt["chat"], "rev": 1}],
+        }
+        assert expect(route, cli_source, h) == {"published": True, "sources": [
+            {"title": "Notes", "rev": 1, "part": 0, "text": "duplicate", "truncated": False},
+        ]}
         old = expect(route, select, h)["token"]
     with workbench(executable, db, native_env, args=native) as session:
         h = credentials(session)
@@ -159,7 +177,7 @@ def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, chan
         duplicate = key()
         expect("run", dict(request=key(), command=dict(op="apply", change=dict(
             op="create", id=duplicate, book=book, title="研究笔记",
-            content=dict(kind="note", text="旧同名笔记")))), h)
+            content=dict(kind="note", text="相同标题、伪造的送审段落\n" + first["note"]["markdown"])))), h)
         current = expect("query", dict(op="get", id=receipt["id"]), h)
         older = expect("query", dict(op="get", id=duplicate), h)
         assert current["id"] == receipt["id"] and current["rev"] == receipt["rev"]
@@ -168,7 +186,29 @@ def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, chan
         assert current["content"] != older["content"]
         verify(receipt["id"], first["note"]["markdown"])
         expect(route, select, h, 409)
+        assert expect(route, sources(duplicate), h) == {"published": False, "sources": None}
+        expect(route, sources(receipt["id"], scope=other), h, 409)
+        assert expect(route, sources(receipt["id"]), h) == {"published": True, "sources": [
+            {"title": "Notes", "rev": 1, "part": 0, "text": "Native evidence", "truncated": False},
+        ]}
+        saved_session = session
+    with workbench(executable, db, native_env, args=native) as session:
+        h = credentials(session)
+        expect(route, sources(receipt["id"]), credentials(saved_session), 412)
+        native_sources = expect(route, sources(receipt["id"]), h)
+        assert native_sources["sources"][0]["text"] == "Native evidence"
+        change_native_source()
+        assert request(route, sources(receipt["id"]), h) == (409, b"")
+        assert expect(route, cli_source, h)["sources"][0]["text"] == "duplicate"
+        expect("run", dict(request=key(), command=dict(op="apply", change=dict(
+            op="edit", id=cli_receipt["id"], rev=1, text="重写后的正文"))), h)
+        expect(route, cli_source, h, 409)
+        assert expect(route, sources(cli_receipt["id"], rev=2), h) == {
+            "published": False, "sources": None,
+        }
     print("PASS packaged host: Web paths/default closed, localhost+session, discard/restart, stale source, one publication")
+    print("PASS published evidence: CLI and native receipts, restart, lazy verified excerpt without a position, "
+          "reject fake footer, cross-book, moved source and edited note")
 
 
 def exercise(root, endpoints):
@@ -306,12 +346,20 @@ def exercise(root, endpoints):
     print("PASS real CLI: exact preview, stale/cross-book denial, receipt, replay, concurrent duplicate denial")
 
     if endpoints and sys.platform.startswith("linux"):
-        reviewed = completed_review(sources=[dict(id=note(b, "Native evidence"), rev=1)])
+        native_source = note(b, "Native evidence")
+        reviewed = completed_review(sources=[dict(id=native_source, rev=1)])
         expired_source = note(b, "Old evidence")
         stale_native = completed_review(sources=[dict(id=expired_source, rev=1)])
+        cli_review = completed_review(sources=[
+            dict(id=note(b, "Alpha duplicate, Beta duplicate."), rev=1, quote="duplicate"),
+        ])
+        cli_receipt = approve(cli_review, preview(cli_review)["digest"])
 
         def change():
             apply(op="edit", id=expired_source, rev=1, text="New evidence")
+
+        def change_native_source():
+            apply(op="move", id=native_source, rev=1, book=other)
 
         def verify(id, markdown):
             if markdown is False:
@@ -319,7 +367,8 @@ def exercise(root, endpoints):
             else:
                 assert query("get", id=id)["content"] == dict(kind="note", text=markdown)
 
-        check_native_boundary(root, db, endpoints[1], b, other, reviewed, stale_native, change, verify)
+        check_native_boundary(root, db, endpoints[1], b, other, reviewed, stale_native, change, verify,
+                              cli_receipt, change_native_source)
 
 
 if __name__ == "__main__":

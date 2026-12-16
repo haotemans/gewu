@@ -35,6 +35,12 @@ enum Action {
     Discard {
         token: Uuid,
     },
+    Sources {
+        book: Uuid,
+        note: Uuid,
+        rev: i64,
+        reveal: bool,
+    },
 }
 
 fn parse(body: Value) -> Result<Action> {
@@ -80,6 +86,24 @@ fn parse(body: Value) -> Result<Action> {
             exact(
                 json!({"op":"discard","token":token}),
                 Action::Discard { token },
+            )
+        }
+        Some("sources") => {
+            let book = book()?;
+            let note = serde_json::from_value::<Uuid>(body["note"].clone())?;
+            let rev = body["rev"]
+                .as_i64()
+                .filter(|r| *r > 0)
+                .ok_or("revision required")?;
+            let reveal = body["reveal"].as_bool().ok_or("read mode required")?;
+            exact(
+                json!({"op":"sources","book":book,"note":note,"rev":rev,"reveal":reveal}),
+                Action::Sources {
+                    book,
+                    note,
+                    rev,
+                    reveal,
+                },
             )
         }
         _ => Err("unknown publication action".into()),
@@ -150,6 +174,12 @@ impl Pending {
                 self.take(token)?;
                 json!({"discarded":true})
             }
+            Action::Sources {
+                book,
+                note,
+                rev,
+                reveal,
+            } => Engine::open(path)?.published_research_sources(book, note, rev, reveal)?,
         })
     }
 }

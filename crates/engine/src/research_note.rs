@@ -98,6 +98,132 @@ impl Engine {
         tx.commit()?;
         Ok(json!({"items":items,"next":next}))
     }
+
+    /// Local, read-only projection of the original published revision. A
+    /// hand-written footer, or a copied note without its publication event,
+    /// cannot turn arbitrary document IDs into approved evidence.
+    pub fn published_research_sources(
+        &self,
+        book: Uuid,
+        id: Uuid,
+        rev: i64,
+        reveal: bool,
+    ) -> Result<Value> {
+        let tx = self.db.unchecked_transaction()?;
+        active_book(&tx, book)?;
+        let note = document(&tx, id, None)?;
+        if note.book != book || note.archived || note.rev != rev {
+            return Err("published note is unavailable in this notebook or revision".into());
+        }
+        let value = published_sources(&tx, &note, reveal)?;
+        tx.commit()?;
+        Ok(value)
+    }
+}
+
+#[derive(Deserialize)]
+struct PublishedSource {
+    id: Uuid,
+    rev: i64,
+    part: usize,
+}
+
+#[derive(Deserialize)]
+struct PublicationReceipt {
+    id: Uuid,
+    book: Uuid,
+    rev: i64,
+    chat: Uuid,
+    approval_digest: String,
+    evidence_digest: String,
+    sources: Vec<PublishedSource>,
+}
+
+fn published_sources(db: &Connection, note: &Document, reveal: bool) -> Result<Value> {
+    let absent = || json!({"published":false,"sources":null});
+    if note.rev != 1 || !matches!(note.content, Content::Note { .. }) {
+        return Ok(absent());
+    }
+    let event = db
+        .query_row(
+            "SELECT e.hash,e.result FROM versions v JOIN events e ON e.request=v.request
+             WHERE v.id=? AND v.rev=1 AND e.actor='user'
+               AND json_extract(e.result,'$.op')='publish_research_note'",
+            [note.id.to_string()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((command_digest, raw)) = event else {
+        return Ok(absent());
+    };
+    let receipt: PublicationReceipt = serde_json::from_str(&raw)?;
+    if (receipt.id, receipt.book, receipt.rev) != (note.id, note.book, note.rev)
+        || note_id(receipt.chat) != note.id
+        || !(1..=16).contains(&receipt.sources.len())
+        || digest(&serde_json::to_vec(&Command::PublishResearchNote {
+            book: receipt.book,
+            chat: receipt.chat,
+            title: note.title.clone(),
+            approval_digest: receipt.approval_digest,
+        })?) != command_digest
+    {
+        return Err("invalid research publication receipt".into());
+    }
+    if !reveal {
+        // Return only the pins already recorded in the receipt, so Workbench
+        // can invalidate open excerpts when its live notebook view changes.
+        let mut pins: Vec<_> = receipt
+            .sources
+            .iter()
+            .map(|s| json!({"id":s.id,"rev":s.rev}))
+            .collect();
+        pins.push(json!({"id":receipt.chat,"rev":1}));
+        return Ok(json!({"published":true,"sources":null,"pins":pins}));
+    }
+    let raw: String = db.query_row(
+        "SELECT c.context FROM conversations c JOIN heads h ON h.id=c.id
+         WHERE c.id=?1 AND h.book=?2 AND h.rev=1 AND NOT h.archived",
+        params![receipt.chat.to_string(), note.book.to_string()],
+        |r| r.get(0),
+    )?;
+    let context: Context = serde_json::from_str(&raw)?;
+    if context.global
+        || context.parent.is_some()
+        || !context.memories.is_empty()
+        || context.sources.len() != receipt.sources.len()
+        || !context
+            .sources
+            .iter()
+            .zip(&receipt.sources)
+            .all(|(a, b)| (a.id, a.rev, a.part) == (b.id, b.rev, b.part))
+    {
+        return Err("research source scope changed".into());
+    }
+    // Check the pre-existing exact evidence contract within one SQLite
+    // snapshot. This checks title/text and current source version and scope.
+    // Use the library's upper bound rather than a potentially changed
+    // per-notebook model budget; nothing is sent to any model.
+    let evidence = gewu_context::assemble(db, note.book, &context, 120_000)?;
+    if digest(&serde_json::to_vec(&evidence)?) != receipt.evidence_digest {
+        return Err("the approved research evidence is no longer current".into());
+    }
+    let sources = evidence["sources"]
+        .as_array()
+        .ok_or("missing research sources")?
+        .iter()
+        .map(|source| {
+            let text = source["text"].as_str().ok_or("missing excerpt")?;
+            // Enough for a compact in-place preview without shipping the
+            // entire approved context or suggesting a PDF page/coordinate.
+            let mut chars = text.chars();
+            let excerpt: String = chars.by_ref().take(1600).collect();
+            Ok(json!({
+                "title":source["title"],"rev":source["rev"],"part":source["part"],
+                "text":excerpt,"truncated":chars.next().is_some()
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"published":true,"sources":sources}))
 }
 
 #[derive(Serialize)]

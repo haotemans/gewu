@@ -1,6 +1,7 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Icon } from "./Art";
-import { researchPublication, type ResearchCursor, type ResearchPreview, type ResearchReceipt, type ReviewedChat } from "./sdk";
+import { researchPublication, SessionChanged, type PublishedResearchSources, type ResearchCursor,
+  type ResearchPreview, type ResearchReceipt, type ResearchSourcePin, type ReviewedChat } from "./sdk";
 
 const ink = "#202437", dim = "#72788d", accent = "#655bdc", tint = "#f0efff";
 const subdued = { fontSize: 12, color: dim };
@@ -14,6 +15,87 @@ function Action(p: { label: string; icon: string; primary?: boolean; disabled?: 
     <Icon name={p.icon} size={15} color={p.primary ? "#fff" : accent} />
     <Text style={{ fontSize: 13, color: p.primary ? "#fff" : ink }}>{p.label}</Text>
   </View>;
+}
+
+export function ResearchSources(p: {
+  note: ResearchReceipt;
+  canOpen: () => boolean;
+  isCurrent: (pin: ResearchSourcePin) => boolean;
+}) {
+  const { id, book, rev } = p.note;
+  const pins = signal<ResearchSourcePin[]>([]), opened = signal(false), pending = signal(false), error = signal("");
+  const sources = signal<NonNullable<PublishedResearchSources["sources"]>>([]);
+  const currentlyScoped = () => pins().length > 0 && pins().every(p.isCurrent);
+  const stale = "原送审资料已变化或不可用，未用其他资料替换。";
+  let closed = false, wasScoped = false, generation = 0;
+  cleanup(() => { closed = true; });
+  // Discovery reads pins, not excerpts. Live snapshots may remove a pin or
+  // advance its revision while a previously checked response is in transit.
+  void researchPublication.sources(book, id, rev, false).then((result) => {
+    if (!closed && result.published && result.pins?.length) pins.set(result.pins);
+  }, () => {});
+  effect(() => {
+    const scoped = currentlyScoped();
+    if (wasScoped && !scoped) {
+      generation++;
+      sources.set([]);
+      pending.set(false);
+      error.set(stale);
+    }
+    wasScoped = scoped;
+  });
+  function toggleSources() {
+    if (pending() || closed || !pins().length) return;
+    if (opened()) {
+      opened.set(false);
+      sources.set([]);
+      return;
+    }
+    if (!p.canOpen()) return;
+    opened.set(true);
+    if (!currentlyScoped()) {
+      error.set(stale);
+      return;
+    }
+    pending.set(true);
+    error.set("");
+    const request = ++generation;
+    const inScope = () => !closed && request === generation && currentlyScoped();
+    void researchPublication.sources(book, id, rev, true).then((result) => {
+      if (!inScope()) return;
+      if (!result.published || !result.sources?.length) throw Error("missing approved evidence");
+      sources.set(result.sources);
+    }).catch((e) => {
+      if (inScope()) error.set(e instanceof SessionChanged ? e.message : stale);
+    }).finally(() => {
+      if (!closed && request === generation) pending.set(false);
+    });
+  }
+  return <If when={pins().length > 0}>
+    <View style={{ gap: 7 }}>
+      <Action label={opened() ? "收起送审资料" : "送审资料"} icon="layers"
+        disabled={pending()} action={toggleSources} />
+      <If when={opened()}>
+        <If when={pending()}><Text style={subdued}>核对送审资料…</Text></If>
+        <If when={!!error()}><Text style={{ ...subdued, color: "#a34c41" }}>{error()}</Text></If>
+        <If when={currentlyScoped() && sources().length > 0}>
+          <Text style={subdued}>送审摘录 · 未定位到原页</Text>
+          <Scroll style={{ maxHeight: 190 }}>
+            <View style={{ gap: 9 }}>
+              <Each of={sources()} key="index">{(source) =>
+                <View style={{ gap: 3, paddingLeft: 9, borderLeftWidth: 2, borderColor: tint }}>
+                  <Text style={subdued}>{source().title + " · v" + source().rev + " · 片段 " + source().part}</Text>
+                  <Text style={{ fontSize: 13, lineHeight: 19, color: ink }}>
+                    {source().text + (source().truncated ? "…（仅显示开头）" : "")}
+                  </Text>
+                </View>
+              }</Each>
+            </View>
+          </Scroll>
+        </If>
+      </If>
+    </View>
+  </If>;
 }
 
 export function ResearchPublication(p: {

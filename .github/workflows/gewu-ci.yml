@@ -177,6 +177,13 @@ jobs:
           cmp target/release/gewu-workbench.exe target/unpacked/GEWU/gewu-workbench.exe
           python scripts/test_workbench_recovery.py target/unpacked/GEWU/gewu-workbench.exe target/release/gewu-engine.exe
           sha256sum "$output.zip"
+      - name: Test the extracted Windows host without PDF tools (not GUI)
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          python -B scripts/test_workbench_pdf_missing.py \
+            target/unpacked/GEWU/gewu-workbench.exe target/release/gewu-engine.exe \
+            2>&1 | tee target/windows-evidence/clean-pdf-host.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

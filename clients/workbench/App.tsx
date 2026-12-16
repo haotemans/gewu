@@ -1,6 +1,6 @@
 import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
 import { Paper, type PdfCitationFocus } from "./Paper";
-import { ResearchPublication } from "./ResearchPublication";
+import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { Input, TextView } from "nsh/base";
 import {
   api,
@@ -21,6 +21,7 @@ import {
   run,
   type Recovery,
   type ResearchReceipt,
+  type ResearchSourcePin,
   type Doc,
   type NoteVersion,
   type Activity,
@@ -148,7 +149,7 @@ function App() {
     return true;
   };
   const conflict = signal(false),
-    connection = signal("");
+    connection = signal(""), sessionInvalid = signal(false);
   let cursor = "",
     generation = 0;
   const stop = new AbortController();
@@ -234,6 +235,7 @@ function App() {
       } catch (e) {
         if (stop.signal.aborted) return;
         if (e instanceof SessionChanged) {
+          sessionInvalid.set(true);
           connection.set(e.message);
           return;
         }
@@ -1247,6 +1249,19 @@ function App() {
       previous.note === note()?.id && !!reviewablePaper();
   };
   const reviewingResearch = () => canReviewResearch() && (mode() === "审阅稿" || reviewingReader());
+  const researchSourceNotes = () => {
+    const d = note();
+    // Published note IDs use UUIDv8. This cheap filter avoids a request for
+    // ordinary notes; only the host receipt can authorize displaying the UI.
+    return !sessionInvalid() && canReviewResearch() && !historyOpen() && d?.kind === "note" &&
+      d.book === scope() && d.rev === 1 && docs().some((item) =>
+        item.id === d.id && item.book === d.book && item.rev === d.rev && item.kind === "note") &&
+      /^[\da-f]{8}-[\da-f]{4}-8[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(d.id) ? [d] : [];
+  };
+  function researchSourceIsCurrent(pin: ResearchSourcePin) {
+    const matches = (d: Doc) => d.id === pin.id && d.book === scope() && d.rev === pin.rev;
+    return !sessionInvalid() && (docs().some(matches) || threads().some(matches));
+  }
   effect(() => {
     if (readerReview() && !reviewingReader()) readerReview.set(undefined);
   });
@@ -2638,6 +2653,9 @@ function App() {
                   </View>
                 </If>
                 <Text style={{ ...title, fontSize: paired() ? 21 : 25 }}>{note()?.title}</Text>
+                <Each of={researchSourceNotes()} key={(d) => d.id}>
+                  {(d) => <ResearchSources note={d()} canOpen={leave} isCurrent={researchSourceIsCurrent} />}
+                </Each>
                 <If when={conflict()}>
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>

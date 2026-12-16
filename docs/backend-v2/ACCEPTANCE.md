@@ -59,3 +59,6 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 - G3-14-CLOSED-WIKILINK：`REVIEWED`。独立 `0726f3b` + `76c9e06` + `f2a9ded`。真实本机全量和增量恢复保留同本唯一普通链接的源字节、别名、正反链；拒绝派生名把外本伪归入的情况。两表都缺的纯文本旧库保留兼容，含链接或单表缺一样拒绝、不发布目标。不是完整关系或历史引用恢复。
 - G4-REC-WS02-ARCHIVED-TARGET：`REVIEWED`。实进程强制终止和重新启动，另一 CLI 移动/改版并归档旧本；不指定或已归档目标时拒绝且保留草稿，明确选择活跃本只创建一个副本。复跑并核对原件与事件。它是草稿恢复的一条负例，不另算独立流程。[G4 清单](reports/g4.md) 有证据的本机流程 20 条，阶段为 OPEN。
 - G4-PDF-TOOLS-MISSING：`REVIEWED`。独立 `a0d1a1e`，隔离 Linux PATH 中缺三项或任一项真实宿主 HTTP 424（不泄露路径/本机字段）；会话和原件/页码/版本错误保持各自状态。无组件仍能写 Markdown、答离线题、保留原件及已有索引；恢复组件后按原页/倍率/位置继续。56 项 NSH 无窗口覆盖提示和回退；Windows 包未附 Poppler，Windows GUI 未实机。
+
+- G4-AR01-UNLOCATED-EVIDENCE：`REVIEWED`。独立 `ccee70f` + `9889468`，仅原批准版本的桌面本机按需读摘录，不将片段编号冒充页。真实 CLI／桌面回环宿主验证发布、重开、假脚注、归档移出、旧会话；独立 NSH 65 项原组和 9 个额外探针（来源改版/移走、审阅对话归档、412、在途作废与阅读状态保持）。应用已观察到的变更会清屏，外部静默写入在下次显式打开时重验，不自动发请求。无新增通用读写路线、无真实 Windows GUI 验收。
+- G6-WINDOWS-CLEAN-PDF-TOOLS：`REVIEWED`。独立 `bac0c60`，CI 新增解包宿主在隔离子进程 PATH 无 Poppler 时的实际验证步骤，原始 Windows 构建、资源固定值、宿主恢复维持。真实 Linux 以父 PATH 标记验证未继承工具、不改全局、424/409/412、重启和原件/索引/布局保留；同提交 Windows 执行证据仍待。
