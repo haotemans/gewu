@@ -28,3 +28,5 @@ cargo test --locked -p gewu-backup --test restore_integrity
 清单边界验证：`cargo test --locked -p gewu-storage valid_notebook_at_revision_limit`。用通过完整工作空间校验的合成库验证 100,000 条完整返回，100,001 条整次报错，不给部分清单。
 
 备份命令统一处理密码环境变量；未配置或非 UTF-8 时只显示固定提示，不打印原始字节。Unix 回归：`cargo test --locked -p gewu-cli --features backup --test backup_password`。
+
+若需要实际恢复，请参见[受限笔记本恢复](G3-14-isolated-notebook-restore.md)。预览中的未解析计数只描述当前快照，不代表满足实际恢复的更严格范围、临时空间与数据闭包条件。

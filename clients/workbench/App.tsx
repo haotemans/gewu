@@ -13,6 +13,7 @@ import {
   ReadingLayoutConflict,
   DraftPublishRejected,
   LearningAdjustmentRejected,
+  PdfToolsUnavailable,
   type ReadingLayout,
   type ReadingLayoutState,
   type PdfScrollPosition,
@@ -814,13 +815,19 @@ function App() {
         } else {
           await read(file, undefined, false, undefined, savedPdf, intent);
         }
-      } catch {
+      } catch (e) {
         if (!current()) return;
+        if (e instanceof SessionChanged) throw e;
         scrollOrigin = undefined;
         wholePage.set(false);
         zoomPercent.set(undefined);
-        if (!stop.signal.aborted && !error())
-          error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
+        if (!stop.signal.aborted && !error()) {
+          if (e instanceof PdfToolsUnavailable) {
+            error.set(e.message + (openedNote ? " 已打开笔记。" : ""));
+          } else {
+            error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
+          }
+        }
       }
     }
   }
@@ -1068,15 +1075,20 @@ function App() {
     if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
     const citations = reviewedLinks ?? await reader.links(d.id);
-    let pdf: Page | undefined;
+    let pdf: Page | undefined, pdfFailure: string | undefined;
     if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
       try {
         pdf = start !== undefined && !loc
           ? await reader.resumePage(d, start)
           : await reader.page(d.id, loc?.page_index ?? 0);
-      } catch {
-        if (loc || start !== undefined) throw Error("无法打开 PDF 原页，请检查原件和 Poppler");
-        error.set("无法渲染 PDF，已切换至文本。请检查 Poppler 是否可用。");
+      } catch (e) {
+        if (e instanceof SessionChanged) throw e;
+        const component = e instanceof PdfToolsUnavailable;
+        if (loc || start !== undefined) {
+          if (component) throw e;
+          throw Error("无法打开 PDF 原页，请检查原件。");
+        }
+        pdfFailure = component ? e.message : "无法打开 PDF 原页，请检查原件。";
       }
     }
     if (v.content.kind === "file" && !pdf) {
@@ -1089,9 +1101,13 @@ function App() {
         parts.push(...batch);
         if (batch.length < 25) break;
       }
-      text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
+      const extracted = parts.map((p) => p.text).join("\n\n");
+      const readable = !!extracted.trim();
+      text = readable ? extracted : "已保留原件，暂无可预览的文本。";
+      if (pdfFailure && readable) pdfFailure += " 已显示原有索引文本。";
     }
     if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
+    if (pdfFailure) error.set(pdfFailure);
     if (d.exactRevision && beside) {
       const live = reviewablePaper();
       beside = live?.id === beside.id && live.rev === beside.rev ? live : undefined;

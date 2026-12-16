@@ -17,17 +17,31 @@ pub fn references(markdown: &str) -> impl Iterator<Item = Reference> + '_ {
     occurrences(markdown).map(|o| o.reference)
 }
 
-/// Conservative subset for isolated notebook copies. Never follow a URL,
-/// path, anchor or embedded markup while deciding whether it is portable.
-pub fn has_link_or_embedded_markup(markdown: &str) -> bool {
-    Parser::new_ext(markdown, Options::ENABLE_WIKILINKS).any(|event| {
-        matches!(
-            event,
+/// Plain WikiLinks are the only eligible relationship in a closed notebook
+/// copy. Preserve the original text and use the regular name resolver after
+/// copying; never interpret a URL, path, heading or embedded markup here.
+pub fn count_plain_wikilinks(markdown: &str) -> Result<usize, &'static str> {
+    let mut count = 0;
+    for event in Parser::new_ext(markdown, Options::ENABLE_WIKILINKS) {
+        match event {
+            Event::Start(Tag::Link {
+                link_type: LinkType::WikiLink { .. },
+                dest_url,
+                ..
+            }) if !dest_url.contains(['#', '/', '\\', ':']) && !key(&dest_url).is_empty() => {
+                count += 1;
+            }
             Event::Start(Tag::Link { .. } | Tag::Image { .. })
-                | Event::Html(_)
-                | Event::InlineHtml(_)
-        )
-    })
+            | Event::Html(_)
+            | Event::InlineHtml(_) => {
+                return Err(
+                    "notebook restore only supports plain WikiLinks, not other Markdown links, images or HTML",
+                );
+            }
+            _ => (),
+        }
+    }
+    Ok(count)
 }
 
 /// A source span, not rendered HTML. Alias text retains whitespace and Markdown.
@@ -112,4 +126,24 @@ fn transclusions_and_raw_aliases() {
     assert_eq!(refs[1].alias, Some(""));
     assert_eq!(refs[2].alias, None);
     assert!(!refs[1].embed && !refs[2].embed);
+}
+
+#[test]
+fn isolated_notebook_links_accept_only_plain_wikilink_targets() {
+    assert_eq!(
+        count_plain_wikilinks("参见 [[目标|例子]] 和 [[目标.md]]，不解析 `[链接](a)`"),
+        Ok(2)
+    );
+    for disallowed in [
+        "[[目标#标题]]",
+        "![[目标]]",
+        "[[folder/目标]]",
+        "[[../目标]]",
+        "[[book:目标]]",
+        "[例子](https://example.com)",
+        "![图](image.png)",
+        "<!-- raw HTML -->",
+    ] {
+        assert!(count_plain_wikilinks(disallowed).is_err(), "{disallowed}");
+    }
 }

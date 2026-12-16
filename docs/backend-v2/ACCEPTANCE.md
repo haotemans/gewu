@@ -55,3 +55,7 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 - G6-WINDOWS-PACKAGE-QA：`REVIEWED`。源提交 `a2cbe7f` + `7b15389` + `60185b2`，打包分段、超时、验证后发布；错误路径/超时保留旧包。独立 7 项和 5 个实际命令行碰撞用例，根集成树 7 项及 11 段 CI Shell / 固定运行时和宿主测试检查。Linux 的同输入 ZIP 再现及实物宿主检查不代表新 SHA 的 Windows 构建与 GUI 通过。
 
 - G4-AD01-DESKTOP-CONSENT：`REVIEWED`。独立提交 `f1d5014` 通过 NSH 52 项与 5 个额外探针、真实本机桥与独立 CLI、Rust 学习路径 9 项。两本同名目标各自确认，预览后切走不可复用，过期后只刷新读状态，旧宿主不显示入口，脏稿及组合输入不触发写入，撤销不改变已有评分。Windows 原生、跨设备课程与真实 IME 未验收。
+
+- G3-14-CLOSED-WIKILINK：`REVIEWED`。独立 `0726f3b` + `76c9e06` + `f2a9ded`。真实本机全量和增量恢复保留同本唯一普通链接的源字节、别名、正反链；拒绝派生名把外本伪归入的情况。两表都缺的纯文本旧库保留兼容，含链接或单表缺一样拒绝、不发布目标。不是完整关系或历史引用恢复。
+- G4-REC-WS02-ARCHIVED-TARGET：`REVIEWED`。实进程强制终止和重新启动，另一 CLI 移动/改版并归档旧本；不指定或已归档目标时拒绝且保留草稿，明确选择活跃本只创建一个副本。复跑并核对原件与事件。它是草稿恢复的一条负例，不另算独立流程。[G4 清单](reports/g4.md) 有证据的本机流程 20 条，阶段为 OPEN。
+- G4-PDF-TOOLS-MISSING：`REVIEWED`。独立 `a0d1a1e`，隔离 Linux PATH 中缺三项或任一项真实宿主 HTTP 424（不泄露路径/本机字段）；会话和原件/页码/版本错误保持各自状态。无组件仍能写 Markdown、答离线题、保留原件及已有索引；恢复组件后按原页/倍率/位置继续。56 项 NSH 无窗口覆盖提示和回退；Windows 包未附 Poppler，Windows GUI 未实机。

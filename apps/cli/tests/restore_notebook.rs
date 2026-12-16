@@ -59,13 +59,17 @@ mod enabled {
     }
 
     fn note(db: &mut Engine, book: Uuid, text: &str) -> Result<Uuid> {
+        named_note(db, book, "中文.md", text)
+    }
+
+    fn named_note(db: &mut Engine, book: Uuid, title: &str, text: &str) -> Result<Uuid> {
         let id = Uuid::new_v4();
         apply(
             db,
             Change::Create {
                 id,
                 book,
-                title: "中文.md".into(),
+                title: title.into(),
                 content: Content::Note { text: text.into() },
             },
         )?;
@@ -81,7 +85,9 @@ mod enabled {
         let selected = book(&mut db)?;
         let other = book(&mut db)?;
         let previous = "# 原文\r\n平常 Markdown";
-        let current = "# 修改\n复原测试词";
+        let current = "# 修改\n复原测试词，参见 [[目标.MD|按实例]]";
+        let linked = named_note(&mut db, selected, "目标.md", "# 目标真身")?;
+        let duplicate_abroad = named_note(&mut db, other, "目标.md", "unrelated")?;
         let doc = note(&mut db, selected, previous)?;
         apply(
             &mut db,
@@ -118,6 +124,15 @@ mod enabled {
             outside,
         )?;
 
+        let references = db.query(Query::References { id: doc })?;
+        let links = references.as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["target"], linked.to_string());
+        assert_eq!(links[0]["alias"], "按实例");
+        assert_eq!(links[0]["source_rev"], 2);
+        let backlinks = db.query(Query::References { id: linked })?;
+        assert_eq!(backlinks.as_array().unwrap().len(), 1);
+        assert_eq!(backlinks[0]["source"], doc.to_string());
         let full = root.join("full.gewu");
         let repo = root.join("repo");
         db.backup(&full, PASSWORD)?;
@@ -172,6 +187,15 @@ mod enabled {
                     .any(|w| w == outside)
             );
             let mut copy = Engine::open(&dest)?;
+            assert_eq!(copy.query(Query::References { id: doc })?, references);
+            assert_eq!(copy.query(Query::References { id: linked })?, backlinks);
+            assert!(
+                copy.query(Query::Get {
+                    id: duplicate_abroad,
+                    version: None
+                })
+                .is_err()
+            );
             for (version, text) in [(1, previous), (2, current)] {
                 assert_eq!(
                     copy.query(Query::Get {
@@ -228,6 +252,19 @@ mod enabled {
                 })?["rev"],
                 3
             );
+            assert!(
+                copy.query(Query::References { id: doc })?
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                copy.query(Query::Get {
+                    id: doc,
+                    version: Some(2)
+                })?["content"]["text"],
+                current
+            );
             assert_eq!(hash(&live)?, source_hash);
             assert_eq!(hash(&full)?, full_hash);
             assert_eq!(fs::read_dir(&repo)?.count(), before.len());
@@ -283,7 +320,10 @@ mod enabled {
         let target = output.join("never");
         let cause = [
             ("moved-out", "cross-notebook revision history"),
-            ("historical-link", "does not support Markdown links"),
+            (
+                "historical-link",
+                "does not support WikiLinks in archived or historical revisions",
+            ),
             ("other-book-state", "relationships or state unsupported"),
         ];
         for (label, msg) in cause {
@@ -308,14 +348,19 @@ mod enabled {
                         book: other,
                     },
                 )?,
-                "historical-link" => apply(
-                    &mut db,
-                    Change::Edit {
-                        id,
-                        rev: 1,
-                        text: "no live links".into(),
-                    },
-                )?,
+                "historical-link" => {
+                    named_note(&mut db, selected, "old-link", "old target still exists")?;
+                    let before = db.query(Query::References { id })?;
+                    assert_eq!(before[0]["state"], "resolved");
+                    apply(
+                        &mut db,
+                        Change::Edit {
+                            id,
+                            rev: 1,
+                            text: "no live links".into(),
+                        },
+                    )?;
+                }
                 "other-book-state" => run(
                     &mut db,
                     EngineCommand::Remember {
@@ -349,6 +394,75 @@ mod enabled {
                 assert!(String::from_utf8(result.stderr)?.contains(reason));
                 assert!(fs::read_dir(&output)?.next().is_none());
                 assert_eq!(fs::read(&file)?, before);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_formats_reject_ambiguous_missing_foreign_only_and_archived_wiki_targets() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let out = root.join("out");
+        fs::create_dir(&out)?;
+        for case in [
+            "foreign-only",
+            "ambiguous",
+            "archived-target",
+            "archived-source",
+        ] {
+            let mut db = Engine::open(root.join(format!("{case}.sqlite")))?;
+            let selected = book(&mut db)?;
+            let other = book(&mut db)?;
+            let id = note(&mut db, selected, "参见 [[目标]]")?;
+            let reason = if case == "archived-source" {
+                "archived or historical revisions"
+            } else {
+                "missing, inactive or ambiguous same-notebook WikiLink target"
+            };
+            if case == "foreign-only" {
+                named_note(&mut db, other, "目标", "foreign only")?;
+            } else {
+                let target = named_note(&mut db, selected, "目标", "target")?;
+                if case == "ambiguous" {
+                    named_note(&mut db, selected, "目标.md", "same normalized name")?;
+                }
+                if case == "archived-target" || case == "archived-source" {
+                    let archived = if case == "archived-target" {
+                        target
+                    } else {
+                        id
+                    };
+                    apply(
+                        &mut db,
+                        Change::Archive {
+                            id: archived,
+                            rev: 1,
+                            archived: true,
+                        },
+                    )?;
+                }
+            }
+            let archive = root.join(format!("{case}.gewu"));
+            db.backup(&archive, PASSWORD)?;
+            let repo = root.join(format!("{case}-repo"));
+            let value = db.incremental(&repo, PASSWORD)?;
+            let manifest = Path::new(value["manifest"].as_str().unwrap());
+            for (kind, source) in [("full", archive.as_path()), ("incremental", manifest)] {
+                let bytes = fs::read(source)?;
+                let result = restore(&out.join("refused"))
+                    .arg(kind)
+                    .arg(source)
+                    .arg(selected.to_string())
+                    .env("GEWU_BACKUP_PASSWORD", PASSWORD)
+                    .output()?;
+                let error = String::from_utf8(result.stderr)?;
+                assert!(!result.status.success(), "{case} returned success");
+                assert!(result.stdout.is_empty());
+                assert!(error.contains(reason), "{case}: {error}");
+                assert_eq!(fs::read(source)?, bytes);
+                assert!(fs::read_dir(&out)?.next().is_none());
             }
         }
         Ok(())

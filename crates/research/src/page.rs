@@ -9,6 +9,19 @@ pub struct Page {
     pub layout: Value,
 }
 
+/// The external PDF utility could not start. This is distinct from a
+/// malformed PDF, an exit status from Poppler, or temporary file I/O.
+#[derive(Debug)]
+pub struct PdfToolsUnavailable;
+
+impl std::fmt::Display for PdfToolsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PDF command tools are unavailable")
+    }
+}
+
+impl std::error::Error for PdfToolsUnavailable {}
+
 fn page_count(info: &str) -> Result<u32> {
     let mut counts = info.lines().filter_map(|s| s.strip_prefix("Pages:"));
     let count = counts.next().ok_or("missing page count")?.trim().parse()?;
@@ -95,7 +108,7 @@ fn geometry(xml: &str, info: &str) -> Result<Value> {
 // a corrupt document should not hold a page worker indefinitely.
 fn output(cmd: &mut Command) -> Result<String> {
     use std::{
-        io::Seek,
+        io::{ErrorKind, Seek},
         process::Stdio,
         time::{Duration, Instant},
     };
@@ -104,7 +117,14 @@ fn output(cmd: &mut Command) -> Result<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(file.try_clone()?)
-        .spawn()?;
+        .spawn()
+        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) {
+                Box::new(PdfToolsUnavailable)
+            } else {
+                Box::new(e)
+            }
+        })?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {

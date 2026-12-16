@@ -6,7 +6,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use gewu_engine::{Change, Command, Content, Engine, Query, Request, Result, Uuid};
+use gewu_engine::{
+    Change, Command, Content, Engine, PdfToolsUnavailable, Query, Request, Result, Uuid,
+};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf};
 use tower_http::services::ServeDir;
@@ -175,7 +177,8 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
         return app.feed.wait(body).await;
     }
     static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = if matches!(op.as_str(), "page" | "cite") {
+    let pdf_op = matches!(op.as_str(), "page" | "cite");
+    let permit = if pdf_op {
         Some(
             PAGES
                 .try_acquire()
@@ -200,6 +203,9 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     result.map(Json).map_err(|err| {
+        if pdf_op && err.is::<PdfToolsUnavailable>() {
+            return StatusCode::FAILED_DEPENDENCY;
+        }
         eprintln!("workbench: {err}");
         StatusCode::CONFLICT
     })

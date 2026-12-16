@@ -115,6 +115,7 @@ export class SessionChanged extends Error {}
 export class ReadingLayoutConflict extends Error {}
 export class DraftPublishRejected extends Error {}
 export class LearningAdjustmentRejected extends Error {}
+export class PdfToolsUnavailable extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
@@ -133,6 +134,8 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
+  if ((op === "page" || op === "cite") && res.status === 424)
+    throw new PdfToolsUnavailable("PDF 组件不可用。请安装可运行的 Poppler 命令工具，再重启格物。");
   if (op === "layout" && res.status === 409)
     throw new ReadingLayoutConflict("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
   if (op === "checkpoint" && res.status === 409 && (body as { op?: string }).op === "publish")

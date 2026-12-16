@@ -2,6 +2,7 @@
 use super::*;
 use gewu_core::{PdfSelection, Rect};
 use gewu_research::page::Page;
+pub use gewu_research::page::PdfToolsUnavailable;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

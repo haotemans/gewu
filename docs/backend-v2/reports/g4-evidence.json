@@ -1,0 +1,412 @@
+{
+  "schema_version": 1,
+  "phase_status": "OPEN",
+  "base_commit": "695c06cb6a2cd2d65033aba499c5620e609797af",
+  "test_commit": "358901ff590e2a1ef01f98fb7f0b13ec5e0e2d53",
+  "local_verified_product_endpoint_flows": 20,
+  "target_product_flows": 40,
+  "distinction": "Count each real local product flow once. Historical, test doubles, units, duplicate endpoint/platform checks and subcases are not added.",
+  "inherited_verification": {
+    "source": "Root integrated Linux validation on the same application code; doc-only head after runtime commit 9917710",
+    "command": "sh scripts/check-backend.sh (and separate host/NSH checks)",
+    "local_log_sha256": "870922c7f815cb041d5dd7895df9905aeefdce5e83156af43700add639a3ff93"
+  },
+  "exact_new_run": {
+    "date_utc": "2026-12-16",
+    "platform": "Linux x86_64",
+    "product_source_commit": "695c06cb6a2cd2d65033aba499c5620e609797af",
+    "test_source_commit": "358901ff590e2a1ef01f98fb7f0b13ec5e0e2d53",
+    "build": "cargo build --offline --locked -p gewu-cli -p gewu-workbench --features ai,backup",
+    "binaries_sha256": {
+      "gewu-engine": "ddbb75f18b1e0d01c66b66e4ac2b1fd16e2e98d8b3bdb7241b373bd74c02170e",
+      "gewu-workbench": "6439da173b75253193126232c5fac2fb92b3ad5077aa973f0da68d3421bb6f90"
+    },
+    "checks": [
+      {
+        "id": "G4-REC-WS02-ARCHIVED-TARGET",
+        "parent": "G4-WS02-DRAFT-RECOVERY",
+        "exit_code": 0,
+        "command": "python3 -B scripts/test_workbench_recovery_scope.py $WORKBENCH $ENGINE",
+        "stdout": "PASS G4-REC-WS02-ARCHIVED-TARGET: crash, move/archive, no implicit reroute, one explicit copy, readback",
+        "steps": [
+          "保存规约：草稿 HTTP 200 后强杀宿主，独立 CLI 迁移、编辑并归档旧本。",
+          "重启：旧 session 412；原位覆盖、默认旧本、显式归档本均 409；timeline 和草稿不变。",
+          "再强杀与重开：草稿仍在，明确活跃本只恢复一份，重放 409；独立 CLI 读回原件与副本。"
+        ]
+      },
+      {
+        "id": "G4-REC-WS02-STALE-EDIT",
+        "parent": "G4-WS02-DRAFT-RECOVERY",
+        "exit_code": 0,
+        "command": "python3 -B scripts/test_workbench_recovery.py $WORKBENCH $ENGINE",
+        "stdout": "PASS crash recovery: acknowledged draft, restart, stale-write rejection, one separate copy"
+      }
+    ],
+    "port": "127.0.0.1:8792, serial",
+    "data": "synthetic disposable DB only",
+    "initial_fixture_failure": {
+      "observed": "First fixture run expected 'archived' in the mutation receipt, which only has revision/identity fields.",
+      "corrected": "Assert revision 2 in the receipt and look up archived=true via the independent CLI at readback instead.",
+      "final_result": "Two real-host scripts passed; no application code change was required."
+    }
+  },
+  "product_endpoint_flows": [
+    {
+      "id": "G4-DOC01-PDF-CITE",
+      "title": "PDF 准确引用到笔记，重开与返回原文",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + Workbench HTTP + Poppler",
+      "commands": [
+        "scripts/test_workbench_citations.py $WORKBENCH $ENGINE",
+        "scripts/test_pdf_citation.py $CITATION",
+        "scripts/test_reader.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS paired citations: save draft, separate same-page locations, replay, restart, read-only jump",
+        "PASS PDF resume: physical page cap, version/book pin, strict page and citation bounds"
+      ],
+      "boundary": "同页同文两处引用、重复提交/重开与页码恢复缩成一个流程；不含真实屏幕滚动。"
+    },
+    {
+      "id": "G4-DOC02-OFFICE-ORIGINAL",
+      "title": "导入 Office 并保留可导出的原件",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI",
+      "commands": [
+        "scripts/test_product.py $ENGINE",
+        "scripts/test_formats.py $ENGINE",
+        "scripts/test_docx_flow.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS PDF, annotations, OOXML, BibTeX, DOI, rebuilt long/short search"
+      ],
+      "boundary": "当前本地代码为合成 Office 原件；独立 writer + Tesseract + DOCX flow 的完整历史见 5761177，不是原版式全覆盖。"
+    },
+    {
+      "id": "G4-DOC03-PASSAGE-STALE",
+      "title": "命中 PDF 具体页、批注、归档后证据失效",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + Poppler",
+      "commands": [
+        "scripts/test_passage_hits.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS: CLI extracted PDF, located and annotated page 2, rejected archived hit"
+      ],
+      "boundary": "同一内容重复出现在两页仍能定位第二页；不同于向 Markdown 写引用。"
+    },
+    {
+      "id": "G4-KN01-VAULT-CONFLICT",
+      "title": "Vault 增量变更和冲突保护",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + filesystem",
+      "commands": [
+        "scripts/test_product.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS settings, bidirectional vault, no overwrite on conflict"
+      ],
+      "boundary": "合成 Markdown 本地目录；不是第三方 Obsidian 插件验收。"
+    },
+    {
+      "id": "G4-WS01-PROFILE-LAYOUT",
+      "title": "本机多本多窗口布局重开恢复",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + CLI",
+      "commands": [
+        "scripts/test_workbench_layout.py $WORKBENCH $ENGINE --backup"
+      ],
+      "evidence": [
+        "PASS layout: session, stale write, notebook/window/profile isolation, concurrent writes, restart, six/twelve tabs, fixed zoom and PDF offset clamps, revision reset, old-host compatibility, unchanged events",
+        "PASS backup: database restores note content without importing local layout"
+      ],
+      "boundary": "窗口 ID/笔记本/profile 逻辑隔离；不能当真实原生窗口或 IME。"
+    },
+    {
+      "id": "G4-WS02-DRAFT-RECOVERY",
+      "title": "强杀后恢复本机草稿并保护并发新修订",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + separate CLI",
+      "commands": [
+        "scripts/test_workbench_recovery.py $WORKBENCH $ENGINE",
+        "scripts/test_workbench_recovery_scope.py $WORKBENCH $ENGINE"
+      ],
+      "evidence": [
+        "PASS crash recovery: acknowledged draft, restart, stale-write rejection, one separate copy"
+      ],
+      "boundary": "重复提交/多种冲突及归档目的地是同一恢复流程的变体；新负例另有恢复 ID，不再累计。"
+    },
+    {
+      "id": "G4-WS03-NOTE-HISTORY",
+      "title": "比较并安全恢复旧 Markdown 修订",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + CLI",
+      "commands": [
+        "scripts/test_workbench_citations.py $WORKBENCH $ENGINE"
+      ],
+      "evidence": [
+        "PASS note history: read-only compare, new restore revision, stale-write rejection, intact drafts and citation anchors"
+      ],
+      "boundary": "只读浏览历史、旧请求拒绝，显式恢复形成新修订；不同于发布草稿。"
+    },
+    {
+      "id": "G4-AD01-OFFLINE-PRACTICE",
+      "title": "离线诊断、补救、连续作答后换题",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI",
+      "commands": [
+        "scripts/test_learning_path.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS CLI: diagnose → retry → remediate → reinforce → next topic; replays counted once"
+      ],
+      "boundary": "一个教学循环；多种推荐理由和同请求重放不是独立全流程。"
+    },
+    {
+      "id": "G4-AD02-GOAL-HISTORY",
+      "title": "持久保存目标并恢复旧版本，成绩不回滚",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + CLI",
+      "commands": [
+        "scripts/test_learning_path.py $ENGINE $WORKBENCH"
+      ],
+      "evidence": [
+        "PASS Workbench HTTP: persisted revision history, stale and cross-book rejection, safe restore after restart, no attempt rollback"
+      ],
+      "boundary": "同本目标版本，未覆盖跨设备课程。"
+    },
+    {
+      "id": "G4-AD01-DESKTOP-CONSENT",
+      "title": "批准补救调整后重开与撤销",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + CLI",
+      "commands": [
+        "scripts/test_workbench_learning_adjustment.py $WORKBENCH $ENGINE",
+        "scripts/test_learning_adjustment.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS actual CLI: before/after evidence, stale rejection, persisted approval/replay, restore without grade changes",
+        "PASS Workbench adjustment: session/origin, read-only comparison, stale evidence and revision, no cross-book write, exact replay, restart and ungraded restore"
+      ],
+      "boundary": "真实桥及 CLI；NSH UI 状态机测试是附证，不独立计数。"
+    },
+    {
+      "id": "G4-AD03-OFFLINE-MATH",
+      "title": "从练习数据计算导数、定积分和极限实验",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "Workbench HTTP + CLI",
+      "commands": [
+        "scripts/test_math_experiments.py $ENGINE $WORKBENCH"
+      ],
+      "evidence": [
+        "PASS CLI: moving tangent, trapezoid convergence and two-sided limit",
+        "PASS Workbench HTTP: all five results match offline CLI"
+      ],
+      "boundary": "不同实验种类作为同一离线操作族；未验真实指针操作。"
+    },
+    {
+      "id": "G4-CL01-PROGRESS-V3",
+      "title": "三副本接续错题并拒绝未经核对的资料",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local progress HTTP",
+      "commands": [
+        "scripts/test_review_continuation.py $BINS"
+      ],
+      "evidence": [
+        "PASS v3 CLI/HTTP: identical/different unverified, private merge conflict, verified retry, two safe replays"
+      ],
+      "boundary": "三个独立 DB 及本地 HTTP 设备流程；不是三台实机或真正云服务。"
+    },
+    {
+      "id": "G4-SYNC01-TEXT-CONFLICT",
+      "title": "两工作区发生并发修改，人工选择后重新同步",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local workspace HTTP",
+      "commands": [
+        "scripts/test_engine.py $BINS"
+      ],
+      "evidence": [
+        "PASS: two workspaces, overlapping edits, manual verdict, resync"
+      ],
+      "boundary": "本机独立库真实服务；一个编辑冲突闭环。"
+    },
+    {
+      "id": "G4-SYNC02-OBJECT-RESUME",
+      "title": "中断分块上传后续传并核对原件",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local workspace HTTP",
+      "commands": [
+        "scripts/test_engine.py $BINS"
+      ],
+      "evidence": [
+        "PASS: authenticated interrupted collection upload resumes after digest check",
+        "PASS: selected collections, multi-chunk and empty files, divergent chats, repeat sync"
+      ],
+      "boundary": "选择资料、重复上传、空文件和传输字节核对均计入同一原件传输流程。"
+    },
+    {
+      "id": "G4-SYNC03-CHANGE-STREAM",
+      "title": "第二进程写入后监听并按序号重连",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local workspace HTTP",
+      "commands": [
+        "scripts/test_engine.py $BINS"
+      ],
+      "evidence": [
+        "PASS: authenticated event stream sees CLI writes and resumes by sequence"
+      ],
+      "boundary": "网络回环真实事件订阅；不把 NSH mock 的断线 UI 另计。"
+    },
+    {
+      "id": "G4-SYNC04-PDF-LINKS",
+      "title": "同步 PDF 精确引用并拒绝错误原件",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local workspace HTTP + Poppler",
+      "commands": [
+        "scripts/test_engine.py $BINS"
+      ],
+      "evidence": [
+        "PASS: two-way exact PDF locations, missing and mismatched originals rejected"
+      ],
+      "boundary": "跨库同步引用而不是同一本内创建引用。正向和反向不重复计。"
+    },
+    {
+      "id": "G4-AUTH01-DEVICE-LIFECYCLE",
+      "title": "个人服务授权、设备撤销及凭据更新失效",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + local workspace HTTP",
+      "commands": [
+        "scripts/test_engine.py $BINS"
+      ],
+      "evidence": [
+        "PASS: live server denied progress-only and revoked devices",
+        "PASS: optional account login and invalidation on password rotation"
+      ],
+      "boundary": "应用内合成账户；不连外部认证提供商。"
+    },
+    {
+      "id": "G4-DATA01-PRIVATE-BACKUP",
+      "title": "加密增量备份、恢复、重放和坏清单拒绝",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + filesystem",
+      "commands": [
+        "scripts/test_product.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS encrypted incremental snapshots, repeat merge, divergent histories and tamper"
+      ],
+      "boundary": "真实加密与 SQLite 目标验收；不算真实网盘。"
+    },
+    {
+      "id": "G4-TOOL01-SCOPED-MCP",
+      "title": "外部 Agent 通过 CLI 启动工具，仅能访问授权本",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "MCP stdio over real CLI",
+      "commands": [
+        "scripts/test_product.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS scoped MCP read, unknown and write tools denied"
+      ],
+      "boundary": "真实 MCP 进程；调用者由测试程序模拟，不是 Agent 自动研发全流程。"
+    },
+    {
+      "id": "G4-MEDIA01-OFFLINE-EXPORT",
+      "title": "离线从笔记生成可验证的音频与视频",
+      "status": "PASS_SCOPED_LOCAL",
+      "entry": "CLI + espeak-ng + FFmpeg",
+      "commands": [
+        "scripts/test_product.py $ENGINE"
+      ],
+      "evidence": [
+        "PASS offline audio and video streams"
+      ],
+      "boundary": "可读媒体流，不是桌面播放器或模型语音质量验收。"
+    }
+  ],
+  "supporting_only": [
+    {
+      "id": "G4-SUP-NSH-HEADLESS",
+      "entry": "NSH 0.9 no-window",
+      "command": "cd clients/workbench && nsh test",
+      "evidence": "✓ 52 tests: 52 passed, 0 failed (507ms)",
+      "coverage": "组件/状态/模拟输入附证，不等于 Windows 原生。"
+    },
+    {
+      "id": "G4-SUP-AGENT-QUEUE",
+      "entry": "CLI / provider preflight denied",
+      "command": "scripts/test_agent_review.py $ENGINE",
+      "evidence": "PASS: queued pause, resume, no-key dispatch guard, explicit retry and terminal cancellation",
+      "coverage": "真实 CLI 任务持久化，但未调真正模型、不算完整科研。"
+    },
+    {
+      "id": "G4-SUP-RESEARCH-PUBLICATION",
+      "entry": "CLI / real workspace and Workbench HTTP; fake provider receipt/native child",
+      "command": "scripts/test_research_publication.py $ENGINE $PROGRESS $WORKBENCH",
+      "evidence": [
+        "PASS real HTTP: workspace token 403, progress token 401, normal reads/writes intact, Workbench generic preview and write closed",
+        "PASS packaged host: Web paths/default closed, localhost+session, discard/restart, stale source, one publication",
+        "PASS real CLI: exact preview, stale/cross-book denial, receipt, replay, concurrent duplicate denial"
+      ],
+      "coverage": "合成已完成审阅收据，且 Linux 用无害程序代替 Windows GUI 子进程；出版路径真实，非完整 Agent 研究。"
+    },
+    {
+      "id": "G4-SUP-OUTBOUND-GATE",
+      "entry": "real Workbench HTTP, zero provider calls",
+      "command": "scripts/test_workbench_outbound.py $WORKBENCH",
+      "evidence": "PASS: local preview, multi-source scope, full-note practice, tampering, stale version, restart, request budget",
+      "coverage": "真实预览外发边界与重开失效；非真实收费供应商调用。"
+    },
+    {
+      "id": "G4-SUP-CLOUD-DRIVE",
+      "entry": "CLI + mocked external command implementations",
+      "command": "scripts/test_engine.py $BINS",
+      "evidence": [
+        "PASS: four simulated encrypted CLI round trips",
+        "PASS: download mismatch cannot be reported as verified"
+      ],
+      "coverage": "实际加密适配器对四个本地测试替身；未获真实网盘授权。"
+    },
+    {
+      "id": "G4-SUP-INSTALL-PLAN",
+      "entry": "Python CLI plan with fake installed binaries",
+      "command": "scripts/test_components.py",
+      "evidence": "5 passed in integrated smoke",
+      "coverage": "清单/许可证策略测试；非真实组件安装、升级及回滚。"
+    },
+    {
+      "id": "G4-SUP-WIN-ARCHIVE",
+      "entry": "synthetic portable packaging tests and prior executable smoke",
+      "command": "scripts/test_windows_package.py",
+      "evidence": "7 passed on Linux; historic Windows smoke above",
+      "coverage": "静态资源、归档和此前 Windows 解包验证。不重复增加端到端计数。"
+    }
+  ],
+  "historical_only": {
+    "commit": "5761177add6d4dc769b2e90596c4363995c207c5",
+    "backend_job": "https://github.com/haotemans/gewu/actions/runs/49706628985/job/153116745873",
+    "windows_job": "https://github.com/haotemans/gewu/actions/runs/49706628985/job/153116746323",
+    "windows_artifact": 16958831374,
+    "observations": [
+      "历史 Windows 实包证明的是宿主恢复，不能证明 PDF、Explorer 或 GUI 实机。",
+      "后端独立 Office writer DOCX/XLSX/PPTX、OCR PNG 原件比对，DOCX flow、写锁竞态和 v1→v2 通过。",
+      "Windows 包解包后的真实宿主通过原草稿恢复测试，归入 G4-WS02，不重复计入。"
+    ],
+    "runnable_extra": [
+      {
+        "id": "G4-DATA02-LEGACY-UPGRADE",
+        "status": "PASS_HISTORICAL_ONLY",
+        "command": "scripts/test_workspace_upgrade.py $V1_ENGINE $ENGINE",
+        "count_current": false,
+        "evidence": "PASS actual v1 → v2: Chinese notes, history, events, idempotent replay, search"
+      },
+      {
+        "id": "G4-SUP-WRITER-CONTENTION",
+        "status": "PASS_HISTORICAL_SUPPORT",
+        "command": "scripts/test_writer_contention.py $ENGINE",
+        "count_current": false,
+        "evidence": "PASS SQLite contention, concurrent replay, competing edits and revision history"
+      }
+    ]
+  }
+}
