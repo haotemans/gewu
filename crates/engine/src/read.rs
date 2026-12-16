@@ -53,6 +53,10 @@ pub enum Query {
     LearningGoal {
         book: Uuid,
     },
+    LearningPlanHistory {
+        book: Uuid,
+        before: Option<i64>,
+    },
     LearningPath {
         book: Uuid,
         goal: String,
@@ -214,6 +218,12 @@ impl Engine {
                 let goal = library::learning_goal(&tx, book)?;
                 tx.commit()?;
                 json!({"book":book, "revision":goal.revision, "goal":goal.goal})
+            }
+            LearningPlanHistory { book, before } => {
+                let tx = db.unchecked_transaction()?;
+                let history = library::plan_history(&tx, book, before)?;
+                tx.commit()?;
+                history
             }
             LearningPath { book, goal } => {
                 let tx = db.unchecked_transaction()?;

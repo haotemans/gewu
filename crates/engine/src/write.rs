@@ -288,6 +288,11 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
         ClearLearningGoal { book, expected } => {
             library::change_goal(db, key, book, None, Some(expected))?
         }
+        RestoreLearningPlan {
+            book,
+            expected,
+            revision,
+        } => library::restore_plan(db, key, book, expected, revision)?,
         Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
         ForgetMemory {
             book,

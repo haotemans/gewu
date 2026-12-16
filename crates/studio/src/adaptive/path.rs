@@ -64,37 +64,7 @@ pub fn learning_path(db: &Connection, book: Uuid, goal: &str) -> Result<Value> {
     if goal.trim().is_empty() {
         return Err("learning goal required".into());
     }
-    let mut stmt = db.prepare(
-        "WITH RECURSIVE path(topic) AS (
-            VALUES(?2) UNION
-            SELECT a.requires FROM activities a JOIN path p ON a.topic=p.topic
-            JOIN heads h ON h.id=a.source AND h.rev=a.rev AND h.book=a.book AND NOT h.archived
-            WHERE a.book=?1 AND a.requires IS NOT NULL
-        ), items AS (
-            SELECT a.id,a.topic,a.requires,
-                (h.id IS NOT NULL) AS valid,coalesce(s.streak,0) AS streak,s.due
-            FROM activities a JOIN path p ON p.topic=a.topic
-            JOIN heads b ON b.id=a.book AND NOT b.archived
-            LEFT JOIN heads h ON h.id=a.source AND h.rev=a.rev AND h.book=a.book AND NOT h.archived
-            LEFT JOIN skills s ON s.book=a.book AND s.topic=a.topic
-            WHERE a.book=?1
-        ), ranked AS (
-            SELECT r.activity,r.id,r.correct,
-                row_number() OVER (PARTITION BY a.topic ORDER BY
-                  coalesce(l.created,r.created*1000) DESC,r.id DESC) AS position,
-                row_number() OVER (PARTITION BY r.activity ORDER BY
-                  coalesce(l.created,r.created*1000) DESC,r.id DESC) AS question_position,
-                count(*) OVER (PARTITION BY a.topic) AS total,
-                sum(r.correct) OVER (PARTITION BY a.topic) AS earned
-            FROM items a JOIN responses r ON r.activity=a.id
-            LEFT JOIN skills_log l ON l.id=r.id AND l.book=?1 AND l.topic=a.topic
-            WHERE a.valid
-        )
-        SELECT a.topic,a.id,a.requires,a.valid,a.streak,a.due,
-            r.id,r.correct,r.position,r.question_position,r.total,r.earned
-        FROM items a LEFT JOIN ranked r ON r.activity=a.id
-            AND (r.position<=2 OR r.question_position=1)",
-    )?;
+    let mut stmt = db.prepare(include_str!("learning_path.sql"))?;
     let mut topics = BTreeMap::<String, Topic>::new();
     let mut rows = stmt.query(params![book.to_string(), goal])?;
     while let Some(row) = rows.next()? {

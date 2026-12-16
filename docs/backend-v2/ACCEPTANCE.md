@@ -27,3 +27,6 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 第三轮 16 路首批合在一棵树的 Linux 复验：默认 Rust 77 项、全功能 101 项（彼此重叠），NSH 21 项、TypeScript、格式、Clippy、架构边界。完整接受条件仍按 [G1](reports/g1.md) 和 [G2](reports/g2.md) / 后续门槛执行。前一版 Windows 解包宿主通过，不代表第三轮实机。
 
 - G5-STUDIO-LINUX-MILLION：`TESTED`。一次 Linux Release 实际评分、重启、同请求重放和冲突拒绝，源 `dd354bf`，见 [结果](reports/g5.md#百万次正式-studio-评分--linux-release)。读取性能和完整 G5 仍未通过。
+
+- G2-AD01-HISTORY：`REVIEWED`。独立提交 `9046237`，集成工作树构建后 CLI 与实际 Workbench HTTP 验证跨本、旧版本、资料修改、恢复与重放；NSH 无窗口 22 项，Rust 全功能 109 项、格式、Clippy 和边界检查通过。[范围](agents/G2-08-course-history.md)。不是完整课程树或 Windows GUI 通过。
+- G5-STUDIO-PATH-10K：`REVIEWED`。独立提交 `e256dd2`，真实 Workbench HTTP 同库 10,004 次评分后完整响应相同；主代理用集成宿主对旧版 Release 又核对 3 条完整输出。此小规模复核为 Debug/Release 混合，仅比输出不比速度。[实测](agents/G5-learning-path-read.md)。

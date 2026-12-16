@@ -117,3 +117,56 @@ test("plan resumes the notebook goal, previews alternatives and only commits exp
   expect(writes).toEqual(["set_learning_goal:r1", "clear_learning_goal:r2", "clear_learning_goal:remote"]);
   expect(saved.goal).toBe(null);
 });
+
+test("course history restores only on an explicit action and refreshes after a stale revision", async () => {
+  const book = { id: "b", book: "b", kind: "book", title: "数学", rev: 1 };
+  const plan = ["极限", "积分"].map((topic) => ({
+    book: "b", id: topic, topic, kind: "fill", attempts: 0, streak: 0, step: "practice",
+  }));
+  const saved = { book: "b", goal: "积分", revision: "r2" };
+  const writes: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: { body: {
+        books: [book], cursor: "0", items: [], drafts: [], plan,
+        progress: { attempts: 0, earned: 0, possible: 0 },
+      } },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const q = JSON.parse(body!);
+        expect(q.book).toBe("b");
+        if (q.op === "learning_goal") return { body: { ...saved } };
+        if (q.op === "learning_plan_history") return { body: {
+          book: "b", items: [{ revision: "r1", goal: "极限", reason: "set" }], before: null,
+        } };
+        expect(q.op).toBe("learning_path");
+        return { body: { book: "b", goal: q.goal, steps: [], ready: true, next: null } };
+      },
+      ["POST " + endpoint + "run"]: ({ body }) => {
+        const { command } = JSON.parse(body!);
+        expect(command.op).toBe("restore_learning_plan");
+        expect(command.book).toBe("b");
+        expect(command.revision).toBe("r1");
+        writes.push(command.expected);
+        if (command.expected !== saved.revision) return { status: 409 };
+        Object.assign(saved, { goal: "极限", revision: "r4" });
+        return { body: { book: "b", revision: "r4" } };
+      },
+    },
+  });
+  await app.waitFor("学习计划");
+  await app.press("学习计划");
+  await app.waitFor("已保存：积分");
+  await app.press("目标历史");
+  await app.waitFor("恢复：极限");
+  expect(writes).toEqual([]);
+  saved.revision = "r3";
+  await app.press("恢复：极限");
+  await app.waitFor("Error: 操作未完成，请检查资料版本和输入内容");
+  expect(writes).toEqual(["r2"]);
+  await app.press("恢复：极限");
+  await app.waitFor("已保存：极限");
+  expect(writes).toEqual(["r2", "r3"]);
+});

@@ -90,5 +90,46 @@ with tempfile.TemporaryDirectory() as root:
             assert expect("query", read_goal, headers) == dict(book=book, goal=None, revision=clear["request"])
             update["command"]["expected"] = clear["request"]
             expect("run", update, headers)
-        assert call("query", **read_goal) == dict(book=book, goal="基础", revision=update["request"])
-        print("PASS Workbench HTTP: resume CLI goal, grade, clear, reject stale writer, persist to CLI")
+            other_book = uid()
+            expect("run", dict(request=uid(), command=dict(op="apply", change=dict(
+                op="create", id=other_book, book=other_book, title="另一册", content={"kind": "book"},
+            ))), headers)
+            history = dict(op="learning_plan_history", book=book)
+            versions = expect("query", history, headers)["items"]
+            assert [v["revision"] for v in versions] == [update["request"], clear["request"], goal_rev]
+            assert versions[0]["previous"] == dict(goal=None, revision=clear["request"])
+            assert versions[-1]["basis"]["next"]["reason"] == "diagnose"
+            assert expect("query", {**history, "book": other_book}, headers)["items"] == []
+            restore = dict(request=uid(), command=dict(
+                op="restore_learning_plan", book=book, expected=goal_rev, revision=goal_rev,
+            ))
+            expect("run", restore, headers, status=409)
+            restore["command"]["expected"] = update["request"]
+            expect("run", {**restore, "command": {**restore["command"], "book": other_book}}, headers, status=409)
+            assert expect("query", history, headers)["items"] == versions
+            restored = expect("run", restore, headers)
+            assert restored == dict(book=book, revision=restore["request"], op="restore_learning_plan")
+            assert expect("run", restore, headers) == restored
+        assert call("query", **read_goal) == dict(book=book, goal="进阶", revision=restore["request"])
+        with workbench(host, workspace, env) as session:
+            headers = credentials(session)
+            versions = expect("query", history, headers)["items"]
+            assert len(versions) == 4
+            active = versions[0]
+            assert active["reason"] == "restore" and active["restored_from"] == goal_rev
+            assert active["previous"] == dict(goal="基础", revision=update["request"])
+            assert active["basis"]["evidence"] == [
+                dict(event=answer["request"], activity=goal, correct=True)]
+            assert active["basis"]["next"]["reason"] == "reinforce"
+            assert expect("query", request, headers)["steps"][-1]["attempts"] == 1
+            assert expect("query", dict(op="progress", book=book), headers)["attempts"] == 5
+
+            # Editing the versioned source makes a previous plan unexecutable.
+            # Clearing is still possible, but restore must reject without mutation.
+            write("apply", change=dict(op="edit", id=source, rev=1, text="已改变"))
+            cleared = write("clear_learning_goal", book=book, expected=restore["request"])
+            stale = dict(request=uid(), command={**restore["command"], "expected": cleared["revision"]})
+            expect("run", stale, headers, status=409)
+            assert expect("query", read_goal, headers) == dict(book=book, goal=None, revision=cleared["revision"])
+            assert len(expect("query", history, headers)["items"]) == 5
+        print("PASS Workbench HTTP: persisted revision history, stale and cross-book rejection, safe restore after restart, no attempt rollback")

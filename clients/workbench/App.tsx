@@ -21,6 +21,7 @@ import {
   type Activity,
   type LearningPath,
   type LearningGoal,
+  type CoursePlanHistory,
   type Progress,
   type Answer,
   type Exercise,
@@ -1235,9 +1236,44 @@ function App() {
   let practiceOrigin: { book: string; goal: string } | undefined;
   const stored = signal<LearningGoal | undefined>(undefined);
   const savedGoal = () => stored()?.book === scope() ? stored() : undefined;
+  const courseHistory = signal<CoursePlanHistory | undefined>(undefined);
+  const shownHistory = () => courseHistory()?.book === scope() ? courseHistory() : undefined;
+  function showCourseHistory(more = false) {
+    const b = scope(), current = shownHistory();
+    if (!b) return;
+    if (!more && current) {
+      courseHistory.set(undefined);
+      return;
+    }
+    if (more && current?.before == null) return;
+    safe(async () => {
+      const data = await api.courseHistory(b, more ? current?.before ?? undefined : undefined);
+      const items = more && current ? [...current.items, ...data.items] : data.items;
+      courseHistory.set({ ...data, items });
+    });
+  }
+  function restoreCourse(revision: string) {
+    const current = savedGoal();
+    if (!current?.revision || !leave()) return;
+    const expected = current.revision;
+    safe(async () => {
+      try {
+        await api.restoreCourse(current.book, expected, revision);
+      } catch (e) {
+        if (!(e instanceof SessionChanged)) {
+          await resumeGoal(current.book);
+          courseHistory.set(await api.courseHistory(current.book));
+        }
+        throw e;
+      }
+      await resumeGoal(current.book);
+      courseHistory.set(await api.courseHistory(current.book));
+    });
+  }
   async function resumeGoal(b: string) {
     stored.set(undefined);
     learning.set(undefined);
+    courseHistory.set(undefined);
     const saved = await api.learningGoal(b);
     stored.set(saved);
     // Never cache a recommendation across sessions: an answer or a revision may have changed.
@@ -1300,6 +1336,29 @@ function App() {
               }} />
             </View>
             <Button icon="x" label="清除目标" action={() => changeGoal(null)} />
+          </View>
+        </If>
+        <If when={!!savedGoal()?.revision}>
+          <Button icon="clock" label={shownHistory() ? "收起目标历史" : "目标历史"} action={() => showCourseHistory()} />
+        </If>
+        <If when={!!shownHistory()}>
+          <View style={{ gap: 6 }}>
+            <If when={!shownHistory()?.items.length}>
+              <Text style={small}>暂无可恢复的历史版本。</Text>
+            </If>
+            <Each of={shownHistory()?.items ?? []} key={(item) => item.revision}>
+              {(item) => (
+                <If when={item().goal !== savedGoal()?.goal} else={
+                  <Text style={small}>{(item().goal ?? "未设定目标") + (item().revision === savedGoal()?.revision
+                    ? " · 当前" : item().reason === "restore" ? " · 已恢复" : "")}</Text>
+                }>
+                  <Button icon="rotate-ccw" label={"恢复：" + (item().goal ?? "未设定目标")} action={() => restoreCourse(item().revision)} />
+                </If>
+              )}
+            </Each>
+            <If when={shownHistory()?.before != null}>
+              <Button icon="chevron-down" label="更早版本" action={() => showCourseHistory(true)} />
+            </If>
           </View>
         </If>
         <Each of={goals().filter((topic) => topic !== savedGoal()?.goal)} key={(goal) => goal}>

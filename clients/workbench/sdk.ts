@@ -14,6 +14,8 @@ export type Activity = {
   attempts: number;
 };
 export type LearningGoal = { book: string; goal: string | null; revision: string | null };
+export type CoursePlanVersion = { revision: string; goal: string | null; reason: "set" | "clear" | "restore" };
+export type CoursePlanHistory = { book: string; items: CoursePlanVersion[]; before: number | null };
 export type LearningNext = { topic: string; activity: string; reason: string };
 export type LearningPath = {
   book: string; goal: string; ready: boolean; next: LearningNext | null;
@@ -124,6 +126,10 @@ export const api = {
     run<{ book: string; revision: string }>(goal === null
       ? { op: "clear_learning_goal", book, expected }
       : { op: "set_learning_goal", book, goal, expected }),
+  courseHistory: (book: string, before?: number) =>
+    query<CoursePlanHistory>("learning_plan_history", { book, before }),
+  restoreCourse: (book: string, expected: string, revision: string) =>
+    run<{ book: string; revision: string }>({ op: "restore_learning_plan", book, expected, revision }),
   learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
   readingLayout: (book?: string, window = "main") => layoutRequest(window, { op: "get", book }),
   saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null, window = "main") =>

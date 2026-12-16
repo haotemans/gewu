@@ -42,9 +42,14 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils espeak-ng ffmpeg \
-            tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          # All host test packages come from Ubuntu. Runner extras can fail
+          # independently (e.g. packages.microsoft.com returning 403).
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu_sources"
+          apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends \
+            poppler-utils espeak-ng ffmpeg tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
           for tool in pdftoppm pdftotext pdfinfo espeak-ng ffmpeg ffprobe tesseract; do
             command -v "$tool"
           done

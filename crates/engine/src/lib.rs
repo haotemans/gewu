@@ -50,6 +50,11 @@ pub enum Command {
         book: Uuid,
         expected: Uuid,
     },
+    RestoreLearningPlan {
+        book: Uuid,
+        expected: Uuid,
+        revision: Uuid,
+    },
     Submit {
         activity: Uuid,
         reply: Value,

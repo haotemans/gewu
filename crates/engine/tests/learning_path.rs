@@ -437,6 +437,9 @@ fn goal_snapshot_merge_propagates_clear_but_rejects_forks() -> Result<()> {
     assert_eq!(merge()?["state"], "merged");
     let mut second = Engine::open(&b)?;
     assert_eq!(second.query(Query::LearningGoal { book })?["goal"], "甲");
+    let history = || Query::LearningPlanHistory { book, before: None };
+    assert_eq!(second.query(history())?, first.query(history())?);
+    assert_eq!(second.query(history())?["items"][0]["goal"], "甲");
     let cleared = run(
         &mut first,
         Command::ClearLearningGoal { book, expected: id },
@@ -450,7 +453,101 @@ fn goal_snapshot_merge_propagates_clear_but_rejects_forks() -> Result<()> {
     run(&mut first, set("乙", revision))?;
     run(&mut second, set("甲", revision))?;
     assert_eq!(merge()?["state"], "conflict");
+    assert_eq!(
+        second.query(history())?["items"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(second.query(history())?["items"][0]["goal"], "甲");
     assert_eq!(second.query(Query::LearningGoal { book })?["goal"], "甲");
     assert_eq!(first.query(Query::LearningGoal { book })?["goal"], "乙");
+    Ok(())
+}
+
+#[test]
+fn learning_plan_history_is_paged_and_legacy_goals_are_not_invented() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("plans.db");
+    let mut e = Engine::open(&db)?;
+    let (book, source) = notebook(&mut e)?;
+    question(&mut e, source, "积分", None)?;
+    let mut expected = None;
+    let mut versions = Vec::new();
+    for _ in 0..22 {
+        let r = run(
+            &mut e,
+            Command::SetLearningGoal {
+                book,
+                goal: "积分".into(),
+                expected,
+            },
+        )?;
+        let id: Uuid = serde_json::from_value(r["revision"].clone())?;
+        versions.push(id);
+        expected = Some(id);
+    }
+    let history = |before| e.query(Query::LearningPlanHistory { book, before });
+    let page = history(None)?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 20);
+    assert_eq!(page["items"][0]["revision"], json!(versions[21]));
+    assert_eq!(page["items"][19]["revision"], json!(versions[2]));
+    let tail = history(page["before"].as_i64())?;
+    assert_eq!(tail["items"].as_array().unwrap().len(), 2);
+    assert_eq!(tail["items"][0]["revision"], json!(versions[1]));
+    assert_eq!(tail["items"][1]["revision"], json!(versions[0]));
+    assert_eq!(tail["before"], Value::Null);
+    // Emulate a pre-history selection, where only the IDs were in the event
+    // and current preferences. History cannot infer a topic for such events.
+    let raw = rusqlite::Connection::open(&db)?;
+    raw.execute(
+        "DELETE FROM settings WHERE scope LIKE 'learning-plan-version:%'",
+        [],
+    )?;
+    raw.execute(
+        "DELETE FROM preference_changes WHERE scope LIKE 'learning-plan-version:%'",
+        [],
+    )?;
+    assert_eq!(history(None)?["items"], json!([]));
+    assert_eq!(e.query(Query::LearningGoal { book })?["goal"], "积分");
+    let before = e.event_cursor()?;
+    assert!(
+        run(
+            &mut e,
+            Command::RestoreLearningPlan {
+                book,
+                expected: versions[21],
+                revision: versions[0],
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.event_cursor()?, before);
+    let cleared = run(
+        &mut e,
+        Command::ClearLearningGoal {
+            book,
+            expected: versions[21],
+        },
+    )?;
+    let clear: Uuid = serde_json::from_value(cleared["revision"].clone())?;
+    let next = run(
+        &mut e,
+        Command::SetLearningGoal {
+            book,
+            goal: "积分".into(),
+            expected: Some(clear),
+        },
+    )?;
+    let current: Uuid = serde_json::from_value(next["revision"].clone())?;
+    run(
+        &mut e,
+        Command::RestoreLearningPlan {
+            book,
+            expected: current,
+            revision: clear,
+        },
+    )?;
+    let latest = e.query(Query::LearningPlanHistory { book, before: None })?;
+    assert_eq!(latest["items"][0]["goal"], Value::Null);
+    assert_eq!(latest["items"][0]["restored_from"], json!(clear));
     Ok(())
 }
