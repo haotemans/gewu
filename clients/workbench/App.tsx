@@ -1,5 +1,5 @@
 import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
-import { Paper } from "./Paper";
+import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication } from "./ResearchPublication";
 import { Input, TextView } from "nsh/base";
 import {
@@ -14,6 +14,7 @@ import {
   DraftPublishRejected,
   type ReadingLayout,
   type ReadingLayoutState,
+  type PdfScrollPosition,
   query,
   run,
   type Recovery,
@@ -345,6 +346,7 @@ function App() {
   }
   function closeEditor() {
     safe(async () => {
+      readingIntent++;
       // Leaving settings is not an instruction to delete the active window layout.
       const preserveLayout = mode() === "工作空间设置";
       publishing.set(true);
@@ -597,6 +599,11 @@ function App() {
     rendered = signal(false);
   const range = signal<number[]>([]),
     anchor = signal<Location | undefined>(undefined);
+  const citationFocus = signal<PdfCitationFocus | undefined>(undefined);
+  function locateCitation(loc?: Location, onPage?: Page) {
+    anchor.set(loc);
+    citationFocus.set(loc && onPage ? { page: onPage } : undefined);
+  }
   const first = () => Math.min(...range()),
     last = () => Math.max(...range());
   const selectedWords = () => (range().length ? (page()?.words.slice(first(), last() + 1) ?? []) : []);
@@ -631,10 +638,42 @@ function App() {
   let readerProfile: ReadingLayoutState | undefined,
     writeReader = Promise.resolve(),
     pendingReader: ReturnType<typeof setTimeout> | undefined;
+  // Kept outside reactive state: a user's wheel movement updates the file
+  // profile, not the already-positioned native Scroll view.
+  type SavedPdf = NonNullable<ReadingLayout["pdf"]>;
+  let scrollOrigin: { page: Page; position: PdfScrollPosition } | undefined;
+  let citationOrigin: { page: Page; target: Box | undefined } | undefined;
+  let readingIntent = 0;
+  const positionAt = (p: Page) => scrollOrigin?.page === p ? scrollOrigin.position : undefined;
+  const viewOrigin = (p: Page) => citationOrigin?.page === p
+    ? { target: citationOrigin.target } : { position: positionAt(p) };
+  function didRevealCitation(focus: PdfCitationFocus, target: Box | undefined) {
+    if (citationFocus() !== focus || page() !== focus.page) return;
+    // Keep a transient citation origin on relayout only until the user moves.
+    // It never enters the device-local layout because positionAt ignores it.
+    citationOrigin = { page: focus.page, target };
+    citationFocus.set(undefined);
+  }
+  function recordPdfScroll(p: Page, position: PdfScrollPosition) {
+    if (p !== page() || busy() || mode() !== "阅读") return;
+    citationOrigin = undefined;
+    const prev = positionAt(p);
+    if (prev?.x_ppm === position.x_ppm && prev.y_ppm === position.y_ppm) return;
+    scrollOrigin = { page: p, position };
+    rememberReader(180);
+  }
+  function restorePdfView(p: Page, saved: SavedPdf) {
+    wholePage.set(saved.whole_page);
+    zoomPercent.set(normalizeZoom(saved.zoom_percent));
+    scrollOrigin = saved.scroll_position && p.index === saved.page
+      ? { page: p, position: saved.scroll_position } : undefined;
+  }
   const layoutFingerprint = (layout: ReadingLayout | null) =>
     JSON.stringify([
       layout?.note, layout?.pdf?.id, layout?.pdf?.rev, layout?.pdf?.page,
-      layout?.pdf?.whole_page, layout?.pdf?.zoom_percent, layout?.split, layout?.tabs ?? [],
+      layout?.pdf?.whole_page, layout?.pdf?.zoom_percent,
+      layout?.pdf?.scroll_position?.x_ppm, layout?.pdf?.scroll_position?.y_ppm,
+      layout?.split, layout?.tabs ?? [],
     ]);
   function detachReaderProfile() {
     if (pendingReader !== undefined) clearTimeout(pendingReader);
@@ -644,6 +683,9 @@ function App() {
   cleanup(detachReaderProfile);
 
   function clearReader() {
+    readingIntent++;
+    scrollOrigin = undefined;
+    citationOrigin = undefined;
     tabs.set([]);
     pinned.set(undefined);
     page.set(undefined);
@@ -659,10 +701,11 @@ function App() {
     const bookID = state.book, windowID = readerWindow();
     const current = mode() === "阅读" && note()?.book === bookID ? note() : undefined;
     const file = current && page() ? pinned() ?? current : undefined;
-    const p = page();
+    const p = page(), position = p ? positionAt(p) : undefined;
     const pdf = p && file?.kind === "file" && file.book === bookID
       ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage(),
-          ...(zoomPercent() === undefined ? {} : { zoom_percent: zoomPercent() }) }
+          ...(zoomPercent() === undefined ? {} : { zoom_percent: zoomPercent() }),
+          ...(position ? { scroll_position: position } : {}) }
       : null;
     const id = current?.kind === "note" ? current.id : null;
     const open = id ? tabs().filter((x) => x === id || docs().some(
@@ -702,17 +745,19 @@ function App() {
 
   async function resumeReader(requestedBook?: string, reopen = true, profile?: ReadingLayoutState) {
     if (!config().session) return;
+    let intent = readingIntent;
+    const currentIntent = () => intent === readingIntent && !stop.signal.aborted;
     // A save already issued before this switch must settle before loading its
     // generation again. An aborted HTTP response may still commit; CAS protects a retry.
     await writeReader;
-    if (stop.signal.aborted || (requestedBook && scope() !== requestedBook)) return;
+    if (!currentIntent() || (requestedBook && scope() !== requestedBook)) return;
     let saved: ReadingLayoutState;
     try {
       saved = profile ?? await api.readingLayout(requestedBook, readerWindow());
     } catch {
       return; // Layout storage is optional. Do not block drafts or reading.
     }
-    if (stop.signal.aborted) return;
+    if (!currentIntent()) return;
     if (!requestedBook && !saved.book) {
       const activeBook = scope();
       if (activeBook) await resumeReader(activeBook, reopen);
@@ -723,12 +768,16 @@ function App() {
     if (scope() !== target.id) {
       book.set(target);
       clearReader();
+      intent = readingIntent;
       await refresh(true);
     }
-    if (stop.signal.aborted || scope() !== target.id) return;
+    const current = () => currentIntent() && scope() === target.id;
+    if (!current()) return;
     readerProfile = { ...saved, book: target.id };
     const layout = saved.layout;
     if (!reopen || !layout) return;
+    intent = ++readingIntent;
+    if (Number.isFinite(layout.split)) ratio.set(Math.max(0.4, Math.min(0.85, layout.split)));
 
     // Active snapshot headers must match the current book, and reading never
     // restores draft text or the previous citation selection.
@@ -739,42 +788,37 @@ function App() {
     let openedNote = false;
     if (memo) {
       try {
-        await read(memo);
-        openedNote = true;
+        openedNote = await read(memo, undefined, false, undefined, undefined, intent);
       } catch {
         // The document may have moved since the snapshot.
       }
     }
+    if (!current()) return;
     const savedPdf = layout.pdf;
     const file = available(savedPdf?.id ?? null, "file");
     if (savedPdf && file) {
       try {
         if (savedPdf.rev !== file.rev) throw Error("资料已变化");
-        const start = savedPdf.page;
-        const restoreZoom = () => {
-          wholePage.set(savedPdf.whole_page);
-          zoomPercent.set(normalizeZoom(savedPdf.zoom_percent));
-        };
         if (openedNote) {
-          const restored = await reader.resumePage(file, start);
-          if (!stop.signal.aborted) {
-            restoreZoom();
+          const restored = await reader.resumePage(file, savedPdf.page);
+          if (current()) {
+            restorePdfView(restored, savedPdf);
             pinned.set(file);
             page.set(restored);
             studio.set("");
           }
         } else {
-          await read(file, undefined, false, undefined, start);
-          restoreZoom();
+          await read(file, undefined, false, undefined, savedPdf, intent);
         }
       } catch {
+        if (!current()) return;
+        scrollOrigin = undefined;
         wholePage.set(false);
         zoomPercent.set(undefined);
         if (!stop.signal.aborted && !error())
           error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
       }
     }
-    if (Number.isFinite(layout.split)) ratio.set(Math.max(0.4, Math.min(0.85, layout.split)));
   }
   const splitWidth = () => width() - 46;
   const paperWidth = () => Math.min(splitWidth() - 360, splitWidth() * ratio());
@@ -819,6 +863,8 @@ function App() {
   }
   function unpin() {
     if (busy()) return;
+    readingIntent++;
+    scrollOrigin = undefined;
     page.set(undefined);
     pinned.set(undefined);
     pick(-1);
@@ -875,7 +921,8 @@ function App() {
         appended = true;
         if (paired()) {
           try {
-            anchor.set(await reader.resolve(link));
+            const loc = await reader.resolve(link), rendered = page();
+            if (rendered?.index === loc.page_index) locateCitation(loc, rendered);
           } catch {
             error.set("引用已保存，暂时无法定位原文。");
           }
@@ -893,7 +940,7 @@ function App() {
   }
   function pick(i: number) {
     if (i >= 0 && busy()) return;
-    anchor.set(undefined);
+    locateCitation(undefined);
     range.set(i < 0 ? [] : range().length === 1 ? [range()[0], i] : [i]);
     request = crypto.randomUUID();
     if (i >= 0 && !paired() && studio() !== "文档引用") {
@@ -905,7 +952,10 @@ function App() {
     const p = page();
     if (!p || p.index + delta < 0 || p.index + delta >= p.pages) return;
     safe(async () => {
+      const intent = ++readingIntent;
       const next = await reader.page((paired() ? pinned()! : note()!).id, p.index + delta);
+      if (intent !== readingIntent || stop.signal.aborted) return;
+      scrollOrigin = undefined;
       pick(-1);
       page.set(next);
       rememberReader();
@@ -952,11 +1002,18 @@ function App() {
   function jump(c: Citation) {
     if (!busy() && paired() && c.active && c.source === pinned()?.id) {
       safe(async () => {
+        const intent = ++readingIntent;
+        const oldPage = page();
         const loc = await reader.resolve(c.link);
         const next = await reader.page(c.source, loc.page_index);
+        if (intent !== readingIntent || stop.signal.aborted) return;
+        const previous = oldPage && oldPage.index === next.index ? positionAt(oldPage) : undefined;
+        // A same-page citation is temporary; resume the last manual reading
+        // point unless the reader scrolls from the selected passage again.
+        scrollOrigin = previous ? { page: next, position: previous } : undefined;
         pick(-1);
         page.set(next);
-        anchor.set(loc);
+        locateCitation(loc, next);
         rememberReader();
       });
       return;
@@ -989,7 +1046,9 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc, loc?: Location, render = false, beside?: Doc, start?: number) {
+  async function read(d: Doc, loc?: Location, render = false, beside?: Doc,
+    restore?: SavedPdf, intent = ++readingIntent) {
+    const sourceBook = scope(), start = restore?.page;
     const v = await api.get(d.id);
     if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
@@ -1017,8 +1076,12 @@ function App() {
       }
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
     }
+    if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
     const currentPdf = page() ? pinned() ?? note() : undefined;
-    if (pdf && (currentPdf?.id !== v.id || currentPdf.rev !== v.rev)) {
+    if (pdf && restore) {
+      restorePdfView(pdf, restore);
+    } else if (pdf && (currentPdf?.id !== v.id || currentPdf.rev !== v.rev)) {
+      scrollOrigin = undefined;
       wholePage.set(false);
       zoomPercent.set(undefined);
     }
@@ -1035,14 +1098,14 @@ function App() {
     }
     if (beside) {
       range.set([]);
-      anchor.set(undefined);
+      locateCitation(undefined);
       studio.set("");
       mode.set("阅读");
-      return;
+      return true;
     }
     range.set([]);
-    anchor.set(loc);
     page.set(pdf);
+    locateCitation(loc, pdf);
     if (pdf || render) {
       studio.set("文档引用");
       if (!narrow()) showR.set(true);
@@ -1050,6 +1113,7 @@ function App() {
     dirty.set(false);
     mode.set("阅读");
     if (pdf || width() < 900) showL.set(false);
+    return true;
   }
   function switchTab(d: Doc) {
     if (!leave() || d.id === note()?.id) return;
@@ -1901,7 +1965,10 @@ function App() {
                 whole={wholePage()}
                 zoom={zoomPercent()}
                 toggleZoom={togglePdfZoom}
-                locating={!!anchor()}
+                viewOrigin={viewOrigin}
+                moved={recordPdfScroll}
+                citationFocus={citationFocus()}
+                didReveal={didRevealCitation}
                 page={page()!}
                 highlights={highlights()}
                 pick={pick}
@@ -2455,7 +2522,10 @@ function App() {
                           whole={wholePage()}
                           zoom={zoomPercent()}
                           toggleZoom={togglePdfZoom}
-                          locating={!!anchor()}
+                          viewOrigin={viewOrigin}
+                          moved={recordPdfScroll}
+                          citationFocus={citationFocus()}
+                          didReveal={didRevealCitation}
                           page={page()!}
                           highlights={highlights()}
                           pick={pick}

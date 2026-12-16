@@ -1,36 +1,51 @@
 import { effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
-import type { Box, Page } from "./sdk";
-import { revealPdf } from "./pdfReveal";
+import type { Box, Page, PdfScrollPosition } from "./sdk";
+import { capturePdfPosition, revealPdf } from "./pdfReveal";
+
+export type PdfCitationFocus = { page: Page };
 
 // All display coordinates are in the same top-down space as the text layer.
 export function Paper(props: {
   whole: boolean;
   zoom?: number;
   toggleZoom: () => void;
-  locating: boolean;
+  viewOrigin: (page: Page) => { position?: PdfScrollPosition; target?: Box };
+  moved: (page: Page, position: PdfScrollPosition) => void;
+  citationFocus?: PdfCitationFocus;
+  didReveal: (focus: PdfCitationFocus, target: Box | undefined) => void;
   page: Page;
   highlights: Box[];
   pick: (index: number) => void;
 }) {
   let scroll: ScrollRef | undefined;
-  const w = signal(1),
-    h = signal(1);
+  const w = signal(1), h = signal(1), measured = signal(false);
   const fitWhole = () => props.whole && props.zoom === undefined;
   const zoomScale = () => (props.zoom ?? 100) / 100;
   const scale = () =>
     fitWhole() ? Math.min(w() / props.page.width, h() / props.page.height) : w() / props.page.width;
-  // Scroll only on navigation or explicit citation jumps, never while selecting words.
-  let lastPage: Page | undefined, lastFit: boolean | undefined;
+  let lastView: { page: Page; fit: number; zoom: number; width: number; height: number } | undefined;
+  let gesturePage: Page | undefined;
+  const userScrolled = () => { gesturePage = props.page; };
   effect(() => {
     const p = props.page;
-    if (!p) return;
-    const target = props.locating ? props.highlights[0] : undefined;
-    const reset = lastPage !== p || lastFit !== fitWhole();
-    lastPage = p;
-    lastFit = fitWhole();
-    if (!reset && !target) return;
+    if (!p || !measured()) return; // Do not consume a pending restore at the initial 1px layout.
+    const focus = props.citationFocus;
+    const activeFocus = focus?.page === p ? focus : undefined;
     const fit = scale(), zoom = zoomScale(), viewport = { width: w(), height: h() };
-    const timer = setTimeout(() => revealPdf(scroll, p, viewport, fit, zoom, target), 0);
+    const reset = lastView?.page !== p || lastView.fit !== fit || lastView.zoom !== zoom ||
+      lastView.width !== viewport.width || lastView.height !== viewport.height;
+    lastView = { page: p, fit, zoom, ...viewport };
+    if (!reset && !activeFocus) return;
+    // The pending request is distinct from highlight rendering. Don't consume
+    // it until the measured Paper has actually issued the native scroll.
+    const { target, position } = activeFocus ? { target: props.highlights[0] } : props.viewOrigin(p);
+    gesturePage = undefined;
+    const timer = setTimeout(() => {
+      if (!scroll || props.page !== p || props.citationFocus !== focus) return;
+      gesturePage = undefined;
+      revealPdf(scroll, p, viewport, fit, zoom, target, position);
+      if (activeFocus) props.didReveal(activeFocus, target);
+    }, 0);
     return () => clearTimeout(timer);
   });
   return (
@@ -46,14 +61,29 @@ export function Paper(props: {
       onLayout={(e) => {
         w.set(Math.max(1, e.bounds.size.width - 8));
         h.set(Math.max(1, e.bounds.size.height - 8));
+        measured.set(e.bounds.size.width > 8 && e.bounds.size.height > 8);
       }}
     >
       <Scroll
+        testID="pdf-scroll"
         ref={scroll}
         minimumZoomScale={0.5}
         maximumZoomScale={4}
         zoomScale={zoomScale()}
         bouncesZoom={false}
+        scrollEventThrottle={32}
+        onWheel={userScrolled}
+        onScrollDragStart={userScrolled}
+        onScroll={(e) => {
+          const p = props.page, viewport = { width: w(), height: h() };
+          if (Math.abs(e.zoomScale - zoomScale()) > 0.01) {
+            gesturePage = undefined;
+            return; // An unsaved pinch must not be treated as a scroll at the configured scale.
+          }
+          if (!measured() || gesturePage !== p ||
+              Math.abs(e.size.width - viewport.width) > 2 || Math.abs(e.size.height - viewport.height) > 2) return;
+          props.moved(p, capturePdfPosition(e.offset, p, viewport, scale() * e.zoomScale));
+        }}
         centerContent
         style={{ width: w(), height: h() }}
       >

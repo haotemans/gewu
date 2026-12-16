@@ -222,7 +222,8 @@ test("practice replaces the dashboard and stays accessible with the sidebars hid
 });
 
 function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0,
-  zoomFixture?: { percent: number; writable?: boolean }) {
+  zoomFixture?: { percent: number; writable?: boolean; position?: { x_ppm: number; y_ppm: number };
+    delayRestore?: number; citation?: boolean }) {
   const book = { id: "a", book: "a", title: "预存笔记本", kind: "book", rev: 1 };
   const file = { id: "f", book: "a", title: "paper.pdf", kind: "file", rev: 2 };
   const note = { id: "n", book: "a", title: "已存笔记", kind: "note", rev: 3 };
@@ -232,13 +233,17 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0,
   }));
   const layout = { note: note.id as string | null,
     pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true,
-      ...(zoomFixture ? { zoom_percent: zoomFixture.percent } : {}) }, split: 0.62,
+      ...(zoomFixture ? { zoom_percent: zoomFixture.percent, scroll_position: zoomFixture.position } : {}) }, split: 0.62,
     ...(withTabs ? { tabs: [other.id, ...extra.map((d) => d.id), note.id] } : {}) };
   let profile = layout, generation = 7;
+  const citation = {
+    link: "abc", note: note.id, source: file.id, noteTitle: note.title,
+    sourceTitle: file.title, active: true, page: 1, quote: "正文片段",
+  };
   const requests: unknown[] = [];
   const pages: unknown[] = [];
-  const launch = () => open("./App.tsx", {
-    width: 1440,
+  const launch = (width = 1440) => open("./App.tsx", {
+    width,
     height: 900,
     clock: {},
     network: {
@@ -268,15 +273,22 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0,
       ["POST " + endpoint + "query"]: ({ body }) => {
         const req = JSON.parse(body!);
         const d = req.id === file.id ? file : req.id === other.id ? other : extra.find((x) => x.id === req.id) ?? note;
-        return { body: req.op === "links" ? [] : { ...d, content: { kind: d.kind, text: "已保存正文" } } };
+        if (req.op === "links") return { body: zoomFixture?.citation && d.id === note.id ? [citation] : [] };
+        if (req.op === "resolve" && zoomFixture?.citation) return { body: {
+          page_index: 1, quote: "正文片段", rects: [{ left: 15, top: 752, right: 50, bottom: 732 }],
+        } };
+        const text = zoomFixture?.citation && d.id === note.id
+          ? "正文\n\n[PDF · p. 2](./f.pdf#page=2) <!-- gewu:abc -->" : "已保存正文";
+        return { body: { ...d, content: { kind: d.kind, text } } };
       },
       ["POST " + endpoint + "page"]: ({ body }) => {
         const req = JSON.parse(body!);
         pages.push(req);
         if (pdfFails) return { status: 409 };
         return {
+          ...(req.restore && zoomFixture?.delayRestore ? { delay: zoomFixture.delayRestore } : {}),
           body: { index: req.restore ? Math.min(req.index, 2) : req.index,
-            pages: 3, width: 612, height: 792, rotation: 0, words: [], src: "" },
+            pages: 3, width: 612, height: 792, x: 0, y: 0, rotation: 0, words: [], src: "" },
         };
       },
     },
@@ -330,11 +342,14 @@ test("single PDF resumes at the actual last page without writing the profile", a
 });
 
 test("a newer PDF revision cannot receive a stale reading position", async () => {
-  const { launch, requests, pages, layout } = savedReaderFixture();
+  const { launch, requests, pages, layout } = savedReaderFixture(false, false, 0, {
+    percent: 170, position: { x_ppm: 0, y_ppm: 480000 },
+  });
   layout.pdf.rev--;
   const app = await launch();
   await app.waitFor("未能恢复 PDF，已打开笔记。");
   expect(pages).toEqual([]);
+  expect(app.count("适宽 170%")).toBe(0);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
 });
 
@@ -377,6 +392,97 @@ test("explicit PDF zoom clamps without rewriting a restored single reader, and r
   expect(outdated.count("适宽 220%")).toBe(0);
   expect(stale.pages).toEqual([]);
   expect(stale.requests).toEqual([{ op: "get", window: "main" }]);
+});
+
+test("actual PDF Scroll restores the same page point at a new width and clears it on page turn", async () => {
+  const fixture = savedReaderFixture(false, false, 0, {
+    percent: 100, writable: true, position: { x_ppm: 0, y_ppm: 280000 },
+  });
+  fixture.layout.note = null;
+  const before = await fixture.launch(1300);
+  await before.waitFor("适宽 100%");
+  await before.clock!.runFor(300);
+  expect(fixture.requests).toEqual([{ op: "get", window: "main" }]);
+  await before.scroll("id:pdf-scroll", 90);
+  await before.clock!.runFor(250);
+  const afterScroll = fixture.requests[1] as { layout: { pdf: { scroll_position: { y_ppm: number } } } };
+  const baseline = before.layout("id:pdf-page")!.height;
+  const firstPosition = afterScroll.layout.pdf.scroll_position.y_ppm;
+  expect(Math.abs(firstPosition - (280000 + 90000000 / baseline))).toBeLessThan(1800);
+  const reopened = await fixture.launch(1440);
+  await reopened.waitFor("适宽 100%");
+  await reopened.clock!.runFor(300);
+  expect(fixture.requests).toHaveLength(3);
+  await reopened.scroll("id:pdf-scroll", 90);
+  await reopened.clock!.runFor(250);
+  const afterRestart = fixture.requests[3] as typeof afterScroll;
+  const reopenedHeight = reopened.layout("id:pdf-page")!.height;
+  expect(reopenedHeight).toBeGreaterThan(baseline);
+  expect(Math.abs(afterRestart.layout.pdf.scroll_position.y_ppm -
+     (firstPosition + 90000000 / reopenedHeight))).toBeLessThan(1800);
+  await reopened.press("下一页");
+  await reopened.waitFor("3 / 3");
+  const pageTurn = fixture.requests[4] as { layout: { pdf: { page: number; scroll_position?: object } } };
+  expect(pageTurn.layout.pdf.page).toBe(2);
+  expect(pageTurn.layout.pdf.scroll_position).toBe(undefined);
+});
+
+test("startup blocks tab navigation until its delayed PDF restore has settled", async () => {
+  const fixture = savedReaderFixture(false, true, 0, {
+    percent: 250, writable: true, position: { x_ppm: 0, y_ppm: 800000 }, delayRestore: 700,
+  });
+  const app = await fixture.launch();
+  await app.waitFor("另一篇笔记");
+  expect(fixture.pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
+  await app.press("label:切换：另一篇笔记");
+  await app.waitFor("操作中，请稍候");
+  expect(fixture.requests).toHaveLength(1);
+  await app.clock!.runFor(800);
+  await app.waitFor("结束分屏");
+  await app.press("label:切换：另一篇笔记");
+  const save = fixture.requests[1] as { layout: { note: string; pdf: { scroll_position: { y_ppm: number } } } };
+  expect(save.layout.note).toBe("next");
+  expect(save.layout.pdf.scroll_position.y_ppm).toBe(800000);
+});
+
+test("citation landing survives initial resize, then manual movement wins without losing repeat jumps", async () => {
+  const fixture = savedReaderFixture(false, true, 0, {
+    percent: 100, writable: true, citation: true, position: { x_ppm: 0, y_ppm: 420000 },
+  });
+  const app = await fixture.launch(1440);
+  type Save = { op: string; layout?: { pdf?: { scroll_position?: { y_ppm: number } } } };
+  const lastSave = () => (fixture.requests as Save[]).filter(req => req.op === "save")
+    .at(-1)?.layout?.pdf?.scroll_position?.y_ppm;
+  await app.waitFor("结束分屏");
+  await app.clock!.runFor(300);
+  await app.press("预览");
+  await app.waitFor("返回原文 · 第 2 页");
+  await app.press("返回原文 · 第 2 页");
+  await app.clock!.runFor(250);
+  // A measured-width update before the user moves still keeps the citation,
+  // rather than restoring the older manual origin at 42% of this page.
+  await app.setViewport(1500, 900);
+  await app.clock!.runFor(250);
+  await app.scroll("id:pdf-scroll", 160);
+  await app.clock!.runFor(250);
+  const prior = lastSave()!;
+  expect(prior).toBeGreaterThan(110000);
+  expect(prior).toBeLessThan(200000);
+  // After deliberate scrolling the same persistent highlight can be rendered
+  // as often as needed without being treated as another navigation request.
+  await app.setViewport(1580, 900);
+  await app.clock!.runFor(250);
+  await app.scroll("id:pdf-scroll", 30);
+  await app.clock!.runFor(250);
+  const expected = prior + 30e6 / app.layout("id:pdf-page")!.height;
+  expect(Math.abs(lastSave()! - expected)).toBeLessThan(2500);
+  // The exact same link is still an explicit new navigation when pressed again.
+  await app.press("返回原文 · 第 2 页");
+  await app.clock!.runFor(250);
+  await app.scroll("id:pdf-scroll", 30);
+  await app.clock!.runFor(250);
+  expect(lastSave()!).toBeGreaterThan(10000);
+  expect(lastSave()!).toBeLessThan(70000);
 });
 
 test("append distinct PDF references without leaving the Markdown editor", async () => {

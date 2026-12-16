@@ -303,6 +303,24 @@ def verify(args, root):
         assert layout_get(session, window="zoom-reset") == ceiling
         cleared_zoom = layout_save(session, book_a, a, window="zoom-reset", expected=ceiling["generation"])
 
+        def with_scroll(x, y):
+            return {**a, "pdf": {**a["pdf"], "zoom_percent": 175,
+                                 "scroll_position": {"x_ppm": x, "y_ppm": y}}}
+
+        saved_scroll = layout_save(session, book_a, with_scroll(250000, 340000),
+                                   window="pdf-scroll", expected=0)
+        assert layout_get(session, book=book_b, window="pdf-scroll")["layout"] is None
+        assert layout_get(session, window="pdf-zoom") == saved_zoom
+        assert layout_get(session, window="pdf-scroll") == saved_scroll
+        layout_save(session, book_a, with_scroll(0, 140000), window="pdf-scroll", expected=0, status=409)
+        layout_save(session, book_a, with_scroll(1.5, 200000), window="pdf-scroll", expected=1, status=409)
+        assert layout_get(session, window="pdf-scroll") == saved_scroll
+        clipped = layout_save(session, book_a, with_scroll(-9, 1100000), window="scroll-older",
+                              expected=0, canonical=with_scroll(0, 1000000))
+        assert layout_get(session, window="scroll-older") == clipped
+        reset_scroll = layout_save(session, book_a, with_scroll(5, 10), window="scroll-reset", expected=0)
+        reset_scroll = layout_save(session, book_a, a, window="scroll-reset", expected=reset_scroll["generation"])
+
         winner = concurrent_profiles(session, book_a, tab_layout, {**tab_layout, "note": alternate})
         saved_a = layout_get(session, book=book_a)
         saved_b = layout_get(session, book=book_b)
@@ -333,6 +351,12 @@ def verify(args, root):
         sidecar.execute("UPDATE reading_layout SET generation=generation+1 WHERE window='zoom-older'")
         assert not sidecar.execute(
             "SELECT 1 FROM reading_pdf_zoom WHERE window='zoom-reset'").fetchone()
+        scroll_base = sidecar.execute(
+            "SELECT layout FROM reading_layout WHERE window='scroll-older'").fetchone()[0]
+        assert json.loads(scroll_base) == a
+        sidecar.execute("UPDATE reading_layout SET generation=generation+1 WHERE window='scroll-older'")
+        assert not sidecar.execute(
+            "SELECT 1 FROM reading_pdf_scroll WHERE window='scroll-reset'").fetchone()
 
 
     with workbench(args.workbench, db, env) as second_session:
@@ -349,6 +373,11 @@ def verify(args, root):
         assert layout_get(second_session, window="six") == legacy
         assert layout_get(second_session, window="wide") == wide
         assert layout_get(second_session, window="pdf-zoom") == saved_zoom
+        assert layout_get(second_session, window="pdf-scroll") == saved_scroll
+        assert layout_get(second_session, window="scroll-reset") == reset_scroll
+        assert layout_get(second_session, window="scroll-older") == {
+            **clipped, "layout": a, "generation": clipped["generation"] + 1,
+        }
         assert layout_get(second_session, window="zoom-reset") == cleared_zoom
         assert layout_get(second_session, window="zoom-older") == {
             **zoom_older, "layout": a, "generation": zoom_older["generation"] + 1,
@@ -362,6 +391,9 @@ def verify(args, root):
         apply(op="rename", id=pdf, rev=doc["rev"], title="new-version.pdf")
         assert layout_get(second_session, window="pdf-zoom") == {
             **saved_zoom, "layout": {**a, "pdf": None},
+        }
+        assert layout_get(second_session, window="pdf-scroll") == {
+            **saved_scroll, "layout": {**a, "pdf": None},
         }
         apply(op="archive", id=pdf, rev=doc["rev"] + 1, archived=True)
         archive_timeline = timeline()
@@ -377,8 +409,9 @@ def verify(args, root):
         assert isolated["layout"] is None, isolated
         assert layout_get(independent_session)["book"] is None
         assert layout_get(independent_session, window="pdf-zoom", book=book_a)["layout"] is None
+        assert layout_get(independent_session, window="pdf-scroll", book=book_a)["layout"] is None
     print("PASS layout: session, stale write, notebook/window/profile isolation, concurrent writes, restart, "
-          "six/twelve tabs, fixed zoom and clamps, revision reset, old-host compatibility, unchanged events", flush=True)
+          "six/twelve tabs, fixed zoom and PDF offset clamps, revision reset, old-host compatibility, unchanged events", flush=True)
 
     if args.backup:
         run("backup", backup)
@@ -393,6 +426,7 @@ def verify(args, root):
             assert isolated["layout"] is None, isolated
             assert layout_get(restored_session)["book"] is None
             assert layout_get(restored_session, window="pdf-zoom", book=book_a)["layout"] is None
+            assert layout_get(restored_session, window="pdf-scroll", book=book_a)["layout"] is None
         print("PASS backup: database restores note content without importing local layout")
     else:
         print("NOT RUN: encrypted backup verification requires --backup and backup-enabled CLI")

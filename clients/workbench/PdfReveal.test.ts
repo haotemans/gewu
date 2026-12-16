@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { revealPdf } from "./pdfReveal";
+import { capturePdfPosition, revealPdf } from "./pdfReveal";
 
 test("a right-side citation at 400% scrolls both axes after resetting transient pinch", () => {
   const calls: unknown[] = [];
@@ -33,4 +33,18 @@ test("fit modes do not pan beyond their page, and ordinary navigation returns to
     ["zoom", { scale: 2, animated: false }],
     ["scroll", { x: 0, y: 0, animated: false }],
   ]);
+});
+
+test("a citation wins over a stored page origin; viewport resize keeps page-relative position", () => {
+  const calls: unknown[] = [];
+  const scroll = { zoomTo: () => {}, scrollTo: (opts: unknown) => calls.push(opts) };
+  const page = { width: 600, height: 800 };
+  const original = capturePdfPosition({ x: 200, y: 400 }, page, { width: 300, height: 300 }, 1);
+  expect(original).toEqual({ x_ppm: 333333, y_ppm: 500000 });
+  revealPdf(scroll, page, { width: 420, height: 450 }, 0.7, 2, undefined, original);
+  revealPdf(scroll, page, { width: 420, height: 450 }, 0.7, 2, { left: 20, top: 40 }, original);
+  const measured = calls[0] as { x: number; y: number };
+  expect(Math.round(measured.x)).toBe(280);
+  expect(Math.round(measured.y)).toBe(560);
+  expect(calls[1]).toEqual({ x: 0, y: 0, animated: false });
 });

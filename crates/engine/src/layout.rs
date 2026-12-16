@@ -9,6 +9,7 @@ const MAX_TABS: usize = 12;
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
 const MIN_PDF_ZOOM: i64 = 50;
 const MAX_PDF_ZOOM: i64 = 400;
+const PAGE_PARTS_PER_MILLION: i64 = 1_000_000;
 
 fn pdf_zoom(percent: i64) -> i64 {
     percent.clamp(MIN_PDF_ZOOM, MAX_PDF_ZOOM)
@@ -49,6 +50,24 @@ struct PdfView {
     // Fixed multiplier of the fit-width baseline, omitted for automatic fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zoom_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scroll_position: Option<PdfScrollPosition>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PdfScrollPosition {
+    x_ppm: i64,
+    y_ppm: i64,
+}
+
+impl PdfScrollPosition {
+    fn clamped(self) -> Self {
+        Self {
+            x_ppm: self.x_ppm.clamp(0, PAGE_PARTS_PER_MILLION),
+            y_ppm: self.y_ppm.clamp(0, PAGE_PARTS_PER_MILLION),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +146,10 @@ fn open_profile(path: &Path, write: bool) -> Result<Option<Connection>> {
             PRIMARY KEY(book,window)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS reading_pdf_zoom(
             book TEXT NOT NULL, window TEXT NOT NULL, generation INTEGER NOT NULL, percent INTEGER NOT NULL,
+            PRIMARY KEY(book,window)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS reading_pdf_scroll(
+            book TEXT NOT NULL, window TEXT NOT NULL, generation INTEGER NOT NULL,
+            x_ppm INTEGER NOT NULL, y_ppm INTEGER NOT NULL,
             PRIMARY KEY(book,window)) WITHOUT ROWID;")?;
         tx.commit()?;
     } else {
@@ -177,6 +200,28 @@ fn saved(db: &Connection, book: Uuid, window: &str) -> Result<(i64, Option<Readi
                     )
                     .optional()?
                     .map(pdf_zoom)
+                } else {
+                    None
+                };
+                let has_scroll: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='reading_pdf_scroll' AND type='table')",
+                    [], |r| r.get(0),
+                )?;
+                pdf.scroll_position = if has_scroll {
+                    db.query_row(
+                        "SELECT x_ppm,y_ppm FROM reading_pdf_scroll
+                         WHERE book=? AND window=? AND generation=?
+                           AND typeof(x_ppm)='integer' AND typeof(y_ppm)='integer'",
+                        params![book.to_string(), window, generation],
+                        |r| {
+                            Ok(PdfScrollPosition {
+                                x_ppm: r.get(0)?,
+                                y_ppm: r.get(1)?,
+                            })
+                        },
+                    )
+                    .optional()?
+                    .map(PdfScrollPosition::clamped)
                 } else {
                     None
                 };
@@ -339,19 +384,22 @@ impl Engine {
                 }
                 let generation = prev + 1;
                 // Base JSON remains readable by earlier hosts. Generation ties the
-                // extension to this write; an older host's later save drops stale tabs.
+                // extensions to this write; an older host's later save drops stale data.
                 let mut cleaned = layout.clone();
-                let percent = cleaned
+                let (percent, scroll) = cleaned
                     .as_mut()
                     .and_then(|layout| layout.pdf.as_mut())
-                    .and_then(|pdf| {
+                    .map(|pdf| {
                         pdf.zoom_percent = pdf.zoom_percent.map(pdf_zoom);
-                        pdf.zoom_percent
-                    });
+                        pdf.scroll_position = pdf.scroll_position.map(PdfScrollPosition::clamped);
+                        (pdf.zoom_percent, pdf.scroll_position)
+                    })
+                    .unwrap_or_default();
                 let mut base = cleaned.clone();
                 let tabs = if let Some(l) = base.as_mut() {
                     if let Some(pdf) = l.pdf.as_mut() {
                         pdf.zoom_percent = None;
+                        pdf.scroll_position = None;
                     }
                     std::mem::take(&mut l.tabs)
                 } else {
@@ -374,6 +422,25 @@ impl Engine {
                 } else {
                     tx.execute(
                         "DELETE FROM reading_pdf_zoom WHERE book=? AND window=?",
+                        params![book.to_string(), window],
+                    )?;
+                }
+                if let Some(scroll) = scroll {
+                    tx.execute(
+                        "INSERT INTO reading_pdf_scroll VALUES(?,?,?,?,?)
+                        ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,
+                            x_ppm=excluded.x_ppm,y_ppm=excluded.y_ppm",
+                        params![
+                            book.to_string(),
+                            window,
+                            generation,
+                            scroll.x_ppm,
+                            scroll.y_ppm
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM reading_pdf_scroll WHERE book=? AND window=?",
                         params![book.to_string(), window],
                     )?;
                 }

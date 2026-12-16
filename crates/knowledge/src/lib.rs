@@ -17,6 +17,19 @@ pub fn references(markdown: &str) -> impl Iterator<Item = Reference> + '_ {
     occurrences(markdown).map(|o| o.reference)
 }
 
+/// Conservative subset for isolated notebook copies. Never follow a URL,
+/// path, anchor or embedded markup while deciding whether it is portable.
+pub fn has_link_or_embedded_markup(markdown: &str) -> bool {
+    Parser::new_ext(markdown, Options::ENABLE_WIKILINKS).any(|event| {
+        matches!(
+            event,
+            Event::Start(Tag::Link { .. } | Tag::Image { .. })
+                | Event::Html(_)
+                | Event::InlineHtml(_)
+        )
+    })
+}
+
 /// A source span, not rendered HTML. Alias text retains whitespace and Markdown.
 pub struct Occurrence<'a> {
     pub reference: Reference,

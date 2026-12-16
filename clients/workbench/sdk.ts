@@ -85,11 +85,13 @@ export type Snapshot = {
   progress: Progress;
   document: (RecordDoc & { archived: boolean }) | null;
 };
+export type PdfScrollPosition = { x_ppm: number; y_ppm: number };
 export type ReadingLayout = {
   note: string | null;
   tabs?: string[];
   pdf: {
     id: string; rev: number; page: number; whole_page: boolean; zoom_percent?: number;
+    scroll_position?: PdfScrollPosition;
   } | null;
   split: number;
 };

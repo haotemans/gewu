@@ -33,6 +33,24 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
+    if op == "restore-notebook" {
+        #[cfg(not(feature = "backup"))]
+        return Err("restore-notebook requires the backup component".into());
+        #[cfg(feature = "backup")]
+        {
+            let [kind, source, book] = rest else {
+                return Err(
+                    "usage: gewu-engine NEW_DIR restore-notebook full|incremental SNAPSHOT BOOK_ID"
+                        .into(),
+                );
+            };
+            return snapshot(kind, source)?.restore_notebook(
+                book,
+                db.as_ref(),
+                &backup_password()?,
+            );
+        }
+    }
     // Even an unavailable feature or malformed restore invocation must never
     // create an empty SQLite workspace at the requested export path.
     if op == "restore-file" {

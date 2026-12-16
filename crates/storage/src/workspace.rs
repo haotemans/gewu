@@ -5,8 +5,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 mod integrity;
+mod restore_notebook;
 mod restore_preview;
 pub use integrity::check_workspace;
+pub use restore_notebook::transplant_plain_notebook;
 pub use restore_preview::notebook_restore_preview;
 
 pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
