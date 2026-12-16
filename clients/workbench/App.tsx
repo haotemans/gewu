@@ -622,14 +622,19 @@ function App() {
   const tabs = signal<string[]>([]);
   const pinned = signal<Doc | undefined>(undefined),
     ratio = signal(0.7),
-    wholePage = signal(false);
+    wholePage = signal(false),
+    zoomPercent = signal<number | undefined>(undefined);
+  // Keep bounds in sync with the profile host (layout.rs). The default fit
+  // modes aren't a numeric zoom, even when one happens to fit at 100%.
+  const normalizeZoom = (n: number | undefined) =>
+    n !== undefined && Number.isFinite(n) ? Math.round(Math.max(50, Math.min(400, n))) : undefined;
   let readerProfile: ReadingLayoutState | undefined,
     writeReader = Promise.resolve(),
     pendingReader: ReturnType<typeof setTimeout> | undefined;
   const layoutFingerprint = (layout: ReadingLayout | null) =>
     JSON.stringify([
       layout?.note, layout?.pdf?.id, layout?.pdf?.rev, layout?.pdf?.page,
-      layout?.pdf?.whole_page, layout?.split, layout?.tabs ?? [],
+      layout?.pdf?.whole_page, layout?.pdf?.zoom_percent, layout?.split, layout?.tabs ?? [],
     ]);
   function detachReaderProfile() {
     if (pendingReader !== undefined) clearTimeout(pendingReader);
@@ -645,6 +650,7 @@ function App() {
     pick(-1);
     ratio.set(0.7);
     wholePage.set(false);
+    zoomPercent.set(undefined);
   }
 
   function rememberReader(delay = 0) {
@@ -655,7 +661,8 @@ function App() {
     const file = current && page() ? pinned() ?? current : undefined;
     const p = page();
     const pdf = p && file?.kind === "file" && file.book === bookID
-      ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage() }
+      ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage(),
+          ...(zoomPercent() === undefined ? {} : { zoom_percent: zoomPercent() }) }
       : null;
     const id = current?.kind === "note" ? current.id : null;
     const open = id ? tabs().filter((x) => x === id || docs().some(
@@ -744,19 +751,25 @@ function App() {
       try {
         if (savedPdf.rev !== file.rev) throw Error("资料已变化");
         const start = savedPdf.page;
-        wholePage.set(savedPdf.whole_page);
+        const restoreZoom = () => {
+          wholePage.set(savedPdf.whole_page);
+          zoomPercent.set(normalizeZoom(savedPdf.zoom_percent));
+        };
         if (openedNote) {
           const restored = await reader.resumePage(file, start);
           if (!stop.signal.aborted) {
+            restoreZoom();
             pinned.set(file);
             page.set(restored);
             studio.set("");
           }
         } else {
           await read(file, undefined, false, undefined, start);
+          restoreZoom();
         }
       } catch {
         wholePage.set(false);
+        zoomPercent.set(undefined);
         if (!stop.signal.aborted && !error())
           error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
       }
@@ -765,16 +778,34 @@ function App() {
   }
   const splitWidth = () => width() - 46;
   const paperWidth = () => Math.min(splitWidth() - 360, splitWidth() * ratio());
-  function FitButton() {
+  function setPdfZoom(percent: number) {
+    const next = normalizeZoom(percent);
+    if (busy() || next === zoomPercent()) return;
+    zoomPercent.set(next);
+    rememberReader();
+  }
+  function togglePdfZoom() {
+    setPdfZoom((zoomPercent() ?? 100) > 100 ? 100 : 200);
+  }
+  function PdfZoomControls() {
     return (
-      <Button
-        icon="book-open"
-        label={wholePage() ? "适宽" : "整页"}
-        action={() => {
-          wholePage.set(!wholePage());
-          rememberReader();
-        }}
-      />
+      <View style={{ ...row, gap: 1 }}>
+        <Button icon="minus" accessibleLabel="缩小 PDF" action={() => setPdfZoom((zoomPercent() ?? 100) - 25)} />
+        <Button
+          icon="book-open"
+          label={zoomPercent() === undefined ? wholePage() ? "适宽" : "整页" : "适宽 " + zoomPercent() + "%"}
+          action={() => {
+            if (busy()) return;
+            if (zoomPercent() === undefined) wholePage.set(!wholePage());
+            else {
+              zoomPercent.set(undefined);
+              wholePage.set(false);
+            }
+            rememberReader();
+          }}
+        />
+        <Button icon="plus" accessibleLabel="放大 PDF" action={() => setPdfZoom((zoomPercent() ?? 100) + 25)} />
+      </View>
     );
   }
   const paired = () => mode() === "阅读" && !!pinned() && !!page();
@@ -985,6 +1016,11 @@ function App() {
         if (batch.length < 25) break;
       }
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
+    }
+    const currentPdf = page() ? pinned() ?? note() : undefined;
+    if (pdf && (currentPdf?.id !== v.id || currentPdf.rev !== v.rev)) {
+      wholePage.set(false);
+      zoomPercent.set(undefined);
     }
     resetDraft();
     closeHistory();
@@ -1857,12 +1893,14 @@ function App() {
             <View style={h}>
               <Icon name="book-open" color={violet} size={21} />
               <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
-              <FitButton />
+              <PdfZoomControls />
               <Button icon="x" label="结束分屏" action={unpin} />
             </View>
             <View style={{ flex: 1, paddingHorizontal: 9, paddingBottom: 6, gap: 4 }}>
               <Paper
                 whole={wholePage()}
+                zoom={zoomPercent()}
+                toggleZoom={togglePdfZoom}
                 locating={!!anchor()}
                 page={page()!}
                 highlights={highlights()}
@@ -2065,7 +2103,7 @@ function App() {
               <Text style={title}>{paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
               <If when={singlePage() && mode() === "阅读"}>
-                <FitButton />
+                <PdfZoomControls />
               </If>
               <If when={mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
                 <Button icon="clock" label="历史" action={openHistory} />
@@ -2415,6 +2453,8 @@ function App() {
                       >
                         <Paper
                           whole={wholePage()}
+                          zoom={zoomPercent()}
+                          toggleZoom={togglePdfZoom}
                           locating={!!anchor()}
                           page={page()!}
                           highlights={highlights()}

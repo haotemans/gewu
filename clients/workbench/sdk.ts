@@ -88,7 +88,9 @@ export type Snapshot = {
 export type ReadingLayout = {
   note: string | null;
   tabs?: string[];
-  pdf: { id: string; rev: number; page: number; whole_page: boolean } | null;
+  pdf: {
+    id: string; rev: number; page: number; whole_page: boolean; zoom_percent?: number;
+  } | null;
   split: number;
 };
 export type ReadingLayoutState = {

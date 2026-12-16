@@ -150,11 +150,11 @@ def layout_get(session, *, window="main", book=None):
     return data
 
 
-def layout_save(session, book, value, *, window="main", expected, status=200):
+def layout_save(session, book, value, *, window="main", expected, status=200, canonical=None):
     data = expect("layout", dict(op="save", window=window, book=book, expected=expected,
                                  layout=value), credentials(session), status)
     if status == 200:
-        assert data["book"] == book and data["layout"] == value, data
+        assert data["book"] == book and data["layout"] == (value if canonical is None else canonical), data
         assert type(data["generation"]) is int and data["generation"] > expected, data
     return data
 
@@ -284,6 +284,25 @@ def verify(args, root):
                     expected=full["generation"], status=409)
         assert layout_get(session, window="wide") == wide
 
+        def with_zoom(percent):
+            return {**a, "pdf": {**a["pdf"], "zoom_percent": percent}}
+
+        saved_zoom = layout_save(session, book_a, with_zoom(175), window="pdf-zoom", expected=0)
+        zoom_older = layout_save(session, book_a, with_zoom(225), window="zoom-older", expected=0)
+        assert layout_get(session, window="pdf-zoom", book=book_b)["layout"] is None
+        assert layout_get(session, window="pdf-zoom") == saved_zoom
+        for bad in (175.5, "175"):
+            layout_save(session, book_a, with_zoom(bad), window="pdf-zoom",
+                        expected=saved_zoom["generation"], status=409)
+        layout_save(session, book_a, with_zoom(200), window="pdf-zoom", expected=0, status=409)
+        assert layout_get(session, window="pdf-zoom") == saved_zoom
+        floor = layout_save(session, book_a, with_zoom(-31), window="zoom-reset",
+                            expected=0, canonical=with_zoom(50))
+        ceiling = layout_save(session, book_a, with_zoom(900), window="zoom-reset",
+                              expected=floor["generation"], canonical=with_zoom(400))
+        assert layout_get(session, window="zoom-reset") == ceiling
+        cleared_zoom = layout_save(session, book_a, a, window="zoom-reset", expected=ceiling["generation"])
+
         winner = concurrent_profiles(session, book_a, tab_layout, {**tab_layout, "note": alternate})
         saved_a = layout_get(session, book=book_a)
         saved_b = layout_get(session, book=book_b)
@@ -309,6 +328,12 @@ def verify(args, root):
         base = sidecar.execute("SELECT layout FROM reading_layout WHERE window='older'").fetchone()[0]
         assert json.loads(base) == a  # base row is still readable by the previous host
         sidecar.execute("UPDATE reading_layout SET generation=generation+1 WHERE window='older'")
+        zoom_base = sidecar.execute("SELECT layout FROM reading_layout WHERE window='zoom-older'").fetchone()[0]
+        assert json.loads(zoom_base) == a  # no new field in the old host's JSON
+        sidecar.execute("UPDATE reading_layout SET generation=generation+1 WHERE window='zoom-older'")
+        assert not sidecar.execute(
+            "SELECT 1 FROM reading_pdf_zoom WHERE window='zoom-reset'").fetchone()
+
 
     with workbench(args.workbench, db, env) as second_session:
         assert second_session != session
@@ -323,13 +348,22 @@ def verify(args, root):
         assert layout_get(second_session, window="older")["layout"] == a
         assert layout_get(second_session, window="six") == legacy
         assert layout_get(second_session, window="wide") == wide
+        assert layout_get(second_session, window="pdf-zoom") == saved_zoom
+        assert layout_get(second_session, window="zoom-reset") == cleared_zoom
+        assert layout_get(second_session, window="zoom-older") == {
+            **zoom_older, "layout": a, "generation": zoom_older["generation"] + 1,
+        }
         apply(op="archive", id=note_a, rev=1, archived=True)
         assert layout_get(second_session, window="wide")["layout"] == {
             **a, "note": alternate, "tabs": [identifier for identifier in moved if identifier != note_a]
         }
         assert layout_get(second_session, window="tabs")["layout"] == {**a, "note": alternate}
         apply(op="archive", id=note_a, rev=2, archived=False)
-        apply(op="archive", id=pdf, rev=doc["rev"], archived=True)
+        apply(op="rename", id=pdf, rev=doc["rev"], title="new-version.pdf")
+        assert layout_get(second_session, window="pdf-zoom") == {
+            **saved_zoom, "layout": {**a, "pdf": None},
+        }
+        apply(op="archive", id=pdf, rev=doc["rev"] + 1, archived=True)
         archive_timeline = timeline()
         assert len(archive_timeline) > len(original_timeline)
         sanitized = layout_get(second_session, book=book_a)
@@ -342,8 +376,9 @@ def verify(args, root):
         isolated = layout_get(independent_session, book=book_a)
         assert isolated["layout"] is None, isolated
         assert layout_get(independent_session)["book"] is None
+        assert layout_get(independent_session, window="pdf-zoom", book=book_a)["layout"] is None
     print("PASS layout: session, stale write, notebook/window/profile isolation, concurrent writes, restart, "
-          "six/twelve tabs, reorder, overflow rejection, active fallback, old-host compatibility, unchanged events", flush=True)
+          "six/twelve tabs, fixed zoom and clamps, revision reset, old-host compatibility, unchanged events", flush=True)
 
     if args.backup:
         run("backup", backup)
@@ -357,6 +392,7 @@ def verify(args, root):
             isolated = layout_get(restored_session, book=book_a)
             assert isolated["layout"] is None, isolated
             assert layout_get(restored_session)["book"] is None
+            assert layout_get(restored_session, window="pdf-zoom", book=book_a)["layout"] is None
         print("PASS backup: database restores note content without importing local layout")
     else:
         print("NOT RUN: encrypted backup verification requires --backup and backup-enabled CLI")

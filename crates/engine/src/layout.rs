@@ -7,6 +7,12 @@ const APP_ID: i64 = 0x4745_574c; // GEWL, separate from the workspace database
 // Only IDs are persisted. Keep in sync with the Workbench tab strip.
 const MAX_TABS: usize = 12;
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
+const MIN_PDF_ZOOM: i64 = 50;
+const MAX_PDF_ZOOM: i64 = 400;
+
+fn pdf_zoom(percent: i64) -> i64 {
+    percent.clamp(MIN_PDF_ZOOM, MAX_PDF_ZOOM)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -40,6 +46,9 @@ struct PdfView {
     rev: i64,
     page: u32,
     whole_page: bool,
+    // Fixed multiplier of the fit-width baseline, omitted for automatic fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zoom_percent: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +124,9 @@ fn open_profile(path: &Path, write: bool) -> Result<Option<Connection>> {
         check(&tx, true)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS reading_tabs(
             book TEXT NOT NULL, window TEXT NOT NULL, generation INTEGER NOT NULL, tabs TEXT NOT NULL,
+            PRIMARY KEY(book,window)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS reading_pdf_zoom(
+            book TEXT NOT NULL, window TEXT NOT NULL, generation INTEGER NOT NULL, percent INTEGER NOT NULL,
             PRIMARY KEY(book,window)) WITHOUT ROWID;")?;
         tx.commit()?;
     } else {
@@ -150,6 +162,24 @@ fn saved(db: &Connection, book: Uuid, window: &str) -> Result<(i64, Option<Readi
                 if let Some(tabs) = tabs {
                     l.tabs = serde_json::from_str(&tabs)?;
                 }
+            }
+            if let Some(pdf) = layout.as_mut().and_then(|layout| layout.pdf.as_mut()) {
+                let has_zoom: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='reading_pdf_zoom' AND type='table')",
+                    [], |r| r.get(0),
+                )?;
+                pdf.zoom_percent = if has_zoom {
+                    db.query_row(
+                        "SELECT percent FROM reading_pdf_zoom WHERE book=? AND window=? AND generation=?
+                           AND typeof(percent)='integer'",
+                        params![book.to_string(), window, generation],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .map(pdf_zoom)
+                } else {
+                    None
+                };
             }
             Ok((generation, layout))
         }
@@ -310,18 +340,40 @@ impl Engine {
                 let generation = prev + 1;
                 // Base JSON remains readable by earlier hosts. Generation ties the
                 // extension to this write; an older host's later save drops stale tabs.
-                let mut base = layout.clone();
-                if let Some(l) = base.as_mut() {
-                    let tabs = std::mem::take(&mut l.tabs);
-                    if !tabs.is_empty() {
-                        tx.execute("INSERT INTO reading_tabs VALUES(?,?,?,?)
-                            ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,tabs=excluded.tabs",
-                            params![book.to_string(),window,generation,serde_json::to_string(&tabs)?])?;
+                let mut cleaned = layout.clone();
+                let percent = cleaned
+                    .as_mut()
+                    .and_then(|layout| layout.pdf.as_mut())
+                    .and_then(|pdf| {
+                        pdf.zoom_percent = pdf.zoom_percent.map(pdf_zoom);
+                        pdf.zoom_percent
+                    });
+                let mut base = cleaned.clone();
+                let tabs = if let Some(l) = base.as_mut() {
+                    if let Some(pdf) = l.pdf.as_mut() {
+                        pdf.zoom_percent = None;
                     }
-                }
-                if !layout.as_ref().is_some_and(|l| !l.tabs.is_empty()) {
+                    std::mem::take(&mut l.tabs)
+                } else {
+                    Vec::new()
+                };
+                if tabs.is_empty() {
                     tx.execute(
                         "DELETE FROM reading_tabs WHERE book=? AND window=?",
+                        params![book.to_string(), window],
+                    )?;
+                } else {
+                    tx.execute("INSERT INTO reading_tabs VALUES(?,?,?,?)
+                        ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,tabs=excluded.tabs",
+                        params![book.to_string(),window,generation,serde_json::to_string(&tabs)?])?;
+                }
+                if let Some(percent) = percent {
+                    tx.execute("INSERT INTO reading_pdf_zoom VALUES(?,?,?,?)
+                        ON CONFLICT(book,window) DO UPDATE SET generation=excluded.generation,percent=excluded.percent",
+                        params![book.to_string(),window,generation,percent])?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM reading_pdf_zoom WHERE book=? AND window=?",
                         params![book.to_string(), window],
                     )?;
                 }
@@ -334,7 +386,7 @@ impl Engine {
                 LayoutSnapshot {
                     book: Some(*book),
                     generation,
-                    layout: layout.clone(),
+                    layout: cleaned,
                 }
             }
         };

@@ -12,5 +12,5 @@
 - `cd clients/workbench && nsh build && tsc && nsh test`：
   单页、分屏、版本变更及异常降级，模拟网络，不是 Windows 真机验证。
 
-尚未保存页内偏移、任意倍率或 Markdown 光标选区。非首页恢复多一次受限
+此提交尚未保存页内偏移、任意倍率或 Markdown 光标选区。固定倍率的后续实现见 [G2-WS01](G2-WS01-pdf-zoom.md)。非首页恢复多一次受限
 `pdfinfo` 调用；不影响普通翻页。不宣称完整阅读现场已验收。

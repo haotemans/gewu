@@ -136,8 +136,29 @@ impl Snapshot<'_> {
     ) -> Result<()> {
         let id = id.parse()?;
         let mut output = staging(target)?;
-        // Keep the complete plaintext snapshot away from the destination (which
-        // may itself be a synced/export folder). Only the selected bytes leave.
+        self.with_verified(password, |db| {
+            gewu_storage::files::export_document(db, id, revision, &mut output)
+        })?;
+        output.as_file().sync_all()?;
+        output.persist_noclobber(target)?;
+        Ok(())
+    }
+
+    /// Return only metadata about this notebook. Never publish or modify a workspace.
+    pub fn preview_notebook(self, book: &str, password: &str) -> Result<serde_json::Value> {
+        let book = book.parse().map_err(|_| "expected notebook UUID")?;
+        self.with_verified(password, |db| {
+            gewu_storage::notebook_restore_preview(db, book)
+        })
+    }
+
+    fn with_verified<T>(
+        self,
+        password: &str,
+        read: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        // The complete plaintext snapshot must never go in an output or synced
+        // folder. Read only from a locally staged, verified snapshot.
         let mut builder = tempfile::Builder::new();
         builder.prefix("gewu-restore-");
         #[cfg(unix)]
@@ -151,17 +172,15 @@ impl Snapshot<'_> {
             Self::Full(file) => verified(file, &path, password)?,
             Self::Incremental(manifest) => incremental::verified(manifest, &path, password)?,
         };
-        {
+        let result = {
             let db = Connection::open_with_flags(
                 snapshot.path(),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?;
-            gewu_storage::files::export_document(&db, id, revision, &mut output)?;
-        }
+            read(&db)
+        };
         snapshot.close()?;
         scratch.close()?;
-        output.as_file().sync_all()?;
-        output.persist_noclobber(target)?;
-        Ok(())
+        result
     }
 }

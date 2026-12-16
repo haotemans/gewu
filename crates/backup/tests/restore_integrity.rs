@@ -86,6 +86,19 @@ fn authenticated_corrupt_workspaces_are_never_published() -> Result<()> {
             }
         }
         assert!(fs::read_dir(&out)?.next().is_none());
+        // Preview uses the same verification gate. It must not return any
+        // index when even an unrelated relationship has been damaged.
+        if reason == "broken foreign key" {
+            for snapshot in [Snapshot::Full(&archive), Snapshot::Incremental(manifest)] {
+                assert_eq!(
+                    snapshot
+                        .preview_notebook(BOOK, PASSWORD)
+                        .unwrap_err()
+                        .to_string(),
+                    reason
+                );
+            }
+        }
     }
     Ok(())
 }

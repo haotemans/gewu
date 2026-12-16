@@ -39,3 +39,7 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 
 - G2-AR01-NATIVE-REVIEW：`REVIEWED`。`7d827bb` + `4a05915` + `119c4bd`，独立复核原生宿主权限与可见的两步流程。主代理依次复跑 112 项全特性 Rust、Clippy/格式/依赖边界、TS 和 27 项 NSH 无窗口，CLI、个人服务器和打包桌面宿主的回归。Windows 实际原生请求头与 GUI 未测试。
 - Linux CI `cfac5bd4` 失败来自串行测试预检端口遇到 TIME_WAIT，不是审批业务断言。预检与 Linux Rust 监听器使用相同的地址重用方式，仍拒绝存活监听；已用合成 TCP 状态与实际 `test_engine.py` → `test_research_publication.py` 串行验证。等待远程重新验收。
+
+- G2-WS01-PDF-ZOOM：`REVIEWED`。主代理在当前桌面审批基础上合入 `a454780` 和 `595b473` 的测试树，112 项全特性 Rust、格式/Clippy/边界、TS/31 项 NSH 无窗口均通过；真实宿主的重启、窗口/设备、备份隔离、原件修订和 Poppler 精确引用回归通过。400% 右侧引文横向偏移和变换顺序由测试替身核对，不是实际 Windows 绘制、手势或像素验收。页内滚动续接仍开放。
+
+- G3-14-NOTEBOOK-PREVIEW：`REVIEWED`。提交 `316e9da` + `9c16f5b`；真实 CLI 区分缺权限、损坏、缺块与范围外依赖。独立复核真实认证全量输入在 100,000 条完整、100,001 条无半截输出地拒绝，原库/密文哈希不变；另逐一核对 13 类备份 CLI 参数路径的非 UTF-8 密码均不会进入错误输出。只读元数据预览，不是整本恢复，不是实际云盘或 Windows 实机。

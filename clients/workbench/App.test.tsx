@@ -221,7 +221,8 @@ test("practice replaces the dashboard and stays accessible with the sidebars hid
   await app.waitFor("新建对话");
 });
 
-function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0) {
+function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0,
+  zoomFixture?: { percent: number; writable?: boolean }) {
   const book = { id: "a", book: "a", title: "预存笔记本", kind: "book", rev: 1 };
   const file = { id: "f", book: "a", title: "paper.pdf", kind: "file", rev: 2 };
   const note = { id: "n", book: "a", title: "已存笔记", kind: "note", rev: 3 };
@@ -229,8 +230,11 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0) 
   const extra = Array.from({ length: extraCount }, (_, i) => ({
     ...note, id: "extra" + i, title: "分屏笔记 " + i,
   }));
-  const layout = { note: note.id as string | null, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62,
+  const layout = { note: note.id as string | null,
+    pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true,
+      ...(zoomFixture ? { zoom_percent: zoomFixture.percent } : {}) }, split: 0.62,
     ...(withTabs ? { tabs: [other.id, ...extra.map((d) => d.id), note.id] } : {}) };
+  let profile = layout, generation = 7;
   const requests: unknown[] = [];
   const pages: unknown[] = [];
   const launch = () => open("./App.tsx", {
@@ -244,7 +248,11 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0) 
       ["POST " + endpoint + "layout"]: ({ body }) => {
         const req = JSON.parse(body!);
         requests.push(req);
-        if (req.op === "get") return { body: { book: book.id, generation: 7, layout } };
+        if (req.op === "get") return { body: { book: book.id, generation, layout: profile } };
+        if (zoomFixture?.writable && req.expected === generation) {
+          profile = req.layout;
+          return { body: { book: book.id, generation: ++generation, layout: profile } };
+        }
         return { status: 409 }; // Another app window saved a newer generation.
       },
       ["POST " + endpoint + "snapshot"]: ({ body }) => ({
@@ -328,6 +336,47 @@ test("a newer PDF revision cannot receive a stale reading position", async () =>
   await app.waitFor("未能恢复 PDF，已打开笔记。");
   expect(pages).toEqual([]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
+});
+
+test("explicit PDF zoom resumes per saved layout and switching back to fit removes the override", async () => {
+  const { launch, requests, pages, layout } = savedReaderFixture(false, false, 0, { percent: 175, writable: true });
+  const app = await launch();
+  await app.waitFor("结束分屏");
+  await app.waitFor("适宽 175%");
+  expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
+  expect(requests).toEqual([{ op: "get", window: "main" }]);
+  await app.press("role:button[放大 PDF]");
+  await app.waitFor("适宽 200%");
+  expect(requests[1]).toEqual({
+    op: "save", book: "a", window: "main", expected: 7,
+    layout: { ...layout, pdf: { ...layout.pdf, zoom_percent: 200 } },
+  });
+  const reopened = await launch();
+  await reopened.waitFor("适宽 200%");
+  await reopened.press("适宽 200%");
+  await reopened.waitFor("整页");
+  expect(requests[3]).toEqual({
+    op: "save", book: "a", window: "main", expected: 8,
+    layout: { ...layout, pdf: { id: "f", rev: 2, page: 1, whole_page: false } },
+  });
+});
+
+test("explicit PDF zoom clamps without rewriting a restored single reader, and rejects stale revisions", async () => {
+  const single = savedReaderFixture(false, false, 0, { percent: 990, writable: true });
+  single.layout.note = null;
+  const app = await single.launch();
+  await app.waitFor("适宽 400%");
+  await app.press("role:button[放大 PDF]");
+  expect(single.requests).toEqual([{ op: "get", window: "main" }]);
+  await app.press("role:button[缩小 PDF]");
+  await app.waitFor("适宽 375%");
+  const stale = savedReaderFixture(false, false, 0, { percent: 220 });
+  stale.layout.pdf.rev--;
+  const outdated = await stale.launch();
+  await outdated.waitFor("未能恢复 PDF，已打开笔记。");
+  expect(outdated.count("适宽 220%")).toBe(0);
+  expect(stale.pages).toEqual([]);
+  expect(stale.requests).toEqual([{ op: "get", window: "main" }]);
 });
 
 test("append distinct PDF references without leaving the Markdown editor", async () => {

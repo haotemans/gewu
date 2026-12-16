@@ -1,43 +1,36 @@
 import { effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
 import type { Box, Page } from "./sdk";
+import { revealPdf } from "./pdfReveal";
 
 // All display coordinates are in the same top-down space as the text layer.
 export function Paper(props: {
   whole: boolean;
+  zoom?: number;
+  toggleZoom: () => void;
   locating: boolean;
   page: Page;
   highlights: Box[];
   pick: (index: number) => void;
 }) {
   let scroll: ScrollRef | undefined;
-  let zoomed = false;
   const w = signal(1),
     h = signal(1);
+  const fitWhole = () => props.whole && props.zoom === undefined;
+  const zoomScale = () => (props.zoom ?? 100) / 100;
   const scale = () =>
-    props.whole ? Math.min(w() / props.page.width, h() / props.page.height) : w() / props.page.width;
+    fitWhole() ? Math.min(w() / props.page.width, h() / props.page.height) : w() / props.page.width;
   // Scroll only on navigation or explicit citation jumps, never while selecting words.
   let lastPage: Page | undefined, lastFit: boolean | undefined;
   effect(() => {
     const p = props.page;
     if (!p) return;
     const target = props.locating ? props.highlights[0] : undefined;
-    const reset = lastPage !== p || lastFit !== props.whole;
+    const reset = lastPage !== p || lastFit !== fitWhole();
     lastPage = p;
-    lastFit = props.whole;
+    lastFit = fitWhole();
     if (!reset && !target) return;
-    const size = scale();
-    const viewport = h();
-    const timer = setTimeout(() => {
-      if (zoomed) {
-        scroll?.zoomTo({ scale: 1, x: 0, y: 0 });
-        zoomed = false;
-      }
-      scroll?.scrollTo({
-        x: 0,
-        y: target ? Math.max(0, target.top * size - viewport * 0.35) : 0,
-        animated: false,
-      });
-    }, 0);
+    const fit = scale(), zoom = zoomScale(), viewport = { width: w(), height: h() };
+    const timer = setTimeout(() => revealPdf(scroll, p, viewport, fit, zoom, target), 0);
     return () => clearTimeout(timer);
   });
   return (
@@ -57,8 +50,10 @@ export function Paper(props: {
     >
       <Scroll
         ref={scroll}
-        minimumZoomScale={1}
+        minimumZoomScale={0.5}
         maximumZoomScale={4}
+        zoomScale={zoomScale()}
+        bouncesZoom={false}
         centerContent
         style={{ width: w(), height: h() }}
       >
@@ -71,8 +66,7 @@ export function Paper(props: {
           }}
           onPress={(e) => {
             if (e.clickCount === 2) {
-              zoomed = !zoomed;
-              scroll?.zoomTo({ scale: zoomed ? 2 : 1, x: e.position.x, y: e.position.y });
+              props.toggleZoom();
               return;
             }
             const x = e.position.x / scale(),
