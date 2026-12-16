@@ -34,6 +34,10 @@ pub enum Query {
         start: usize,
         part_sha256: String,
     },
+    LiteratureDuplicates {
+        book: Uuid,
+        after: Option<(Uuid, usize)>,
+    },
     Literature {
         book: Option<Uuid>,
         #[serde(default)]
@@ -62,9 +66,21 @@ pub enum Query {
         max: f64,
         steps: usize,
     },
+    MathExperiment {
+        coefficients: Vec<f64>,
+        experiment: adaptive::MathExperiment,
+    },
     Context {
         book: Uuid,
         context: Context,
+    },
+    Memories {
+        book: Uuid,
+        after: Option<String>,
+    },
+    Memory {
+        book: Uuid,
+        name: String,
     },
     Thread {
         id: Uuid,
@@ -185,6 +201,10 @@ impl Engine {
                     &part_sha256,
                 )?
             }
+            LiteratureDuplicates { book, after } => {
+                active_book(db, book)?;
+                gewu_storage::views::literature_duplicates(db, book, after)?
+            }
             Literature { book, text, offset } => {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
@@ -211,16 +231,24 @@ impl Engine {
                 max,
                 steps,
             } => adaptive::plot(coefficients, min, max, steps)?,
+            MathExperiment {
+                coefficients,
+                experiment,
+            } => experiment.run(&coefficients)?,
             Context { book, context } => {
-                active_book(db, book)?;
+                let tx = db.unchecked_transaction()?;
+                active_book(&tx, book)?;
                 let evidence = gewu_context::assemble(
-                    db,
+                    &tx,
                     book,
                     &context,
-                    library::settings(db, Some(book))?.context_chars,
+                    library::settings(&tx, Some(book))?.context_chars,
                 )?;
+                tx.commit()?;
                 json!({"digest":digest(&serde_json::to_vec(&evidence)?),"evidence":evidence})
             }
+            Memories { book, after } => memory::list(db, book, after)?,
+            Memory { book, name } => memory::inspect(db, book, &name)?,
             Thread { id } => gewu_context::thread(db, id)?,
             Rank {
                 book,

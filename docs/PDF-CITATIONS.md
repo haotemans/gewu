@@ -32,3 +32,13 @@ CLI 可使用 gewu-engine DB pdf-page SOURCE INDEX，或将同一份引用请求
 cargo build -p gewu-cli --locked
 python3 -B scripts/test_reader.py target/debug/gewu-engine
 ```
+
+### 重开上次阅读现场
+
+单页和分屏恢复时，工作台在 `POST /ui/page` 的 `{id, index}` 旁附加
+`restore: {book, rev}`。仅在该笔记本、文件版本仍有效时，才允许将
+超出实际页数的旧页码收敛到末页。返回的 `index` 和选区 `token` 均对应
+实际显示页。恢复不改写布局、正文或历史；归档、移动、版本变化或
+渲染失败均不跳到其他页面。普通翻页、引用跳转与保存引用不传
+`restore`，越界仍失败。可用 `scripts/test_workbench_citations.py`
+对本机宿主与 Poppler 执行回归。

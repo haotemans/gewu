@@ -9,6 +9,15 @@ pub struct Page {
     pub layout: Value,
 }
 
+fn page_count(info: &str) -> Result<u32> {
+    let mut counts = info.lines().filter_map(|s| s.strip_prefix("Pages:"));
+    let count = counts.next().ok_or("missing page count")?.trim().parse()?;
+    if count == 0 || counts.next().is_some() {
+        return Err("invalid PDF page count".into());
+    }
+    Ok(count)
+}
+
 fn geometry(xml: &str, info: &str) -> Result<Value> {
     let xml = xml
         .split_once("<doc>")
@@ -31,12 +40,7 @@ fn geometry(xml: &str, info: &str) -> Result<Value> {
     if w <= 0.0 || h <= 0.0 || !(0.05..=20.).contains(&(w / h)) {
         return Err("unsupported page dimensions".into());
     }
-    let pages: u32 = info
-        .lines()
-        .find_map(|s| s.strip_prefix("Pages:"))
-        .ok_or("missing page count")?
-        .trim()
-        .parse()?;
+    let pages = page_count(info)?;
     let attr = |key: &str| {
         info.lines()
             .filter(|s| s.starts_with("Page "))
@@ -135,12 +139,28 @@ fn tool(name: &str) -> Command {
 
 impl Page {
     pub fn load(data: &[u8], index: u32) -> Result<Self> {
+        Self::open(data, index, false)
+    }
+
+    /// Recover a saved position only. Never clamp explicit page or citation requests.
+    pub fn resume(data: &[u8], index: u32) -> Result<Self> {
+        Self::open(data, index, true)
+    }
+
+    fn open(data: &[u8], mut index: u32, resume: bool) -> Result<Self> {
         if !data.starts_with(b"%PDF-") {
             return Err("PDF required".into());
         }
         let root = tempfile::tempdir()?;
         let path = root.path().join("source.pdf");
         std::fs::write(&path, data)?;
+        // pdfinfo rejects an out-of-range -f, so probe the count on the same
+        // immutable file first. Never use an arbitrary rendering error as a
+        // signal to replace the requested page with another one.
+        if resume && index > 0 {
+            let info = output(tool("pdfinfo").arg(&path))?;
+            index = index.min(page_count(&info)? - 1);
+        }
         let number = index.checked_add(1).ok_or("bad page")?.to_string();
         let range = ["-f", &number, "-l", &number];
         let info = output(tool("pdfinfo").args(range).arg("-box").arg(&path))?;
@@ -191,6 +211,14 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_ambiguous_or_empty_page_counts() {
+        for info in ["", "Pages: 0", "Pages: -3", "Pages: 4\nPages: 9"] {
+            assert!(page_count(info).is_err());
+        }
+        assert_eq!(page_count("Pages:    3").unwrap(), 3);
+    }
+
     #[test]
     fn text_layer_preserves_offsets_and_rejects_mismatched_boxes() -> Result<()> {
         let xml = r#"<doc><page width="200" height="300"><line><word xMin="12" xMax="40" yMin="5" yMax="19">a &amp; b</word></line></page></doc>"#;

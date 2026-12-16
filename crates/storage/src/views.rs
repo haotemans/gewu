@@ -94,6 +94,9 @@ pub fn graph(db: &Connection, book: Uuid) -> Result<Value> {
     Ok(json!({"nodes":nodes,"edges":edges}))
 }
 
+mod duplicates;
+pub use duplicates::literature_duplicates;
+
 pub fn literature(
     db: &Connection,
     book: Option<Uuid>,

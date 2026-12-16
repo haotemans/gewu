@@ -7,6 +7,7 @@ No real model keys, desktop window or user database are needed.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.client
 import json
@@ -17,7 +18,7 @@ from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Barrier, Thread
 from uuid import uuid4
 
 sys.dont_write_bytecode = True
@@ -158,6 +159,39 @@ def layout_save(session, book, value, *, window="main", expected, status=200):
     return data
 
 
+def concurrent_profiles(session, book, first, second):
+    """Two windows may save the same book; one shared generation has only one winner."""
+    scopes = ("study-A_2", "x" * 64)
+    drafts = (first, second)
+    headers = credentials(session)
+    for invalid in ("", "x" * 65, "../bad", "two names"):
+        expect("layout", dict(op="get", window=invalid), headers, 409)
+        layout_save(session, book, first, window=invalid, expected=0, status=409)
+
+    start = Barrier(2, timeout=5)
+
+    def save(window, expected, value):
+        start.wait()
+        return request("layout", dict(op="save", window=window, book=book,
+                                     expected=expected, layout=value), headers)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        separate = [pool.submit(save, name, 0, value) for name, value in zip(scopes, drafts)]
+        for name, value, future in zip(scopes, drafts, separate):
+            code, body = future.result()
+            assert code == 200, (code, body)
+            assert layout_get(session, window=name) == json.loads(body) == {
+                "book": book, "generation": 1, "layout": value,
+            }
+        shared = [pool.submit(save, scopes[0], 1, value) for value in drafts]
+        codes = [future.result()[0] for future in shared]
+        assert sorted(codes) == [200, 409], codes
+        winner = layout_get(session, window=scopes[0])
+        assert winner == {"book": book, "generation": 2, "layout": drafts[codes.index(200)]}
+        assert layout_get(session, window=scopes[1])["layout"] == second
+    return winner
+
+
 def verify(args, root):
     env = profile(root / "profile")
     db_dir = root / "workspace"
@@ -250,6 +284,7 @@ def verify(args, root):
                     expected=full["generation"], status=409)
         assert layout_get(session, window="wide") == wide
 
+        winner = concurrent_profiles(session, book_a, tab_layout, {**tab_layout, "note": alternate})
         saved_a = layout_get(session, book=book_a)
         saved_b = layout_get(session, book=book_b)
         saved_secondary = layout_get(session, window="secondary")
@@ -281,6 +316,7 @@ def verify(args, root):
         assert layout_get(second_session) == saved_b
         assert layout_get(second_session, book=book_a) == saved_a
         assert layout_get(second_session, window="secondary") == saved_secondary
+        assert layout_get(second_session, window="study-A_2") == winner
         assert timeline() == original_timeline
 
         assert layout_get(second_session, window="tabs") == saved_tabs
@@ -306,7 +342,7 @@ def verify(args, root):
         isolated = layout_get(independent_session, book=book_a)
         assert isolated["layout"] is None, isolated
         assert layout_get(independent_session)["book"] is None
-    print("PASS layout: session, stale write, notebook/window/profile isolation, restart, "
+    print("PASS layout: session, stale write, notebook/window/profile isolation, concurrent writes, restart, "
           "six/twelve tabs, reorder, overflow rejection, active fallback, old-host compatibility, unchanged events", flush=True)
 
     if args.backup:

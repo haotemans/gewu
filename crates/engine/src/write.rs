@@ -289,14 +289,12 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
             library::change_goal(db, key, book, None, Some(expected))?
         }
         Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
-        Remember { book, name, body } => {
-            active_book(db, book)?;
-            db.execute(
-                "INSERT INTO preference_changes VALUES(?,?,?)",
-                params![book.to_string(), name, key.to_string()],
-            )?;
-            gewu_context::remember(db, book, name, body)?
-        }
+        ForgetMemory {
+            book,
+            name,
+            version,
+        } => memory::change(db, key, book, name, None, Some(&version))?,
+        Remember { book, name, body } => memory::change(db, key, book, name, body, None)?,
         Embed {
             item,
             model,

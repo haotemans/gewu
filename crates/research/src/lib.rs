@@ -1,4 +1,6 @@
 //! Read-only document extraction. No macros, embedded programs or remote links run.
+mod docx;
+
 use biblatex::{Bibliography, ChunksExt};
 use serde_json::{Value, json};
 use std::{
@@ -142,6 +144,9 @@ fn office(data: &[u8], ext: &str) -> Result<Vec<Part>> {
         remaining = remaining
             .checked_sub(xml.len())
             .ok_or("oversize Office XML")?;
+        if ext == "docx" {
+            return docx::paragraphs(&xml);
+        }
         let doc = roxmltree::Document::parse(&xml)?;
         let elements = |tag: &'static str| doc.descendants().filter(move |x| x.has_tag_name(tag));
         let text = |node: roxmltree::Node| {
@@ -151,11 +156,6 @@ fn office(data: &[u8], ext: &str) -> Result<Vec<Part>> {
                 .collect::<String>()
         };
         match ext {
-            "docx" => {
-                for (i, p) in elements("p").enumerate() {
-                    parts.push(part(format!("Paragraph {}", i + 1), text(p)))
-                }
-            }
             "pptx" => parts.push(part(
                 format!("Slide {n}"),
                 elements("p").map(text).collect::<Vec<_>>().join("\n"),

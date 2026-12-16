@@ -103,6 +103,7 @@ fn main() -> Result<()> {
             | "similar"
             | "cancel"
             | "mcp"
+            | "tool"
             | "media"
             | "watch"
             | "vault"
@@ -150,7 +151,16 @@ fn main() -> Result<()> {
             engine.merge_snapshot(manifest.as_ref(), &std::env::var("GEWU_BACKUP_PASSWORD")?)?
         }
         #[cfg(feature = "mcp")]
-        ("mcp", [book]) => return mcp::serve(&engine, book.parse()?),
+        ("mcp", [book]) => return mcp::serve(&engine, book.parse()?, "search,read_note,schedule"),
+        #[cfg(feature = "mcp")]
+        ("mcp", [book, flag, allow]) if flag == "--tools" => {
+            return mcp::serve(&engine, book.parse()?, allow);
+        }
+        #[cfg(feature = "mcp")]
+        ("tool", [book, flag, allow]) if flag == "--tools" => {
+            mcp::once(&engine, book.parse()?, allow)?
+        }
+
         #[cfg(feature = "media")]
         ("media", [id, voice, target]) => {
             return media::render(&engine, id.parse()?, voice, target.as_ref());

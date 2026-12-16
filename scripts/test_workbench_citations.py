@@ -26,7 +26,7 @@ def verify(args, root):
         })
     source = root / "duplicate.pdf"
     make_pdf(source, repeated=True)
-    cli(args.engine, db, env, "import", fresh(), pdf, book, source.name, source)
+    file = cli(args.engine, db, env, "import", fresh(), pdf, book, source.name, source)
     draft = "标题\n\n论文笔记😀：保留未提交的修改。"
     links = [fresh(), fresh()]
 
@@ -41,6 +41,17 @@ def verify(args, root):
                                         copy=False, book=book), headers)
         assert head["rev"] == 2
         page = expect("page", dict(id=pdf, index=0), headers)
+        restore = dict(book=book, rev=file["rev"])
+        assert expect("page", dict(id=pdf, index=0, restore=restore), headers) == page
+        last = expect("page", dict(id=pdf, index=1), headers)
+        resumed = expect("page", dict(id=pdf, index=99, restore=restore), headers)
+        assert resumed == last and resumed["index"] == 1 and resumed["pages"] == 2
+        assert resumed["token"] != page["token"]
+        expect("page", dict(id=pdf, index=99), headers, 409)
+        for invalid in [None, {}, dict(restore, rev=file["rev"] + 1), dict(restore, book=fresh())]:
+            expect("page", dict(id=pdf, index=99, restore=invalid), headers, 409)
+        expect("cite", dict(source=pdf, index=99, token=last["token"], first=0,
+                            last=1, note=note, rev=2, request=fresh()), headers, 409)
         count = len(QUOTE.split())
         assert len(page["words"]) == 2 * count
         for i, link in enumerate(links):
@@ -103,6 +114,7 @@ def verify(args, root):
     with workbench(args.workbench, db, env) as token:
         assert query("get", token, id=note) == current
         assert [x["rev"] for x in query("history", token, id=note)] == list(range(8, 0, -1))
+    print("PASS PDF resume: physical page cap, version/book pin, strict page and citation bounds")
     print("PASS paired citations: save draft, separate same-page locations, replay, restart, read-only jump")
     print("PASS note history: read-only compare, new restore revision, stale-write rejection, intact drafts and citation anchors")
 

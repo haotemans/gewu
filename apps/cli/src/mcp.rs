@@ -1,40 +1,29 @@
 //! Notebook-scoped MCP server, newline-delimited JSON-RPC over stdio.
-use gewu_engine::{Engine, Query, Result, Uuid};
+use gewu_engine::{Engine, Result, Uuid, read_tools::ReadTools};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
-fn call(engine: &Engine, book: Uuid, args: &Value) -> Result<Value> {
-    let input = &args["arguments"];
-    let parent = engine.query(Query::Get {
-        id: book,
-        version: None,
-    })?;
-    if parent["archived"] != false || parent["content"]["kind"] != "book" {
-        return Err("inactive scope".into());
-    }
-    match args["name"].as_str() {
-        Some("search") => engine.query(Query::Search {
-            book: Some(book),
-            text: input["text"].as_str().ok_or("expected text")?.into(),
-            archived: false,
-            after: None,
-        }),
-        Some("read_note") => {
-            let id = input["id"].as_str().ok_or("expected UUID")?.parse()?;
-            let d = engine.find_note(id)?.ok_or("not found")?;
-            if d.book != book || d.archived {
-                return Err("outside scope".into());
-            }
-            Ok(json!(d))
-        }
-        Some("schedule") => engine.query(Query::Schedule { book: Some(book) }),
-        _ => Err("unknown tool".into()),
-    }
+fn audit(event: Value) -> Result<()> {
+    writeln!(io::stderr().lock(), "{event}")?;
+    Ok(())
 }
-fn tool(name: &str, description: &str, fields: Value, required: Value) -> Value {
-    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":true}})
+
+pub fn once(engine: &Engine, book: Uuid, allow: &str) -> Result<Value> {
+    let tools = ReadTools::new(book, allow)?;
+    let mut input = vec![];
+    io::stdin()
+        .lock()
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > 1024 * 1024 {
+        return Err("MCP request too large".into());
+    }
+    let args = serde_json::from_slice(&input).map_err(|_| "invalid tool request")?;
+    tools.call(engine, &args, audit)
 }
-pub fn serve(engine: &Engine, book: Uuid) -> Result<()> {
+
+pub fn serve(engine: &Engine, book: Uuid, allow: &str) -> Result<()> {
+    let tools = ReadTools::new(book, allow)?;
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
     let mut ready = false;
@@ -71,13 +60,9 @@ pub fn serve(engine: &Engine, book: Uuid) -> Result<()> {
                 )
             }
             Some("ping") => Some(json!({})),
-            Some("tools/list") if ready => Some(json!({"tools":[
-                tool("search","Search this notebook",json!({"text":{"type":"string"}}),json!(["text"])),
-                tool("read_note","Read active Markdown in this notebook",json!({"id":{"type":"string"}}),json!(["id"])),
-                tool("schedule","List current learning steps",json!({}),json!([]))
-            ]})),
+            Some("tools/list") if ready => Some(json!({"tools":tools.list()})),
             Some("tools/call") if ready => {
-                let response = call(engine, book, &req["params"]);
+                let response = tools.call(engine, &req["params"], audit);
                 let ok = response.is_ok();
                 let text = response
                     .map(|v| v.to_string())

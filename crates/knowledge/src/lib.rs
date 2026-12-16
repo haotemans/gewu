@@ -14,26 +14,54 @@ pub fn key(title: &str) -> String {
 }
 
 pub fn references(markdown: &str) -> impl Iterator<Item = Reference> + '_ {
+    occurrences(markdown).map(|o| o.reference)
+}
+
+/// A source span, not rendered HTML. Alias text retains whitespace and Markdown.
+pub struct Occurrence<'a> {
+    pub reference: Reference,
+    pub end: usize,
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
+pub fn occurrences(markdown: &str) -> impl Iterator<Item = Occurrence<'_>> {
     Parser::new_ext(markdown, Options::ENABLE_WIKILINKS)
         .into_offset_iter()
         .filter_map(|(event, range)| {
-            let Event::Start(Tag::Link {
-                link_type: LinkType::WikiLink { .. },
-                dest_url,
-                ..
-            }) = event
-            else {
-                return None;
+            // Embeds are references only: do not open files or expand their contents.
+            let (dest_url, embed) = match event {
+                Event::Start(Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                }) => (dest_url, false),
+                Event::Start(Tag::Image {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                }) => (dest_url, true),
+                _ => return None,
             };
+            let alias = markdown
+                .get(range.clone())?
+                .strip_suffix("]]")?
+                .split_once('|')
+                .map(|(_, alias)| alias);
             let (name, heading) = match dest_url.split_once('#') {
                 Some((name, heading)) => (name, Some(heading.trim().to_owned())),
                 None => (dest_url.as_ref(), None),
             };
             let target = key(name);
-            (!target.is_empty()).then_some(Reference {
-                offset: range.start,
-                target,
-                heading,
+            (!target.is_empty()).then_some(Occurrence {
+                end: range.end,
+                alias,
+                embed,
+                reference: Reference {
+                    offset: range.start,
+                    target,
+                    heading,
+                },
             })
         })
 }
@@ -53,4 +81,22 @@ fn markdown_aware() {
         }
     );
     assert_eq!(refs[1].target, "微分");
+}
+
+#[test]
+fn transclusions_and_raw_aliases() {
+    let md = "参见 ![[基础.MD#^abc| **定义**|更多 ]] 和 [[基础|]] 与 [[基础]]\n\n![正常图片](example.png) `![[忽略]]`\n\n~~~\n![[忽略]]\n~~~";
+    let refs: Vec<_> = occurrences(md).collect();
+    assert_eq!(refs.len(), 3);
+    assert!(refs[0].embed);
+    assert_eq!(
+        &md[refs[0].reference.offset..refs[0].end],
+        "![[基础.MD#^abc| **定义**|更多 ]]"
+    );
+    assert_eq!(refs[0].reference.target, "基础");
+    assert_eq!(refs[0].reference.heading.as_deref(), Some("^abc"));
+    assert_eq!(refs[0].alias, Some(" **定义**|更多 "));
+    assert_eq!(refs[1].alias, Some(""));
+    assert_eq!(refs[2].alias, None);
+    assert!(!refs[1].embed && !refs[2].embed);
 }

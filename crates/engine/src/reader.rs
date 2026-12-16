@@ -60,13 +60,21 @@ fn selection(layout: &Value, first: usize, last: usize) -> Result<PdfSelection> 
 }
 
 impl Engine {
-    fn layout(&self, id: Uuid, index: u32) -> Result<Page> {
+    fn layout(&self, id: Uuid, index: u32, restore: Option<(Uuid, i64)>) -> Result<Page> {
         let doc = document(&self.db, id, None)?;
         active_book(&self.db, doc.book)?;
         if doc.archived {
             return Err("archived source".into());
         }
-        let mut page = Page::load(&read::bytes(&self.db, &doc)?, index)?;
+        if restore.is_some_and(|expected| expected != (doc.book, doc.rev)) {
+            return Err("PDF reading position is stale".into());
+        }
+        let data = read::bytes(&self.db, &doc)?;
+        let mut page = if restore.is_some() {
+            Page::resume(&data, index)?
+        } else {
+            Page::load(&data, index)?
+        };
         let token = digest(&serde_json::to_vec(&(
             doc.id,
             doc.rev,
@@ -77,10 +85,21 @@ impl Engine {
         Ok(page)
     }
     pub fn pdf_page(&self, id: Uuid, index: u32) -> Result<Value> {
-        self.layout(id, index)?.render()
+        self.layout(id, index, None)?.render()
+    }
+    /// Restore a local position pinned to a book and file revision. Rendering
+    /// runs outside a write lock; check again before returning the page.
+    pub fn resume_pdf(&self, id: Uuid, index: u32, book: Uuid, rev: i64) -> Result<Value> {
+        let page = self.layout(id, index, Some((book, rev)))?.render()?;
+        let head = document(&self.db, id, None)?;
+        active_book(&self.db, book)?;
+        if head.archived || (head.book, head.rev) != (book, rev) {
+            return Err("PDF changed while rendering".into());
+        }
+        Ok(page)
     }
     pub fn cite_range(&mut self, range: PageRange) -> Result<Value> {
-        let page = self.layout(range.source, range.index)?;
+        let page = self.layout(range.source, range.index, None)?;
         if page.layout["token"] != range.token {
             return Err("page changed; select again".into());
         }

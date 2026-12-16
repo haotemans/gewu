@@ -1,4 +1,6 @@
 """Linux smoke test. All drive programs are isolated fixtures, never real accounts."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -182,11 +184,40 @@ with tempfile.TemporaryDirectory() as tmp:
         file_id = str(uuid4())
         run(ENGINE, peer, "import", str(uuid4()), file_id, book, "large", large)
         run(ENGINE, peer, "import", str(uuid4()), str(uuid4()), private, "private", large)
-        assert collection("files")["uploaded"] == 1
+        # Stop after two v1 requests, then reconnect with a different process.
+        # Only the first chunk (probe) and the final tail need to be resent.
+        raw = large.read_bytes()
+        chunk = 512 * 1024
+        entry = dict(origin=file_id, local=file_id, title="large", size=len(raw),
+                     hash=hashlib.sha256(raw).hexdigest())
+
+        def stage(offset, key):
+            body = dict(op="write", book=book, kind="files", entry=entry, offset=offset,
+                        data=base64.b64encode(raw[offset:offset + chunk]).decode())
+            request = urllib.request.Request("http://127.0.0.1:8790/v1/collection",
+                data=json.dumps(body).encode(),
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            with client.open(request, timeout=5) as response:
+                return json.load(response)
+
+        assert stage(0, token) == {"next": chunk}
+        assert stage(chunk, token) == {"next": 2 * chunk}
+        assert stage(chunk, token) == {"next": 2 * chunk}  # lost ACK
+        try:
+            stage(0, limited)
+            raise AssertionError("progress credential accessed upload checkpoint")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+        assert not any(d["id"] == file_id for d in documents(db))
+        assert stage(0, token) == {"next": chunk, "resume": {
+            "offset": 2 * chunk, "sha256": hashlib.sha256(raw[:2 * chunk]).hexdigest()}}
+        result = collection("files")
+        assert result["uploaded"] == 1 and result["resumed_bytes"] == chunk
         assert len([d for d in documents(db) if d["title"].startswith("chat")]) == 1
         out = root / "downloaded.bin"
         run(ENGINE, db, "export",file_id,out)
         assert out.read_bytes()==large.read_bytes()
+        print("PASS: authenticated interrupted collection upload resumes after digest check")
         empty = root / "empty"
         empty.touch()
         empty_id = str(uuid4())

@@ -68,10 +68,18 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
         "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
         "page" => {
             let args: Value = serde_json::from_slice(&body)?;
-            engine.pdf_page(
-                serde_json::from_value(args["id"].clone())?,
-                serde_json::from_value(args["index"].clone())?,
-            )
+            let id = serde_json::from_value(args["id"].clone())?;
+            let index = serde_json::from_value(args["index"].clone())?;
+            if let Some(restore) = args.get("restore") {
+                engine.resume_pdf(
+                    id,
+                    index,
+                    serde_json::from_value(restore["book"].clone())?,
+                    serde_json::from_value(restore["rev"].clone())?,
+                )
+            } else {
+                engine.pdf_page(id, index)
+            }
         }
         "cite" => engine.cite_range(serde_json::from_slice(&body)?),
         "query" => engine.query(serde_json::from_slice(&body)?),

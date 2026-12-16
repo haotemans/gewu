@@ -229,7 +229,7 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0) 
   const extra = Array.from({ length: extraCount }, (_, i) => ({
     ...note, id: "extra" + i, title: "分屏笔记 " + i,
   }));
-  const layout = { note: note.id, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62,
+  const layout = { note: note.id as string | null, pdf: { id: file.id, rev: file.rev, page: 1, whole_page: true }, split: 0.62,
     ...(withTabs ? { tabs: [other.id, ...extra.map((d) => d.id), note.id] } : {}) };
   const requests: unknown[] = [];
   const pages: unknown[] = [];
@@ -267,7 +267,8 @@ function savedReaderFixture(pdfFails = false, withTabs = false, extraCount = 0) 
         pages.push(req);
         if (pdfFails) return { status: 409 };
         return {
-          body: { index: req.index, pages: 3, width: 612, height: 792, rotation: 0, words: [], src: "" },
+          body: { index: req.restore ? Math.min(req.index, 2) : req.index,
+            pages: 3, width: 612, height: 792, rotation: 0, words: [], src: "" },
         };
       },
     },
@@ -281,7 +282,7 @@ test("reload a saved split and don't overwrite a newer layout from another windo
   await app.waitFor("结束分屏");
   await app.waitFor("2 / 3");
   expect(app.texts()).toContain("已存笔记");
-  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
 
   await app.press("适宽");
@@ -306,7 +307,26 @@ test("a saved PDF that cannot render leaves the note open without changing the p
   await app.waitFor("未能恢复 PDF，已打开笔记。");
   expect(app.texts()).toContain("已存笔记");
   expect(app.texts().includes("结束分屏")).toBe(false);
-  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
+  expect(requests).toEqual([{ op: "get", window: "main" }]);
+});
+
+test("single PDF resumes at the actual last page without writing the profile", async () => {
+  const { launch, requests, pages, layout } = savedReaderFixture();
+  layout.note = null;
+  layout.pdf.page = 99;
+  const app = await launch();
+  await app.waitFor("3 / 3");
+  expect(pages).toEqual([{ id: "f", index: 99, restore: { book: "a", rev: 2 } }]);
+  expect(requests).toEqual([{ op: "get", window: "main" }]);
+});
+
+test("a newer PDF revision cannot receive a stale reading position", async () => {
+  const { launch, requests, pages, layout } = savedReaderFixture();
+  layout.pdf.rev--;
+  const app = await launch();
+  await app.waitFor("未能恢复 PDF，已打开笔记。");
+  expect(pages).toEqual([]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
 });
 
@@ -573,7 +593,7 @@ test("a twelve-tab strip reveals the last tab and reorders without replacing a d
     { op: "save", window: "main", book: "a", expected: 7, layout: { ...layout, tabs: reordered } },
   ]);
   expect(app.value("id:note-editor")).toBe("已保存正文保留草稿");
-  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
   await app.press("label:关闭标签：已存笔记");
   await app.waitFor("请先保存或放弃编辑");
   expect(app.value("id:note-editor")).toBe("已保存正文保留草稿");
@@ -603,7 +623,7 @@ test("restore saved tabs and keep the PDF page and dirty draft when switching", 
   await app.waitFor("另一篇笔记");
   await app.waitFor("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
   expect(app.texts()).toContain("2 / 3");
-  expect(pages).toEqual([{ id: "f", index: 1 }]);
+  expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
   expect(requests).toEqual([
     { op: "get", window: "main" },
     { op: "save", window: "main", book: "a", expected: 7, layout: { ...layout, note: "next" } },

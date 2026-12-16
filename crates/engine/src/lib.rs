@@ -19,10 +19,12 @@ pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
 pub mod layout;
 mod library;
+mod memory;
 mod recovery;
 pub use library::Settings;
 pub use recovery::Checkpoint;
 mod read;
+pub mod read_tools;
 mod reader;
 pub use reader::PageRange;
 mod write;
@@ -51,6 +53,11 @@ pub enum Command {
     Submit {
         activity: Uuid,
         reply: Value,
+    },
+    ForgetMemory {
+        book: Uuid,
+        name: String,
+        version: String,
     },
     Remember {
         book: Uuid,

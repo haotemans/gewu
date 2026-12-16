@@ -58,6 +58,7 @@ jobs:
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           sh scripts/check-backend.sh
           "$RUNNER_TEMP/formats/bin/python" scripts/test_formats.py target/debug/gewu-engine
+          "$RUNNER_TEMP/formats/bin/python" scripts/test_docx_flow.py target/debug/gewu-engine
           python3 scripts/test_writer_contention.py target/debug/gewu-engine
       - name: Migrate a real v1 database from a separate build
         run: |

@@ -109,11 +109,11 @@ export function run<T>(command: object, request = crypto.randomUUID()): Promise<
   return post<T>("run", { request, command });
 }
 // Book omission asks for the most recently saved reader, not the last UI route.
-async function layoutRequest(body: object): Promise<ReadingLayoutState> {
+async function layoutRequest(window: string, body: object): Promise<ReadingLayoutState> {
   const cancel = new AbortController();
   const timeout = setTimeout(() => cancel.abort(), 2500);
   try {
-    return await post<ReadingLayoutState>("layout", { window: "main", ...body }, undefined, cancel.signal);
+    return await post<ReadingLayoutState>("layout", { window, ...body }, undefined, cancel.signal);
   } finally {
     clearTimeout(timeout);
   }
@@ -125,9 +125,9 @@ export const api = {
       ? { op: "clear_learning_goal", book, expected }
       : { op: "set_learning_goal", book, goal, expected }),
   learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
-  readingLayout: (book?: string) => layoutRequest({ op: "get", book }),
-  saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null) =>
-    layoutRequest({ op: "save", book, expected, layout }),
+  readingLayout: (book?: string, window = "main") => layoutRequest(window, { op: "get", book }),
+  saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null, window = "main") =>
+    layoutRequest(window, { op: "save", book, expected, layout }),
   async status() {
     const status = await post<Config>("status", {});
     session = status.session;
@@ -206,6 +206,8 @@ export type Citation = {
 export type Location = { page_index: number; quote: string; rects: Box[] };
 export const reader = {
   page: (id: string, index: number) => post<Page>("page", { id, index }),
+  resumePage: ({ id, book, rev }: Doc, index: number) =>
+    post<Page>("page", { id, index, restore: { book, rev } }),
   links: (id: string) => query<Citation[]>("links", { id }),
   resolve: (link: string) => query<Location>("resolve", { link }),
   cite: (source: string, page: Page, first: number, last: number, note: Doc, request: string) =>

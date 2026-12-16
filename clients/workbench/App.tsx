@@ -342,6 +342,8 @@ function App() {
   }
   function closeEditor() {
     safe(async () => {
+      // Leaving settings is not an instruction to delete the active window layout.
+      const preserveLayout = mode() === "工作空间设置";
       publishing.set(true);
       clearTimer();
       try {
@@ -352,7 +354,7 @@ function App() {
         page.set(undefined);
         parent.set(undefined);
         mode.set("");
-        rememberReader();
+        if (!preserveLayout) rememberReader();
       } finally {
         publishing.set(false);
       }
@@ -534,12 +536,27 @@ function App() {
       }
     });
   }
-  function change(d?: Doc) {
+  // A profile belongs to this App instance, not the shared host/session.
+  const readerWindow = signal("main"), windowInput = signal("");
+  function change(d?: Doc, targetWindow?: string) {
     if (!leave()) return;
+    if (targetWindow !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(targetWindow)) {
+      error.set("窗口名限 1 至 64 个英文字母、数字、短横线或下划线");
+      return;
+    }
     safe(async () => {
       // Flush an explicitly adjusted split while it still belongs to this book.
       if (pendingReader !== undefined) rememberReader();
       await writeReader;
+      // Read before detaching. A failed lookup must never turn a new window
+      // into a writer of the previous window's layout (or vice versa).
+      let profile: ReadingLayoutState | undefined;
+      if (targetWindow !== undefined) {
+        profile = await api.readingLayout(undefined, targetWindow);
+        if (stop.signal.aborted) return;
+        d = books().find((b) => b.id === profile?.book);
+        readerWindow.set(targetWindow);
+      }
       detachReaderProfile();
       book.set(d);
       mode.set("");
@@ -551,7 +568,7 @@ function App() {
       note.set(undefined);
       clearReader();
       await refresh(true);
-      if (d && scope() === d.id) await resumeReader(d.id);
+      if (d && scope() === d.id) await resumeReader(d.id, true, profile);
     });
   }
   safe(async () => {
@@ -630,7 +647,7 @@ function App() {
   function rememberReader(delay = 0) {
     const state = readerProfile;
     if (!state?.book || scope() !== state.book || stop.signal.aborted) return;
-    const bookID = state.book;
+    const bookID = state.book, windowID = readerWindow();
     const current = mode() === "阅读" && note()?.book === bookID ? note() : undefined;
     const file = current && page() ? pinned() ?? current : undefined;
     const p = page();
@@ -650,13 +667,13 @@ function App() {
     const queue = () => {
       pendingReader = undefined;
       const ownsScope = () =>
-        readerProfile === state && scope() === bookID && !stop.signal.aborted;
+        readerProfile === state && scope() === bookID && readerWindow() === windowID && !stop.signal.aborted;
       // Only one request at a time: an earlier save can advance the expected
       // generation, but a queued edit from a departed scope may not send.
       writeReader = writeReader.then(async () => {
         if (!ownsScope() || key === layoutFingerprint(state.layout)) return;
         try {
-          const saved = await api.saveReadingLayout(bookID, state.generation, layout);
+          const saved = await api.saveReadingLayout(bookID, state.generation, layout, windowID);
           state.generation = saved.generation;
           state.layout = saved.layout;
         } catch (e) {
@@ -673,7 +690,7 @@ function App() {
     else queue();
   }
 
-  async function resumeReader(requestedBook?: string, reopen = true) {
+  async function resumeReader(requestedBook?: string, reopen = true, profile?: ReadingLayoutState) {
     if (!config().session) return;
     // A save already issued before this switch must settle before loading its
     // generation again. An aborted HTTP response may still commit; CAS protects a retry.
@@ -681,7 +698,7 @@ function App() {
     if (stop.signal.aborted || (requestedBook && scope() !== requestedBook)) return;
     let saved: ReadingLayoutState;
     try {
-      saved = await api.readingLayout(requestedBook);
+      saved = profile ?? await api.readingLayout(requestedBook, readerWindow());
     } catch {
       return; // Layout storage is optional. Do not block drafts or reading.
     }
@@ -722,13 +739,11 @@ function App() {
     const file = available(savedPdf?.id ?? null, "file");
     if (savedPdf && file) {
       try {
-        const start = savedPdf.rev === file.rev ? savedPdf.page : 0;
+        if (savedPdf.rev !== file.rev) throw Error("资料已变化");
+        const start = savedPdf.page;
         wholePage.set(savedPdf.whole_page);
         if (openedNote) {
-          const v = await api.get(file.id);
-          if (v.archived || v.book !== target.id || v.rev !== file.rev)
-            throw Error("资料已变化");
-          const restored = await reader.page(file.id, start);
+          const restored = await reader.resumePage(file, start);
           if (!stop.signal.aborted) {
             pinned.set(file);
             page.set(restored);
@@ -739,8 +754,8 @@ function App() {
         }
       } catch {
         wholePage.set(false);
-        if (openedNote && !stop.signal.aborted && !error())
-          error.set("未能恢复 PDF，已打开笔记。");
+        if (!stop.signal.aborted && !error())
+          error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
       }
     }
     if (Number.isFinite(layout.split)) ratio.set(Math.max(0.4, Math.min(0.85, layout.split)));
@@ -948,7 +963,9 @@ function App() {
     let pdf: Page | undefined;
     if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
       try {
-        pdf = await reader.page(d.id, loc?.page_index ?? (v.rev === d.rev ? start : undefined) ?? 0);
+        pdf = start !== undefined && !loc
+          ? await reader.resumePage(d, start)
+          : await reader.page(d.id, loc?.page_index ?? 0);
       } catch {
         if (loc || start !== undefined) throw Error("无法打开 PDF 原页，请检查原件和 Poppler");
         error.set("无法渲染 PDF，已切换至文本。请检查 Poppler 是否可用。");
@@ -1610,7 +1627,12 @@ function App() {
         <If when={recovery().length > 0}>
           <Button icon="clock" label={"待恢复 " + recovery().length} action={listRecovery} />
         </If>
-        <Button icon="settings" action={() => form("工作空间设置")} />
+        <Button icon="settings" accessibleLabel="工作空间设置" action={() => {
+          if (!leave()) return;
+          if (pendingReader !== undefined) rememberReader();
+          windowInput.set("");
+          form("工作空间设置");
+        }} />
       </View>
       <If when={!!connection()}>
         <Text style={{ padding: 10, color: "#a34c41" }}>{connection()}</Text>
@@ -1998,7 +2020,8 @@ function App() {
                   />
                 }
               >
-                <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor} />
+                <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor}
+                  accessibleLabel={mode() === "工作空间设置" ? "关闭工作空间设置" : undefined} />
               </If>
             </View>
             <If
@@ -2154,6 +2177,22 @@ function App() {
                       </Each>
                     </If>
                     <If when={mode() === "工作空间设置"}>
+                      <If when={!!config().session}>
+                        <View style={{ gap: 8 }}>
+                          <Text style={title}>{"本机窗口 · " + readerWindow()}</Text>
+                          <Text style={small}>每个窗口名独立记住上次阅读的位置和标签。新窗口默认使用 main。</Text>
+                          <View style={row}>
+                            <Input style={{ ...field, height: 40, backgroundColor: "#f7f7fb", padding: 10 }}
+                              value={windowInput()} onChange={(e) => windowInput.set(e.value)}
+                              placeholder="窗口名，如 study" onSubmit={() => change(undefined, windowInput())} />
+                            <Button icon="arrow-up-right" label="切换窗口布局"
+                              action={() => change(undefined, windowInput())} />
+                          </View>
+                          <If when={readerWindow() !== "main"}>
+                            <Button icon="panel-left" label="返回主窗口布局" action={() => change(undefined, "main")} />
+                          </If>
+                        </View>
+                      </If>
                       <Button icon="clock" label="查看未保存草稿" action={listRecovery} />
                       <Button icon="circle-check" label="检查数据库完整性" action={checkDatabase} />
                       <If when={!!checking()}>
