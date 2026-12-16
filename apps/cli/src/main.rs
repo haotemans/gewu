@@ -17,6 +17,38 @@ fn main() -> Result<()> {
         println!("{}", Engine::check_workspace(db.as_ref(), true)?);
         return Ok(());
     }
+    // Even an unavailable feature or malformed restore invocation must never
+    // create an empty SQLite workspace at the requested export path.
+    if op == "restore-file" {
+        #[cfg(not(feature = "backup"))]
+        return Err("restore-file requires the backup component".into());
+        #[cfg(feature = "backup")]
+        {
+            use gewu_engine::backup::Snapshot;
+            let [kind, source, id, tail @ ..] = rest else {
+                return Err(
+                    "usage: gewu-engine OUTPUT restore-file full|incremental SNAPSHOT ID [REV]"
+                        .into(),
+                );
+            };
+            let revision = match tail {
+                [] => None,
+                [rev] => Some(rev.parse()?),
+                _ => return Err("expected at most one revision".into()),
+            };
+            let snapshot = match kind.as_str() {
+                "full" => Snapshot::Full(source.as_ref()),
+                "incremental" => Snapshot::Incremental(source.as_ref()),
+                _ => return Err("expected full or incremental".into()),
+            };
+            return snapshot.restore_file(
+                id,
+                revision,
+                db.as_ref(),
+                &std::env::var("GEWU_BACKUP_PASSWORD")?,
+            );
+        }
+    }
     #[cfg(feature = "backup")]
     if let ("restore-incremental", [manifest]) = (op.as_str(), rest) {
         return gewu_engine::backup::incremental::restore(

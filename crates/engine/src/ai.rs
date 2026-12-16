@@ -201,13 +201,9 @@ impl Engine {
         F: Fn(Chat) -> Fut,
         Fut: std::future::Future<Output = Result<String>>,
     {
-        let budget = library::settings(&self.db, Some(d.book))?.context_chars;
         let context = json!({"instruction":job.prompt,"evidence":evidence});
         let invoke = |instruction: &'static str, payload: Value| async {
             let payload = payload;
-            if payload.to_string().chars().count() > budget + 4096 {
-                return Err("reduce context or raise character limit".into());
-            }
             dispatch(&self.db, &job, lease, d.book, instruction, &payload, &send).await
         };
         let response = if matches!(&job.task, Task::Dialogue { review: true, .. }) {

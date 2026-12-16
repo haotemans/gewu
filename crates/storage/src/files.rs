@@ -44,3 +44,22 @@ pub fn export(db: &Connection, digest: &str, dest: impl Write) -> Result<()> {
     }
     Ok(())
 }
+
+/// Export only the requested body, including historical or archived revisions.
+/// Callers must stage the output: verification of a streamed blob finishes last.
+pub fn export_document(
+    db: &Connection,
+    id: uuid::Uuid,
+    revision: Option<i64>,
+    mut dest: impl Write,
+) -> Result<()> {
+    use gewu_document::Content;
+    if revision.is_some_and(|v| v <= 0) {
+        return Err("expected positive document revision".into());
+    }
+    match document(db, id, revision)?.content {
+        Content::Note { text } => Ok(dest.write_all(text.as_bytes())?),
+        Content::File { digest } => export(db, &digest, dest),
+        _ => Err("file or Markdown required".into()),
+    }
+}

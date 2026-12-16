@@ -21,3 +21,5 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 | R2-08 | 按提交运行 CI 与混合检索 | P0 | Actions / scripts | push 与 PR 已触发，NSH 成功 | 主代理 | TESTED |
 
 首批集成 Linux：Rust 全功能 65 项、Native Shell 14 项、TypeScript 和全功能 Clippy 通过。各条测试可能重叠，不相加。真实供应商与 Windows/Web GUI 不在这些证据范围。
+
+第三轮 G0 按 [报告](reports/g0.md) 记录；G1–G6 未达完整验收。

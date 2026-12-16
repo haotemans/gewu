@@ -111,8 +111,12 @@ pub fn cancel(db: &Connection, id: Uuid) -> Result<()> {
     {
         return Err("job not cancellable".into());
     }
+    // End local attempts without implying that the provider cancelled or
+    // refunded a request. Terminal jobs cannot authorize a replacement.
     tx.execute(
-        "UPDATE agent_steps SET output=NULL WHERE job=?",
+        "UPDATE agent_steps SET output=NULL,
+         ended=CASE WHEN state='running' THEN unixepoch() ELSE ended END,
+         state=CASE WHEN state='running' THEN 'uncertain' ELSE state END WHERE job=?",
         [id.to_string()],
     )?;
     tx.commit()?;

@@ -83,6 +83,8 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                     | Command::Answer { .. }
                     | Command::CreateActivity { .. }
                     | Command::ReviewActivity { .. }
+                    | Command::SetLearningGoal { .. }
+                    | Command::ClearLearningGoal { .. }
                     | Command::Submit { .. }
             ) {
                 return Err("operation unavailable".into());

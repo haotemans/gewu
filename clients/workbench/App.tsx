@@ -20,6 +20,7 @@ import {
   type NoteVersion,
   type Activity,
   type LearningPath,
+  type LearningGoal,
   type Progress,
   type Answer,
   type Exercise,
@@ -1215,6 +1216,30 @@ function App() {
     reinforce: "巩固练习", review: "到期复习", ready: "已就绪", check_source: "来源已变更",
   };
   let practiceOrigin: { book: string; goal: string } | undefined;
+  const stored = signal<LearningGoal | undefined>(undefined);
+  const savedGoal = () => stored()?.book === scope() ? stored() : undefined;
+  async function resumeGoal(b: string) {
+    stored.set(undefined);
+    learning.set(undefined);
+    const saved = await api.learningGoal(b);
+    stored.set(saved);
+    // Never cache a recommendation across sessions: an answer or a revision may have changed.
+    if (saved.goal) learning.set(await api.learningPath(b, saved.goal));
+  }
+  function changeGoal(goal: string | null) {
+    const current = savedGoal();
+    if (!current || !leave()) return;
+    safe(async () => {
+      try {
+        await api.changeGoal(current, goal);
+      } catch (e) {
+        // A concurrent writer or a lost receipt is not permission to retry with a new revision.
+        if (!(e instanceof SessionChanged)) await resumeGoal(current.book);
+        throw e;
+      }
+      await resumeGoal(current.book);
+    });
+  }
   function chooseGoal(goal: string) {
     const b = scope();
     if (!b || !leave()) return;
@@ -1249,12 +1274,32 @@ function App() {
         <If when={!!scope() && !goals().length}>
           <Text style={small}>本笔记本还没有学习主题。</Text>
         </If>
-        <Each of={goals()} key={(goal) => goal}>
+        <If when={!!savedGoal()?.goal}>
+          <View style={row}>
+            <View style={{ flex: 1 }}>
+              <Button icon="circle-check" label={"已保存：" + savedGoal()?.goal} action={() => {
+                const goal = savedGoal()?.goal;
+                if (goal) chooseGoal(goal);
+              }} />
+            </View>
+            <Button icon="x" label="清除目标" action={() => changeGoal(null)} />
+          </View>
+        </If>
+        <Each of={goals().filter((topic) => topic !== savedGoal()?.goal)} key={(goal) => goal}>
           {(goal) => <Button icon="graduation-cap" label={"目标：" + goal()} action={() => chooseGoal(goal())} />}
         </Each>
         <If when={!!path()}>
           <View style={{ backgroundColor: pale, borderRadius: 12, padding: 12, gap: 8 }}>
-            <Text style={title}>{path()?.goal}</Text>
+            <If when={savedGoal()?.goal !== path()?.goal}>
+              <Text style={title}>{path()?.goal}</Text>
+            </If>
+            <If when={!!savedGoal() && savedGoal()?.goal !== path()?.goal &&
+              !path()?.steps.some((step) => step.reason === "check_source")}>
+              <Button icon="save" label="设为学习目标" action={() => {
+                const goal = path()?.goal;
+                if (goal) changeGoal(goal);
+              }} />
+            </If>
             <If when={!!path()?.next} else={
               <Text style={small}>{path()?.ready ? "目标已就绪，暂无推荐练习。" : "暂无可开始的练习，请检查关联资料。"}</Text>
             }>
@@ -1358,6 +1403,13 @@ function App() {
     });
   }
   function tool(i: number) {
+    if (i === 2) {
+      const b = scope();
+      if (busy()) return;
+      studio.set(tools[i]);
+      if (b) safe(() => resumeGoal(b));
+      return;
+    }
     if (i === 4 || i === 5) {
       if (archived()) {
         error.set("请先返回资料列表");

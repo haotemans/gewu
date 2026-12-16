@@ -51,4 +51,19 @@ with tempfile.TemporaryDirectory() as tmp:
     run("cancel", job)
     run("retry-review", job, "--accept-possible-charge", fail=True)
     assert run("jobs")[0]["state"] == "cancelled"
-    print("PASS: queued pause, resume, no-key dispatch guard, explicit retry and cancellation")
+    # A cancelled attempt has an end time but cannot claim a known provider
+    # outcome. Each CLI call reopens the local database independently.
+    other = str(uuid4())
+    run("enqueue", body=dict(request=other, source=note, revision=1, provider="openai",
+                             model="fixture", prompt="test", task=task, allow_cloud=True))
+    assert b"NotConfigured" in run("work", other, fail=True)
+    assert run("job-steps", other)[0]["state"] == "interrupted"
+    run("cancel", other)
+    stopped = run("job-steps", other)
+    assert len(stopped) == 1 and stopped[0]["state"] == "uncertain"
+    assert isinstance(stopped[0]["ended"], int) and "output" not in stopped[0]
+    for op in ("work", "resume", "reset"):
+        run(op, other, fail=True)
+    run("retry-review", other, "--accept-possible-charge", fail=True)
+    assert run("jobs")[0]["state"] == "cancelled"
+    print("PASS: queued pause, resume, no-key dispatch guard, explicit retry and terminal cancellation")

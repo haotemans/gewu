@@ -193,3 +193,114 @@ fn progress_only_sync_uses_studio_ids_without_question_or_answer_text() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn review_continuation_matches_only_current_materials_in_the_selected_book() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("workspace.db");
+    let mut engine = Engine::open(&path)?;
+    let (book, source) = notebook(&mut engine, "only here")?;
+    let (other, _) = notebook(&mut engine, "private")?;
+    let intro = exercise(&mut engine, source)?;
+    let advanced = Uuid::new_v4();
+    engine.run(Request {
+        request: advanced,
+        command: Command::CreateActivity {
+            activity: Activity {
+                source,
+                rev: 1,
+                topic: "进阶".into(),
+                requires: Some("加法".into()),
+                prompt: "2 + 2".into(),
+                explanation: "private explanation".into(),
+                exercise: Exercise::Fill {
+                    accepted: vec!["4".into()],
+                },
+            },
+        },
+    })?;
+    let mut history = gewu_progress::History::open(&path)?;
+    for scope in [book, other] {
+        history.record_question(scope, advanced, Uuid::new_v4(), false)?;
+    }
+    let next = |e: &Engine, book| e.query(Query::ReviewContinuation { book, after: None });
+    let item = |step| json!([{"question":advanced,"step":step,"failed_tips":1}]);
+    assert_eq!(next(&engine, other)?["items"], item("need_material"));
+    assert_eq!(next(&engine, book)?["items"], item("locked"));
+    for _ in 0..2 {
+        engine.run(submit(intro, Uuid::new_v4(), "4"))?;
+    }
+    assert_eq!(next(&engine, book)?["items"], item("retry_activity"));
+    run(
+        &mut engine,
+        Command::Apply {
+            change: Change::Edit {
+                id: source,
+                rev: 1,
+                text: "updated".into(),
+            },
+        },
+    )?;
+    assert_eq!(next(&engine, book)?["items"], item("check_source"));
+    assert_eq!(next(&engine, other)?["items"], item("need_material"));
+    Ok(())
+}
+
+#[test]
+fn review_continuation_paginates_without_enabling_archived_quizzes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("workspace.db");
+    let mut engine = Engine::open(&path)?;
+    let (book, source) = notebook(&mut engine, "local")?;
+    let quiz = Uuid::from_u128(101);
+    run(
+        &mut engine,
+        Command::Apply {
+            change: Change::Create {
+                id: quiz,
+                book,
+                title: "legacy".into(),
+                content: Content::Quiz {
+                    question: "2 + 2".into(),
+                    choices: vec!["4".into(), "3".into()],
+                    answer: 0,
+                    explanation: "private".into(),
+                    source,
+                    source_rev: 1,
+                },
+            },
+        },
+    )?;
+    run(&mut engine, Command::Answer { quiz, choice: 1 })?;
+    let mut history = gewu_progress::History::open(&path)?;
+    for n in 1..=100 {
+        history.record_question(book, Uuid::from_u128(n), Uuid::new_v4(), false)?;
+    }
+    let page = engine.query(Query::ReviewContinuation { book, after: None })?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 100);
+    assert_eq!(page["after"], json!(Uuid::from_u128(100)));
+    let last = |e: &Engine| {
+        e.query(Query::ReviewContinuation {
+            book,
+            after: Some(Uuid::from_u128(100)),
+        })
+    };
+    assert_eq!(
+        last(&engine)?,
+        json!({"book":book, "after":null,"items":[
+            {"question":quiz,"step":"retry_quiz","failed_tips":1}
+        ]})
+    );
+    run(
+        &mut engine,
+        Command::Apply {
+            change: Change::Archive {
+                id: quiz,
+                rev: 1,
+                archived: true,
+            },
+        },
+    )?;
+    assert_eq!(last(&engine)?["items"][0]["step"], "check_source");
+    Ok(())
+}

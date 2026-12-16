@@ -37,11 +37,43 @@ pub(super) fn practice_payload(
     Ok(json!({"note":text,"instruction":prompt,"topic":topic,"progress":progress}))
 }
 
-fn fingerprint(job: &Job, book: Uuid, expires: u64, chat: &Chat) -> Result<String> {
+// This policy applies before issuing a preview and before every individual
+// invocation, including unpreviewed CLI jobs and downstream review stages.
+fn preflight(
+    db: &Connection,
+    job: &Job,
+    book: Uuid,
+    chat: &Chat,
+) -> Result<gewu_chat::CheckedRequest> {
+    if matches!(job.task, Task::Dialogue { .. }) {
+        let max_chars = library::settings(db, Some(book))?
+            .context_chars
+            .saturating_add(4096);
+        let payload_chars: usize = chat
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, Role::User))
+            .map(|m| m.content.chars().count())
+            .sum();
+        if payload_chars > max_chars {
+            return Err("reduce context or raise character limit".into());
+        }
+    }
+    chat.checked_request()
+        .map_err(|error| format!("provider: {error:?}").into())
+}
+
+fn fingerprint(
+    job: &Job,
+    book: Uuid,
+    expires: u64,
+    request: &gewu_chat::CheckedRequest,
+) -> Result<String> {
     let binding = json!({
-        "v":1,"request":job.request,"book":book,"source":job.source,"revision":job.revision,
-        "task":job.task,"expires":expires,"provider":chat.provider,
-        "endpoint":chat.provider.endpoint(),"body":chat.body(),
+        "v":2,"request":job.request,"book":book,"source":job.source,"revision":job.revision,
+        "task":job.task,"expires":expires,"provider":job.provider,
+        "endpoint":job.provider.endpoint(),"body_sha256":digest(request.bytes()),
+        "max_request_bytes":request.limit(),
     });
     Ok(digest(&serde_json::to_vec(&binding)?))
 }
@@ -83,12 +115,14 @@ impl Engine {
             _ => return Err("not a single-turn preview".into()),
         };
         let chat = chat_request(job.provider, &job.model, instruction, &payload);
+        let request = preflight(&self.db, job, d.book, &chat)?;
         let expires = now()? + 300;
-        let digest = fingerprint(job, d.book, expires, &chat)?;
+        let digest = fingerprint(job, d.book, expires, &request)?;
         job.approval = Some(OutboundApproval { expires, digest });
         Ok(
             json!({"request":job.request,"expires":expires,"provider":job.provider,
-            "endpoint":job.provider.endpoint(),"model":job.model,"payload":payload}),
+            "endpoint":job.provider.endpoint(),"model":job.model,"payload":payload,
+            "request_bytes":request.bytes().len(),"max_request_bytes":request.limit()}),
         )
     }
 }
@@ -133,12 +167,14 @@ where
         }
     }
     let chat = chat_request(job.provider, &job.model, instruction, payload);
+    let request = preflight(db, job, book, &chat)?;
     if let Some(approval) = &job.approval
         && (!approval.current()
-            || approval.digest != fingerprint(job, book, approval.expires, &chat)?)
+            || approval.digest != fingerprint(job, book, approval.expires, &request)?)
     {
         return Err("outbound approval expired or changed; preview again".into());
     }
+    drop(request);
     send(chat).await
 }
 
@@ -250,6 +286,9 @@ mod tests {
         e.enqueue(&job)?;
         e.work_with(Some(job.request), |chat| {
             let body = chat.body();
+            let encoded = chat.checked_request().unwrap();
+            assert_eq!(preview["request_bytes"], encoded.bytes().len());
+            assert_eq!(preview["max_request_bytes"], encoded.limit());
             assert_eq!(body["model"], preview["model"]);
             assert_eq!(
                 serde_json::from_str::<Value>(body["messages"][1]["content"].as_str().unwrap())
@@ -263,6 +302,44 @@ mod tests {
         assert!(e.enqueue(&job).is_err());
         assert!(e.work_with(Some(job.request), fake).await.is_err());
         assert_eq!(calls.get(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_payload_never_approves_or_dispatches_even_for_legacy_jobs() -> Result<()> {
+        let (_temp, mut e, book, source) = fixture()?;
+        for (task, prompt, error) in [
+            (None, "x".repeat(17_000), "character limit"),
+            (
+                Some(Task::Practice {
+                    topic: "math".into(),
+                    requires: None,
+                }),
+                "格".repeat(gewu_chat::MAX_REQUEST_BYTES / 3),
+                "RequestTooLarge",
+            ),
+        ] {
+            let mut job = dialogue(&e, book, source, false)?;
+            if let Some(task) = task {
+                job.task = task;
+            }
+            job.prompt = prompt;
+            assert!(
+                e.preview_outbound(&mut job)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(error)
+            );
+            assert!(job.approval.is_none());
+            job.allow_cloud = true;
+            e.enqueue(&job)?;
+            let result = e
+                .work_with(Some(job.request), |_| async {
+                    panic!("oversize request reached provider")
+                })
+                .await;
+            assert!(result.unwrap_err().to_string().contains(error));
+        }
         Ok(())
     }
 

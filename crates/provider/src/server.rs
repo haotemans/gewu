@@ -6,6 +6,7 @@ use axum::{
     response::{Sse, sse::Event},
     routing::post,
 };
+use serde_json::json;
 use std::convert::Infallible;
 
 #[derive(Clone)]
@@ -20,6 +21,8 @@ fn failure(error: ChatError) -> Failure {
         ChatError::InvalidKey | ChatError::CredentialStore => {
             (StatusCode::INTERNAL_SERVER_ERROR, "credential_error")
         }
+        ChatError::InvalidBudget => (StatusCode::SERVICE_UNAVAILABLE, "invalid_request_budget"),
+        ChatError::RequestTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "request_budget_exceeded"),
         ChatError::InvalidChat => (StatusCode::BAD_REQUEST, "invalid_chat"),
         ChatError::NotConfigured => (StatusCode::SERVICE_UNAVAILABLE, "provider_not_configured"),
         ChatError::Timeout => (StatusCode::GATEWAY_TIMEOUT, "provider_timeout"),

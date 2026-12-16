@@ -50,7 +50,7 @@ def measure(binary, db, *args, body=None):
     return elapsed_ms, json.loads(data)
 
 
-def search_matrix(binary, db, book, imports, seed):
+def search_matrix(binary, db, book, imports, seed, *, against=None):
     """Check membership, not just row counts. Keep the original single-query baseline separate."""
     by_index = {int(Path(item["path"]).stem): item["id"] for item in imports}
     all_ids = set(by_index.values())
@@ -73,14 +73,24 @@ def search_matrix(binary, db, book, imports, seed):
     }
     rng = random.Random(seed)
     samples = {name: [] for name in cases}
+    baseline = {name: [] for name in cases}
     order = list(cases)
-    for _ in range(QUERY_RUNS):
+    for index in range(QUERY_RUNS):
         rng.shuffle(order)
         for name in order:
             text, scope, allowed = cases[name]
-            elapsed, hits = measure(
-                binary, db, "query", body=dict(op="search", text=text, book=scope),
-            )
+            body = dict(op="search", text=text, book=scope)
+            # Alternate which executable sees a given query first. This is
+            # only for read-compatible builds on the same disposable schema.
+            if against and index % 2 == 0:
+                old_ms, old_hits = measure(against, db, "query", body=body)
+            elapsed, hits = measure(binary, db, "query", body=body)
+            if against:
+                if index % 2:
+                    old_ms, old_hits = measure(against, db, "query", body=body)
+                if hits != old_hits:
+                    raise RuntimeError(f"{name}: the two builds disagree")
+                baseline[name].append(old_ms)
             ids = {hit["id"] for hit in hits}
             if (len(hits) != min(SEARCH_LIMIT, len(allowed)) or len(ids) != len(hits)
                     or not ids <= allowed or any(hit["book"] != book for hit in hits)):
@@ -93,12 +103,17 @@ def search_matrix(binary, db, book, imports, seed):
             p50_ms=statistics.median(values),
             p95_ms=sorted(values)[math.ceil(0.95 * len(values)) - 1],
             samples_ms=values,
+            **({"baseline": dict(
+                p50_ms=statistics.median(baseline[name]),
+                p95_ms=sorted(baseline[name])[math.ceil(0.95 * QUERY_RUNS) - 1],
+                samples_ms=baseline[name],
+            )} if against else {}),
         )
         for name, values in samples.items()
     }
 
 
-def benchmark(binary, count, seed, *, matrix=False):
+def benchmark(binary, count, seed, *, matrix=False, against=None):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         db = root / "bench.sqlite"
@@ -122,7 +137,7 @@ def benchmark(binary, count, seed, *, matrix=False):
             raise RuntimeError(f"expected {count} imported notes, got {len(rows)}")
 
         if matrix:
-            series = search_matrix(binary, db, book, rows, seed)
+            series = search_matrix(binary, db, book, rows, seed, against=against)
             samples = series["frequent"]["samples_ms"]
         else:
             samples = []
@@ -170,12 +185,17 @@ def main():
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--matrix", action="store_true",
                         help="use the extended corpus and eight seeded interleaved search cases")
+    parser.add_argument("--against", type=Path,
+                        help="compare matrix hits and latencies with a same-schema CLI")
     args = parser.parse_args()
     if args.count < 0:
         parser.error("count must be non-negative")
     if args.matrix and not args.count:
         parser.error("--matrix needs at least one note")
-    print(json.dumps(benchmark(args.binary.resolve(), args.count, args.seed, matrix=args.matrix)))
+    if args.against and not args.matrix:
+        parser.error("--against requires --matrix")
+    print(json.dumps(benchmark(args.binary.resolve(), args.count, args.seed, matrix=args.matrix,
+                               against=args.against.resolve(strict=True) if args.against else None)))
 
 
 if __name__ == "__main__":

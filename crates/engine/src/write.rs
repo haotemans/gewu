@@ -280,6 +280,14 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
     let result = match cmd {
         ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
+        SetLearningGoal {
+            book,
+            goal,
+            expected,
+        } => library::change_goal(db, key, book, Some(goal), expected)?,
+        ClearLearningGoal { book, expected } => {
+            library::change_goal(db, key, book, None, Some(expected))?
+        }
         Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
         Remember { book, name, body } => {
             active_book(db, book)?;

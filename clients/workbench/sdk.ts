@@ -13,6 +13,7 @@ export type Activity = {
   streak: number;
   attempts: number;
 };
+export type LearningGoal = { book: string; goal: string | null; revision: string | null };
 export type LearningNext = { topic: string; activity: string; reason: string };
 export type LearningPath = {
   book: string; goal: string; ready: boolean; next: LearningNext | null;
@@ -118,6 +119,11 @@ async function layoutRequest(body: object): Promise<ReadingLayoutState> {
   }
 }
 export const api = {
+  learningGoal: (book: string) => query<LearningGoal>("learning_goal", { book }),
+  changeGoal: ({ book, revision: expected }: LearningGoal, goal: string | null) =>
+    run<{ book: string; revision: string }>(goal === null
+      ? { op: "clear_learning_goal", book, expected }
+      : { op: "set_learning_goal", book, goal, expected }),
   learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
   readingLayout: (book?: string) => layoutRequest({ op: "get", book }),
   saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null) =>

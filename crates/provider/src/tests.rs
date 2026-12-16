@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::post,
 };
+use serde_json::json;
 
 async fn serve(routes: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -259,4 +260,21 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
         let events = client.chat(req).await.unwrap().collect::<Vec<_>>().await;
         assert_eq!(events, expected);
     }
+}
+
+#[tokio::test]
+async fn oversized_request_is_rejected_before_not_configured_or_network() {
+    let client = ChatClient::new(None, None).unwrap();
+    let request = Chat {
+        provider: Vendor::Openai,
+        model: "model".into(),
+        messages: vec![Message {
+            role: Role::User,
+            content: "x".to_owned() + &"\n".repeat(MAX_REQUEST_BYTES / 2),
+        }],
+    };
+    assert!(matches!(
+        client.chat(request).await,
+        Err(ChatError::RequestTooLarge)
+    ));
 }

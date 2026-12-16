@@ -27,3 +27,5 @@ python3 -B scripts/test_learning_path.py "${CARGO_TARGET_DIR:-target}/debug/gewu
 python3 -B scripts/test_agent_review.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 python3 -B scripts/test_workbench_outbound.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_passage_hits.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
+
+python3 -B scripts/test_review_continuation.py "${CARGO_TARGET_DIR:-target}/debug"

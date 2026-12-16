@@ -39,6 +39,15 @@ pub enum Command {
     CreateActivity {
         activity: adaptive::Activity,
     },
+    SetLearningGoal {
+        book: Uuid,
+        goal: String,
+        expected: Option<Uuid>,
+    },
+    ClearLearningGoal {
+        book: Uuid,
+        expected: Uuid,
+    },
     Submit {
         activity: Uuid,
         reply: Value,
@@ -208,12 +217,8 @@ impl Engine {
             |db| gewu_storage::files::insert(db, file, &digest, len),
         )
     }
-    pub fn export_to(&self, id: Uuid, mut dest: impl std::io::Write) -> Result<()> {
-        match document(&self.db, id, None)?.content {
-            Content::Note { text } => Ok(dest.write_all(text.as_bytes())?),
-            Content::File { digest } => gewu_storage::files::export(&self.db, &digest, dest),
-            _ => Err("file or Markdown required".into()),
-        }
+    pub fn export_to(&self, id: Uuid, dest: impl std::io::Write) -> Result<()> {
+        gewu_storage::files::export_document(&self.db, id, None, dest)
     }
     fn execute(
         &mut self,

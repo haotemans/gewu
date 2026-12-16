@@ -269,3 +269,188 @@ fn replay_100_learners_for_90_days() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn learning_goal_is_scoped_revision_checked_and_independent_of_settings() -> Result<()> {
+    use Command::*;
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("goals.db");
+    let mut e = Engine::open(&db)?;
+    let (book, source) = notebook(&mut e)?;
+    let (other, other_source) = notebook(&mut e)?;
+    let activity = question(&mut e, source, "极限", None)?;
+    question(&mut e, source, "导数", Some("极限"))?;
+    question(&mut e, other_source, "另一门课", None)?;
+    let initial = json!({"book":book,"revision":null,"goal":null});
+    assert_eq!(e.query(Query::LearningGoal { book })?, initial);
+    let id = Uuid::new_v4();
+    let first = || Request {
+        request: id,
+        command: SetLearningGoal {
+            book,
+            goal: "导数".into(),
+            expected: None,
+        },
+    };
+    let receipt = e.run(first())?;
+    assert!(!receipt.to_string().contains("导数"));
+    let cursor = e.event_cursor()?;
+    assert_eq!(receipt, e.run(first())?);
+    assert_eq!(e.event_cursor()?, cursor);
+    assert_eq!(
+        e.query(Query::LearningGoal { book: other })?["goal"],
+        Value::Null
+    );
+    assert!(
+        run(
+            &mut e,
+            SetLearningGoal {
+                book,
+                goal: "另一门课".into(),
+                expected: Some(id)
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            &mut e,
+            SetLearningGoal {
+                book,
+                goal: "极限".into(),
+                expected: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.event_cursor()?, cursor);
+    let config = gewu_engine::Settings {
+        daily_reviews: 7,
+        ..Default::default()
+    };
+    run(&mut e, Configure { book: None, config })?;
+    assert_eq!(
+        e.query(Query::Settings { book: Some(book) })?["daily_reviews"],
+        7
+    );
+    run(
+        &mut e,
+        Configure {
+            book: Some(book),
+            config: Default::default(),
+        },
+    )?;
+    answer(&mut e, activity, false)?;
+    drop(e);
+    let mut e = Engine::open(&db)?;
+    let saved = e.query(Query::LearningGoal { book })?;
+    assert_eq!(saved, json!({"book":book,"goal":"导数","revision":id}));
+    assert_eq!(
+        path(&e, book, saved["goal"].as_str().unwrap())?["next"]["reason"],
+        "retry"
+    );
+    let mut other_window = Engine::open(&db)?;
+    let changed = run(
+        &mut e,
+        SetLearningGoal {
+            book,
+            goal: "极限".into(),
+            expected: Some(id),
+        },
+    )?;
+    assert!(run(&mut other_window, ClearLearningGoal { book, expected: id }).is_err());
+    let cleared = run(
+        &mut e,
+        ClearLearningGoal {
+            book,
+            expected: serde_json::from_value(changed["revision"].clone())?,
+        },
+    )?;
+    assert!(
+        run(
+            &mut other_window,
+            SetLearningGoal {
+                book,
+                goal: "极限".into(),
+                expected: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(receipt, other_window.run(first())?);
+    assert_eq!(
+        e.query(Query::LearningGoal { book })?,
+        json!({"book":book,"goal":null,"revision":cleared["revision"]})
+    );
+    run(
+        &mut e,
+        Apply {
+            change: Change::Edit {
+                id: source,
+                rev: 1,
+                text: "修订".into(),
+            },
+        },
+    )?;
+    assert!(
+        run(
+            &mut e,
+            SetLearningGoal {
+                book,
+                goal: "极限".into(),
+                expected: serde_json::from_value(cleared["revision"].clone())?
+            }
+        )
+        .is_err()
+    );
+    run(
+        &mut e,
+        Apply {
+            change: Change::Archive {
+                id: book,
+                rev: 1,
+                archived: true,
+            },
+        },
+    )?;
+    assert!(e.query(Query::LearningGoal { book }).is_err());
+    Ok(())
+}
+
+#[test]
+fn goal_snapshot_merge_propagates_clear_but_rejects_forks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.db");
+    let b = dir.path().join("b.db");
+    let mut first = Engine::open(&a)?;
+    let (book, source) = notebook(&mut first)?;
+    question(&mut first, source, "甲", None)?;
+    question(&mut first, source, "乙", None)?;
+    let set = |name: &str, expected| Command::SetLearningGoal {
+        book,
+        goal: name.into(),
+        expected,
+    };
+    let one = run(&mut first, set("甲", None))?;
+    let id = serde_json::from_value(one["revision"].clone())?;
+    let merge = || gewu_storage::replica::merge(&mut gewu_storage::open(&b)?, &a);
+    assert_eq!(merge()?["state"], "merged");
+    let mut second = Engine::open(&b)?;
+    assert_eq!(second.query(Query::LearningGoal { book })?["goal"], "甲");
+    let cleared = run(
+        &mut first,
+        Command::ClearLearningGoal { book, expected: id },
+    )?;
+    assert_eq!(merge()?["state"], "merged");
+    assert_eq!(
+        second.query(Query::LearningGoal { book })?["goal"],
+        Value::Null
+    );
+    let revision = Some(serde_json::from_value(cleared["revision"].clone())?);
+    run(&mut first, set("乙", revision))?;
+    run(&mut second, set("甲", revision))?;
+    assert_eq!(merge()?["state"], "conflict");
+    assert_eq!(second.query(Query::LearningGoal { book })?["goal"], "甲");
+    assert_eq!(first.query(Query::LearningGoal { book })?["goal"], "乙");
+    Ok(())
+}

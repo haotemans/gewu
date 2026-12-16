@@ -17,7 +17,18 @@ pub fn search(
                 AND (archived OR EXISTS(SELECT 1 FROM heads parent WHERE parent.id=heads.book AND parent.archived))=?2
                 AND id>?4 ");
     let needle = if text.chars().count() >= 3 && !text.contains('\0') {
-        sql.push_str("AND id IN (SELECT id FROM search_index WHERE search_index MATCH ?3 UNION SELECT doc FROM passages WHERE passages MATCH ?3) ");
+        // The FTS triggers and reindex() mirror heads.rowid (stable_id).
+        // Keep candidates as local integers, avoiding a UUID lookup per
+        // matching FTS row. Multiple matching parts still yield one head:
+        // IN provides membership semantics without an extra DISTINCT sort.
+        sql.push_str(
+            "AND heads.rowid IN (
+                SELECT rowid FROM search_index WHERE search_index MATCH ?3
+                UNION ALL
+                SELECT owner.rowid FROM passages JOIN heads owner ON owner.id=passages.doc
+                WHERE passages MATCH ?3
+             ) ",
+        );
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
         sql.push_str("AND (instr(lower(title),lower(?3)) OR instr(lower(body),lower(?3)) OR id IN (SELECT doc FROM extracted WHERE instr(lower(body),lower(?3)))) ");

@@ -176,7 +176,10 @@ where
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>((step, output, tools))
             }
         };
-        for result in futures_util::future::join_all(batch.into_iter().map(dispatch)).await {
+        // Watch once per batch, not once per stream. A second host may
+        // pause/cancel/replace this lease while every upstream is silent.
+        let requests = futures_util::future::join_all(batch.into_iter().map(dispatch));
+        for result in gewu_chat::revocable::run(requests, || journal.ensure_active()).await? {
             let (step, output, tools) = result?;
             if let Some(value) = tools {
                 work = value;
@@ -325,6 +328,91 @@ mod tests {
                 .prepare("SELECT 1 FROM agent_steps WHERE output IS NOT NULL")?
                 .exists([])?
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revoked_lease_stops_both_in_flight_branches_without_waiting_for_provider() -> Result<()>
+    {
+        use std::{cell::Cell, time::Duration};
+        struct InFlight<'a>(&'a Cell<usize>);
+        impl Drop for InFlight<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+            }
+        }
+
+        for action in ["cancel", "pause", "replace", "expire"] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("review");
+            let worker = Engine::open(&path)?;
+            let mut host = Engine::open(&path)?;
+            let id = Uuid::new_v4();
+            let claim = claim_review(&worker, id)?;
+            let calls = Cell::new(0);
+            let pending = review(&worker.db, id, &claim.lease, Value::Null, |role, _| {
+                let calls = &calls;
+                async move {
+                    if role.starts_with("Planner") {
+                        return Ok(r#"{"steps":["verify"],"tools":[]}"#.into());
+                    }
+                    assert!(role.starts_with("Researcher") || role.starts_with("Tutor"));
+                    calls.set(calls.get() + 1);
+                    let _guard = InFlight(calls);
+                    std::future::pending().await
+                }
+            });
+            futures_util::pin_mut!(pending);
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            assert_eq!(calls.get(), 2);
+            match action {
+                "cancel" => host.cancel_job(id)?,
+                "pause" => host.pause_job(id)?,
+                "replace" => {
+                    host.pause_job(id)?;
+                    host.retry_interrupted_review(id)?;
+                    gewu_agent::claim(&host.db, Some(id))?;
+                }
+                _ => {
+                    host.db
+                        .execute("UPDATE job_deadlines SET expires=unixepoch()-1", [])?;
+                }
+            }
+            let result = tokio::time::timeout(Duration::from_secs(3), pending).await?;
+            assert!(result.is_err());
+            assert_eq!(calls.get(), 0);
+            // A stale worker's failure handler must not clobber a new lease.
+            gewu_agent::fail(&worker.db, &claim)?;
+            drop(host);
+            let mut reopened = Engine::open(&path)?;
+            let steps = reopened.job_steps(id)?;
+            let state = &reopened.jobs()?[0]["state"];
+            assert_eq!(steps.as_array().unwrap().len(), 3);
+            assert_eq!(steps[0]["state"], "done");
+            match action {
+                "cancel" => {
+                    assert_eq!(state, "cancelled");
+                    for step in &steps.as_array().unwrap()[1..] {
+                        assert_eq!(step["state"], "uncertain");
+                        assert!(step["ended"].is_i64());
+                    }
+                    assert!(reopened.retry_interrupted_review(id).is_err());
+                    assert!(
+                        !reopened
+                            .db
+                            .prepare("SELECT 1 FROM agent_steps WHERE output IS NOT NULL")?
+                            .exists([])?
+                    );
+                }
+                "pause" => {
+                    assert_eq!(state, "paused");
+                    assert!(reopened.resume_job(id).is_err());
+                    assert_eq!(steps[1]["state"], "interrupted");
+                }
+                "replace" => assert_eq!(state, "running"),
+                _ => assert_eq!(state, "failed"),
+            }
+        }
         Ok(())
     }
 

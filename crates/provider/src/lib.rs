@@ -1,4 +1,6 @@
 //! In-process cloud chat client. The optional server adapter owns authentication and SSE.
+mod budget;
+pub use budget::{CheckedRequest, MAX_REQUEST_BYTES};
 #[cfg(any(windows, test))]
 mod credentials;
 #[cfg(any(windows, test))]
@@ -10,7 +12,7 @@ use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Clone)]
 struct Provider {
@@ -79,6 +81,8 @@ pub struct Chat {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChatError {
     InvalidChat,
+    InvalidBudget,
+    RequestTooLarge,
     InvalidKey,
     CredentialStore,
     NotConfigured,
@@ -96,13 +100,6 @@ pub enum ChatEvent {
     Delta(String),
     Done(String),
     Incomplete,
-}
-
-impl Chat {
-    /// The exact JSON body, without authentication headers.
-    pub fn body(&self) -> Value {
-        json!({"model":self.model,"messages":self.messages,"stream":true})
-    }
 }
 
 impl ChatClient {
@@ -149,12 +146,7 @@ impl ChatClient {
         &self,
         input: Chat,
     ) -> Result<impl Stream<Item = ChatEvent> + use<>, ChatError> {
-        if input.model.trim().is_empty()
-            || input.messages.is_empty()
-            || input.messages.iter().any(|m| m.content.trim().is_empty())
-        {
-            return Err(ChatError::InvalidChat);
-        }
+        let request = input.checked_request()?;
 
         // Never accept a destination URL or credentials from the client.
         let provider = match input.provider {
@@ -166,7 +158,8 @@ impl ChatClient {
             .http
             .post(provider.url.as_str())
             .bearer_auth(key)
-            .json(&input.body())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(request.bytes)
             .send()
             .await
             .map_err(|e| {
@@ -224,6 +217,8 @@ impl ChatClient {
         })
     }
 }
+
+pub mod revocable;
 
 #[cfg(test)]
 mod tests;

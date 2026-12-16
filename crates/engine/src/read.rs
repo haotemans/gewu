@@ -46,6 +46,9 @@ pub enum Query {
         #[serde(default)]
         reveal: bool,
     },
+    LearningGoal {
+        book: Uuid,
+    },
     LearningPath {
         book: Uuid,
         goal: String,
@@ -107,6 +110,10 @@ pub enum Query {
     },
     Progress {
         book: Option<Uuid>,
+    },
+    ReviewContinuation {
+        book: Uuid,
+        after: Option<Uuid>,
     },
     Timeline {
         #[serde(default)]
@@ -182,6 +189,12 @@ impl Engine {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
             Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            LearningGoal { book } => {
+                let tx = db.unchecked_transaction()?;
+                let goal = library::learning_goal(&tx, book)?;
+                tx.commit()?;
+                json!({"book":book, "revision":goal.revision, "goal":goal.goal})
+            }
             LearningPath { book, goal } => {
                 let tx = db.unchecked_transaction()?;
                 active_book(&tx, book)?;
@@ -229,6 +242,9 @@ impl Engine {
             } => gewu_storage::views::search(db, book, text, archived, after)?,
             Plan { book } => gewu_studio::plan(db, book)?,
             Progress { book } => gewu_studio::progress(db, book)?,
+            ReviewContinuation { book, after } => {
+                gewu_studio::review_continuation(db, book, after)?
+            }
             Timeline { after } => gewu_storage::views::timeline(db, after)?,
             Proposals { book } => gewu_storage::views::proposals(db, book)?,
             Links { id } => gewu_storage::views::links(db, id)?,

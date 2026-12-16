@@ -16,3 +16,7 @@
 [所有权与任务](TASKS.md) · [验收记录](ACCEPTANCE.md) · [交接](HANDOFF.md) · [已知问题](KNOWN-ISSUES.md)
 
 首次远程 CI `0a7c196` 已验证 push 和 PR 均触发，NSH 成功。Linux 与 Windows 产物以对应提交的实际 CI 为准；不把构建或回环测试算成实机验收。八路均使用 GPT‑6.3 Astra xhigh，按同一基线、独立检出，受最多六个并发子代理限制分批运行。
+
+第三轮入口：[ROUND3](ROUND3.md) · [G0](reports/g0.md)。
+
+首批 G1 六路已集成，详见 [G1 证据](reports/g1.md)。其余工作流继续，G1 不是整体验收通过。

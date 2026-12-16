@@ -15,6 +15,22 @@ pub enum Step {
 }
 
 impl Journal<'_> {
+    /// A read-only check for in-flight requests. Never prolong a stale claim;
+    /// reserve and complete still fence writes in their own transactions.
+    pub fn ensure_active(&self) -> Result<()> {
+        if !self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM jobs j JOIN job_deadlines d ON d.job=j.id AND d.lease=j.lease
+             WHERE j.id=? AND j.lease=? AND j.state='running' AND d.expires>unixepoch()",
+            )?
+            .exists(params![self.id.to_string(), self.lease])?
+        {
+            return Err("review paused, cancelled or claim expired".into());
+        }
+        Ok(())
+    }
+
     /// Commit a slot before the host invokes a provider. This counts even
     /// dispatches of unknown outcome; a lost response is not a free retry.
     pub fn reserve(&self, name: &str, hash: &str) -> Result<Step> {
@@ -44,7 +60,7 @@ impl Journal<'_> {
                     tx.commit()?;
                     return Ok(Step::Reused(output.ok_or("missing checkpoint")?));
                 }
-                "uncertain" => (), // Explicitly authorized by retry_interrupted only.
+                "uncertain" => (), // A new claim requires explicit retry; cancelled jobs cannot claim.
                 _ => return Err("step already dispatched".into()),
             }
         }

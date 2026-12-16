@@ -37,8 +37,17 @@ with tempfile.TemporaryDirectory() as root:
         for topic, requires in [("基础", None), ("进阶", "基础")]
     ]
 
+    read_goal = dict(op="learning_goal", book=book)
+    assert call("query", **read_goal) == dict(book=book, goal=None, revision=None)
+    goal_rev = uid()
+    save = dict(request=goal_rev, book=book, goal="进阶", expected=None)
+    receipt = write("set_learning_goal", **save)
+    assert receipt["revision"] == goal_rev and receipt == write("set_learning_goal", **save)
+
     def plan():
-        return call("query", op="learning_path", book=book, goal="进阶")
+        saved = call("query", **read_goal)
+        assert saved == dict(book=book, goal="进阶", revision=goal_rev)
+        return call("query", op="learning_path", book=book, goal=saved["goal"])
 
     for i, reason in enumerate(["diagnose", "retry", "remediate", "reinforce"]):
         step = plan()["next"]
@@ -59,7 +68,9 @@ with tempfile.TemporaryDirectory() as root:
         env = profile(Path(root) / "host-profile")
         with workbench(host, workspace, env) as session:
             headers = credentials(session)
-            request = dict(op="learning_path", book=book, goal="进阶")
+            saved = expect("query", read_goal, headers)
+            assert saved["revision"] == goal_rev and saved["goal"] == "进阶"
+            request = dict(op="learning_path", book=book, goal=saved["goal"])
             first = expect("query", request, headers)
             assert first["next"]["activity"] == goal
             exercise = expect("query", dict(op="activity", id=goal), headers)
@@ -72,4 +83,12 @@ with tempfile.TemporaryDirectory() as root:
             assert continued["next"]["activity"] == goal
             assert continued["next"]["reason"] == "reinforce"
             assert continued["steps"][-1]["attempts"] == 1
-        print("PASS Workbench HTTP: recommend, open, grade once, and refresh next recommendation")
+            clear = dict(request=uid(), command=dict(op="clear_learning_goal", book=book, expected=goal_rev))
+            expect("run", clear, headers)
+            update = dict(request=uid(), command=dict(op="set_learning_goal", book=book, goal="基础", expected=goal_rev))
+            expect("run", update, headers, status=409)
+            assert expect("query", read_goal, headers) == dict(book=book, goal=None, revision=clear["request"])
+            update["command"]["expected"] = clear["request"]
+            expect("run", update, headers)
+        assert call("query", **read_goal) == dict(book=book, goal="基础", revision=update["request"])
+        print("PASS Workbench HTTP: resume CLI goal, grade, clear, reject stale writer, persist to CLI")

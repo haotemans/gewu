@@ -79,6 +79,21 @@ pub fn backup(db: &Connection, target: impl AsRef<Path>, password: &str) -> Resu
 }
 pub fn restore(source: impl AsRef<Path>, target: impl AsRef<Path>, password: &str) -> Result<()> {
     let target = target.as_ref();
+    let stage = verified(source.as_ref(), target, password)?;
+    {
+        let mut copy = gewu_storage::open(stage.path())?;
+
+        copy.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        gewu_storage::reindex(&mut copy)?;
+    }
+    stage.as_file().sync_all()?;
+    stage.persist_noclobber(target)?;
+    Ok(())
+}
+
+// Shared validation gate: a one-document restore must also reject damage
+// elsewhere in the snapshot, but does not need a migrated or rebuilt index.
+fn verified(source: &Path, target: &Path, password: &str) -> Result<NamedTempFile> {
     let mut bytes = vec![];
     std::fs::File::open(source)?
         .take(MAX + 1024 * 1024 + 1)
@@ -97,15 +112,55 @@ pub fn restore(source: impl AsRef<Path>, target: impl AsRef<Path>, password: &st
     }
     stage.as_file().sync_all()?;
     gewu_storage::check_workspace(stage.path(), true)?;
-    {
-        let mut copy = gewu_storage::open(stage.path())?;
-
-        copy.execute_batch("PRAGMA journal_mode=DELETE;")?;
-        gewu_storage::reindex(&mut copy)?;
-    }
-    stage.as_file().sync_all()?;
-    stage.persist_noclobber(target)?;
-    Ok(())
+    Ok(stage)
 }
 
 pub mod incremental;
+
+/// The caller chooses the format, never an untrusted filename in the archive.
+pub enum Snapshot<'a> {
+    Full(&'a Path),
+    Incremental(&'a Path),
+}
+
+impl Snapshot<'_> {
+    /// Recover a single original or Markdown body to a new standalone path.
+    /// Never open the target as a workspace or follow titles as paths.
+    pub fn restore_file(
+        self,
+        id: &str,
+        revision: Option<i64>,
+        target: &Path,
+        password: &str,
+    ) -> Result<()> {
+        let id = id.parse()?;
+        let mut output = staging(target)?;
+        // Keep the complete plaintext snapshot away from the destination (which
+        // may itself be a synced/export folder). Only the selected bytes leave.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("gewu-restore-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let scratch = builder.tempdir()?;
+        let path = scratch.path().join("workspace");
+        let snapshot = match self {
+            Self::Full(file) => verified(file, &path, password)?,
+            Self::Incremental(manifest) => incremental::verified(manifest, &path, password)?,
+        };
+        {
+            let db = Connection::open_with_flags(
+                snapshot.path(),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            gewu_storage::files::export_document(&db, id, revision, &mut output)?;
+        }
+        snapshot.close()?;
+        scratch.close()?;
+        output.as_file().sync_all()?;
+        output.persist_noclobber(target)?;
+        Ok(())
+    }
+}

@@ -1,6 +1,6 @@
 //! Authenticated snapshots can still contain a broken workspace. Inject damage
 //! into a disposable source *before* sealing it so AEAD verification succeeds.
-use gewu_backup::{backup, incremental, restore};
+use gewu_backup::{Snapshot, backup, incremental, restore};
 use gewu_storage::{Result, files, open};
 use rusqlite::{Connection, params};
 use serde_json::json;
@@ -75,6 +75,16 @@ fn authenticated_corrupt_workspaces_are_never_published() -> Result<()> {
         let manifest = Path::new(info["manifest"].as_str().unwrap());
         let err = incremental::restore(manifest, &target, PASSWORD).unwrap_err();
         assert_eq!(err.to_string(), reason);
+        // A valid selected attachment is not a shortcut around a broken
+        // workspace: even unrelated foreign key damage must fail closed.
+        if reason == "broken foreign key" {
+            for snapshot in [Snapshot::Full(&archive), Snapshot::Incremental(manifest)] {
+                let err = snapshot
+                    .restore_file(DOC, Some(1), &target, PASSWORD)
+                    .unwrap_err();
+                assert_eq!(err.to_string(), reason);
+            }
+        }
         assert!(fs::read_dir(&out)?.next().is_none());
     }
     Ok(())

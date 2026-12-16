@@ -41,6 +41,78 @@ pub(super) fn configure(db: &Connection, book: Option<Uuid>, config: Settings) -
     Ok(json!({"book":book,"settings":config}))
 }
 
+// A goal is a notebook preference, not an AI memory. The namespaced key cannot
+// be supplied to Configure (UUID or global only), or mask inherited settings.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LearningGoal {
+    pub(super) revision: Option<Uuid>,
+    pub(super) goal: Option<String>,
+}
+
+pub(super) fn learning_goal(db: &Connection, book: Uuid) -> Result<LearningGoal> {
+    active_book(db, book)?;
+    let raw = db
+        .query_row(
+            "SELECT config FROM settings WHERE scope=?",
+            [format!("learning-goal:{book}")],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(LearningGoal::default()),
+        Some(raw) => {
+            let stored: LearningGoal = serde_json::from_str(&raw)?;
+            if stored.revision.is_none() {
+                return Err("missing learning goal revision".into());
+            }
+            Ok(stored)
+        }
+    }
+}
+
+pub(super) fn change_goal(
+    db: &Connection,
+    key: Uuid,
+    book: Uuid,
+    goal: Option<String>,
+    expected: Option<Uuid>,
+) -> Result<Value> {
+    // Engine::execute already holds an IMMEDIATE transaction for check + write + receipt.
+    let current = learning_goal(db, book)?;
+    if current.revision != expected {
+        return Err("stale learning goal".into());
+    }
+    if let Some(topic) = &goal {
+        let plan = adaptive::learning_path(db, book, topic)?;
+        if plan["steps"]
+            .as_array()
+            .ok_or("missing learning steps")?
+            .iter()
+            .any(|step| step["reason"] == "check_source")
+        {
+            return Err("stale learning source".into());
+        }
+    } else if current.goal.is_none() {
+        return Err("no learning goal to clear".into());
+    }
+    // Retain the revision on clear: a stale first writer must not resurrect a deleted goal.
+    let state = LearningGoal {
+        revision: Some(key),
+        goal,
+    };
+    let scope = format!("learning-goal:{book}");
+    db.execute(
+        "INSERT INTO settings(scope,config) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET config=excluded.config",
+        params![scope, serde_json::to_string(&state)?],
+    )?;
+    db.execute(
+        "INSERT INTO preference_changes(scope,name,request) VALUES(?,'',?)",
+        params![scope, key.to_string()],
+    )?;
+    Ok(json!({"book":book,"revision":key}))
+}
+
 pub(super) fn annotate(
     db: &Connection,
     key: Uuid,

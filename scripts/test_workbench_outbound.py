@@ -60,13 +60,27 @@ def verify(binary, root):
         expect("ask", confirm, h, 409)
         assert counts() == 0
         prior = expect("preview", query(second), h)
+        size = prior["request_bytes"]
+        assert 0 < size < prior["max_request_bytes"] == 1024 * 1024
 
     with workbench(binary, db, env) as session:
         expect("ask", dict(request=prior["request"], allow_cloud=True), credentials(session), 409)
         assert counts() == 0
 
+    # Only the local host controls the wire budget. A client cannot raise it.
+    for limit in (str(size), str(size - 1), "0", "invalid", "1048577"):
+        env["GEWU_MAX_REQUEST_BYTES"] = limit
+        with workbench(binary, db, env) as session:
+            h = credentials(session)
+            if limit == str(size):
+                preview = expect("preview", query(second), h)
+                assert preview["request_bytes"] == preview["max_request_bytes"] == size
+            else:
+                expect("preview", query(second, max_request_bytes=2**30), h, 409)
+            assert counts() == 0
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         verify(Path(sys.argv[1]).resolve(), Path(tmp))
-    print("PASS: local preview, multi-source scope, full-note practice, tampering, stale version, restart")
+    print("PASS: local preview, multi-source scope, full-note practice, tampering, stale version, restart, request budget")

@@ -19,6 +19,8 @@ test("offline learning path rechecks an outdated recommendation and resumes at t
       } },
       ["POST " + endpoint + "query"]: ({ body }) => {
         const request = JSON.parse(body!);
+        if (request.op === "learning_goal")
+          return { body: { book: "b", goal: null, revision: null } };
         requests.push(request.op + ":" + (request.goal || request.id));
         if (request.op === "learning_path") {
           expect(request.book).toBe("b");
@@ -57,4 +59,61 @@ test("offline learning path rechecks an outdated recommendation and resumes at t
   await app.press("开始推荐练习");
   await app.waitFor("进阶题面");
   expect(writes).toEqual(["base"]);
+});
+
+test("plan resumes the notebook goal, previews alternatives and only commits explicit edits", async () => {
+  const book = { id: "b", book: "b", kind: "book", title: "数学", rev: 1 };
+  const topic = { book: "b", kind: "fill", attempts: 0, streak: 0, step: "practice" };
+  const plan = ["极限", "积分"].map((name) => ({ ...topic, id: name, topic: name }));
+  const writes: string[] = [];
+  const saved: { book: string; goal: string | null; revision: string } = { book: "b", goal: "极限", revision: "r1" };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: { body: {
+        books: [book], cursor: "0", items: [], drafts: [], plan,
+        progress: { attempts: 0, earned: 0, possible: 0 },
+      } },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const q = JSON.parse(body!);
+        expect(q.book).toBe(book.id);
+        if (q.op === "learning_goal") return { body: { ...saved } };
+        expect(q.op).toBe("learning_path");
+        return { body: {
+          book: "b", goal: q.goal, ready: false, steps: [],
+          next: { activity: q.goal, topic: q.goal, reason: "diagnose" },
+        } };
+      },
+      ["POST " + endpoint + "run"]: ({ body }) => {
+        const { command } = JSON.parse(body!);
+        expect(command.book).toBe("b");
+        writes.push(command.op + ":" + command.expected);
+        if (command.expected !== saved.revision) return { status: 409 };
+        saved.revision = "r" + (writes.length + 1);
+        saved.goal = command.goal ?? null;
+        return { body: { book: saved.book, revision: saved.revision } };
+      },
+    },
+  });
+  await app.waitFor("学习计划");
+  await app.press("学习计划");
+  await app.waitFor("极限 · 先做一次诊断");
+  await app.press("目标：积分");
+  await app.waitFor("设为学习目标");
+  expect(writes).toEqual([]);
+  await app.press("设为学习目标");
+  await app.waitFor("已保存：积分");
+  await app.waitFor("积分 · 先做一次诊断");
+  saved.revision = "remote";
+  saved.goal = "极限";
+  await app.press("清除目标");
+  await app.waitFor("已保存：极限");
+  await app.waitFor("极限 · 先做一次诊断");
+  expect(writes).toEqual(["set_learning_goal:r1", "clear_learning_goal:r2"]);
+  await app.press("清除目标");
+  await app.waitFor("目标：极限");
+  expect(writes).toEqual(["set_learning_goal:r1", "clear_learning_goal:r2", "clear_learning_goal:remote"]);
+  expect(saved.goal).toBe(null);
 });
