@@ -1,8 +1,9 @@
 use super::*;
 use gewu_document::{Content, Document};
-use gewu_knowledge::{key, references};
+use gewu_knowledge::{key, occurrences, references};
 use rusqlite::params;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use uuid::Uuid;
 
 pub(super) fn update(db: &Connection, d: &Document) -> Result<()> {
@@ -51,8 +52,37 @@ pub fn references_for(db: &Connection, id: Uuid) -> Result<Value> {
         ORDER BY r.source,r.pos",
     )?;
     let mut out = Vec::new();
+    // Rows are ordered by source and offset. Reuse the same SQLite read
+    // snapshot and parse once per contributing note, not once per link.
+    let mut head = db.prepare_cached("SELECT rev,body FROM heads WHERE id=?")?;
+    let mut current = String::new();
+    let mut rev = 0;
+    let mut spans = VecDeque::new();
     let mut rows = stmt.query([id.to_string()])?;
     while let Some(row) = rows.next()? {
+        let source = row.get_ref(0)?.as_str()?;
+        let offset = row.get::<_, usize>(1)?;
+        if source != current {
+            current = source.to_owned();
+            let mut note = head.query([source])?;
+            let note = note.next()?.ok_or("missing wiki source")?;
+            rev = note.get::<_, i64>(0)?;
+            spans.clear();
+            for o in occurrences(note.get_ref(1)?.as_str()?) {
+                spans.push_back((o.reference, o.end, o.alias.map(str::to_owned), o.embed));
+            }
+        }
+        // Backlink queries may omit earlier links to unrelated notes. Both
+        // streams are in byte order; never attach text to a stale index row.
+        let name = row.get_ref(2)?.as_str()?;
+        let heading = row.get::<_, Option<String>>(3)?;
+        while spans.front().is_some_and(|(r, ..)| r.offset < offset) {
+            spans.pop_front();
+        }
+        let (_, end, alias, embed) = spans
+            .pop_front()
+            .filter(|(r, ..)| r.offset == offset && r.target == name && r.heading == heading)
+            .ok_or("wiki source changed; reindex workspace")?;
         let count = row.get::<_, i64>(4)?;
         let target = if count == 1 {
             Some(row.get::<_, String>(5)?)
@@ -65,8 +95,8 @@ pub fn references_for(db: &Connection, id: Uuid) -> Result<Value> {
             _ => "ambiguous",
         };
         out.push(
-            json!({"source":row.get::<_,String>(0)?,"offset":row.get::<_,usize>(1)?,
-            "name":row.get::<_,String>(2)?,"heading":row.get::<_,Option<String>>(3)?,
+            json!({"source":source,"source_rev":rev,"offset":offset,"end":end,"alias":alias,"embed":embed,
+            "name":name,"heading":heading,
             "target":target,"state":state}),
         );
     }

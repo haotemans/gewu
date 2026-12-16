@@ -1,0 +1,163 @@
+{
+  "date_utc": "2026-12-16",
+  "environment": {
+    "os": "Debian GNU/Linux 13 x86_64",
+    "processor": "AMD EPYC 9V74",
+    "logical_cpus_available": 9,
+    "mem_total_kib": 10206448,
+    "sqlite": "3.50.2",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "temporary_storage": "tmpfs",
+    "build": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo build --offline --locked --release -p gewu-engine --example learning_stress",
+    "sampling": "single run per build and event count, on shared host; cold OS cache not controlled"
+  },
+  "baseline": {
+    "commit": "59ec28046a9d8f3eeb95da09a68fe110886a9443",
+    "binary_sha256": "9b449d552bb872db5f8e61eb59e2dbe37fecf5238051c916726fa34ee30fd0a0"
+  },
+  "candidate": {
+    "commit": "dd354bf02bb8495b42fec49c5e2fcafc625ad7ff",
+    "binary_sha256": "08ddd49091a4d56d81a05fe9d9515367864b2d4bcc2cba6645f943b91466fe2e"
+  },
+  "bundled_sqlite_vm_steps": {
+    "history_1000": [
+      14014,
+      47,
+      14
+    ],
+    "history_10000": [
+      140014,
+      47,
+      14
+    ],
+    "fields": [
+      "previous_frontier",
+      "new_frontier_with_canonical_validation",
+      "skills_log_max"
+    ]
+  },
+  "results": [
+    {
+      "studio_answer_count": 1000,
+      "baseline": {
+        "arch": "x86_64",
+        "book_attempts": [
+          1750,
+          250
+        ],
+        "book_earned": [
+          1404,
+          209
+        ],
+        "database_bytes": 1970176,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.510089,
+          "next_studio_recommendation": 4.768134,
+          "progress_generate_import": 5.027013999999999,
+          "progress_generate_replay": 2.817351,
+          "reopen_both_handles": 1.057145,
+          "reopened_scope_and_total_queries": 5.722233,
+          "reopened_studio_replay": 6.978029,
+          "studio_submit_including_remediation_check": 374.230764
+        },
+        "fixture_sha256": "f8bc93c112b3f3533df8ef1a9c27067e8d5156ed8ac240ae156d88d999142ee1",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 1000
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "book_attempts": [
+          1750,
+          250
+        ],
+        "book_earned": [
+          1404,
+          209
+        ],
+        "database_bytes": 1982464,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.376589,
+          "next_studio_recommendation": 4.738882,
+          "progress_generate_import": 4.757701,
+          "progress_generate_replay": 2.608637,
+          "reopen_both_handles": 0.971817,
+          "reopened_scope_and_total_queries": 5.696958,
+          "reopened_studio_replay": 6.4272599999999995,
+          "studio_submit_including_remediation_check": 162.356133
+        },
+        "fixture_sha256": "f8bc93c112b3f3533df8ef1a9c27067e8d5156ed8ac240ae156d88d999142ee1",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 1000
+      }
+    },
+    {
+      "studio_answer_count": 10000,
+      "baseline": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 15634432,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.949712,
+          "next_studio_recommendation": 69.711924,
+          "progress_generate_import": 7.216218,
+          "progress_generate_replay": 3.049601,
+          "reopen_both_handles": 0.992207,
+          "reopened_scope_and_total_queries": 58.359288,
+          "reopened_studio_replay": 73.783072,
+          "studio_submit_including_remediation_check": 33542.728015
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 15646720,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.39076999999999995,
+          "next_studio_recommendation": 59.979604,
+          "progress_generate_import": 5.1814599999999995,
+          "progress_generate_replay": 2.741818,
+          "reopen_both_handles": 1.239221,
+          "reopened_scope_and_total_queries": 53.751353,
+          "reopened_studio_replay": 66.477389,
+          "studio_submit_including_remediation_check": 2469.278696
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      }
+    }
+  ]
+}

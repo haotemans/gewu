@@ -84,12 +84,7 @@ pub fn save(db: &Connection, dir: &Path, password: &str) -> Result<Value> {
     db.backup("main", snapshot.path(), None)?;
     {
         let copy = Connection::open(snapshot.path())?;
-        copy.execute_batch(
-            "PRAGMA journal_mode=DELETE;
-        PRAGMA secure_delete=ON; DROP TABLE IF EXISTS editor_drafts;
-        UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
-        DELETE FROM vault_base;",
-        )?;
+        sanitize(&copy)?;
     }
     let mut file = fs::File::open(snapshot.path())?;
     let mut ids = vec![];
@@ -128,6 +123,11 @@ pub fn save(db: &Connection, dir: &Path, password: &str) -> Result<Value> {
     Ok(json!({"manifest":file,"blocks":ids.len(),"written":written}))
 }
 pub fn restore(manifest: &Path, target: &Path, password: &str) -> Result<()> {
+    verified(manifest, target, password)?.persist_noclobber(target)?;
+    Ok(())
+}
+
+pub(super) fn verified(manifest: &Path, target: &Path, password: &str) -> Result<NamedTempFile> {
     let dir = manifest.parent().ok_or("manifest path required")?;
     let (key, secret) = repo(dir, password, false)?;
     let bytes = open(&key, manifest, 16 * 1024 * 1024)?;
@@ -141,17 +141,8 @@ pub fn restore(manifest: &Path, target: &Path, password: &str) -> Result<()> {
         stage.write_all(&decode(&key, &secret, dir, &id)?)?;
     }
     stage.as_file().sync_all()?;
-    {
-        let db = Connection::open(stage.path())?;
-        gewu_storage::validate_version(&db)?;
-        let check: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-        if check != "ok" {
-            return Err("restore integrity failure".into());
-        }
-        db.prepare("SELECT seq FROM events LIMIT 1")?;
-    }
-    stage.persist_noclobber(target)?;
-    Ok(())
+    gewu_storage::check_workspace(stage.path(), true)?;
+    Ok(stage)
 }
 
 pub fn merge(db: &mut Connection, manifest: &Path, password: &str) -> Result<Value> {

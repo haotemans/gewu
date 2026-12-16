@@ -27,7 +27,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let mut h = History::open(path)?;
-    const USAGE: &str = "expected new-id, record BOOK EARNED POSSIBLE or show [BOOK]. Sync builds also accept sync BOOK URL";
+    const USAGE: &str = "expected new-id, record BOOK EARNED POSSIBLE, record-question BOOK QUESTION REQUEST 0|1, review BOOK or show [BOOK]. Sync builds also accept sync BOOK URL";
     match cmd {
         [op, book, earned, possible] if op == "record" => {
             let a = Attempt {
@@ -37,6 +37,19 @@ fn main() -> Result<()> {
             };
             h.merge(book.parse()?, std::slice::from_ref(&a))?;
             println!("{}", a.id);
+        }
+        [op, book, question, request, score] if op == "record-question" => {
+            let correct = match score.as_str() {
+                "1" => true,
+                "0" => false,
+                _ => return Err("expected 0 or 1".into()),
+            };
+            h.record_question(book.parse()?, question.parse()?, request.parse()?, correct)?;
+        }
+        [op, book] if op == "review" => {
+            for question in h.review(book.parse()?)? {
+                println!("{question}");
+            }
         }
         [op] if op == "show" => println!("{:?}", h.summary(None)?),
         [op, book] if op == "show" => println!("{:?}", h.summary(Some(book.parse()?))?),

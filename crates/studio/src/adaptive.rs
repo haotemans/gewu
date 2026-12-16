@@ -1,5 +1,9 @@
 //! Declarative activities, with no executable content. All mutations share Engine's request transaction.
+mod experiments;
+mod path;
 use super::*;
+pub use experiments::MathExperiment;
+pub use path::learning_path;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
@@ -30,15 +34,7 @@ fn eval(c: &[f64], x: f64) -> Result<f64> {
     Ok(n)
 }
 pub fn plot(coefficients: Vec<f64>, min: f64, max: f64, steps: usize) -> Result<Value> {
-    if !(1..=16).contains(&coefficients.len()) || !(2..=1000).contains(&steps) || min >= max {
-        return Err("invalid plot bounds".into());
-    }
-    let mut out = vec![];
-    for i in 0..=steps {
-        let x = min + (max - min) * (i as f64 / steps as f64);
-        out.push(json!([x, eval(&coefficients, x)?]));
-    }
-    Ok(Value::Array(out))
+    Ok(json!(experiments::samples(&coefficients, min, max, steps)?))
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -266,6 +262,13 @@ pub fn submit(db: &Connection, key: Uuid, id: Uuid, reply: Value) -> Result<Valu
     db.execute(
         "INSERT INTO attempts VALUES(?,?,?,1)",
         params![book, key.to_string(), correct],
+    )?;
+    gewu_storage::track_graded_question(
+        db,
+        &book,
+        &key.to_string(),
+        &id.to_string(),
+        gewu_storage::QuestionGrade::Studio,
     )?;
     let progress = track(db, key, &book, &a.topic, correct)?;
     Ok(

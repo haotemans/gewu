@@ -1,0 +1,29 @@
+{
+  "arch": "x86_64",
+  "book_attempts": [
+    1000750,
+    250
+  ],
+  "book_earned": [
+    800141,
+    209
+  ],
+  "database_bytes": 1531191296,
+  "debug_assertions": false,
+  "elapsed_ms": {
+    "first_studio_recommendation": 0.5480870000000001,
+    "next_studio_recommendation": 14789.976653,
+    "progress_generate_import": 6.6662099999999995,
+    "progress_generate_replay": 2.9357010000000003,
+    "reopen_both_handles": 2.0902030000000003,
+    "reopened_scope_and_total_queries": 17161.614536999998,
+    "reopened_studio_replay": 10481.143226,
+    "studio_submit_including_remediation_check": 768449.9716469999
+  },
+  "fixture_sha256": "ea3af7039090136be4eeed110af13b53bd5924ece6f55b3f4fb0784dd0ef8100",
+  "os": "linux",
+  "progress_batch_max": 1024,
+  "progress_score_only_events": 1000,
+  "seed": 20261216,
+  "studio_graded_events": 1000000
+}

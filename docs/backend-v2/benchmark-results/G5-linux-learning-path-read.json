@@ -1,0 +1,318 @@
+{
+  "date_utc": "2026-12-16",
+  "builds": {
+    "baseline": {
+      "commit": "7dd9a47995746db508bb15ee1982d9d3c3d06683",
+      "binaries_sha256": {
+        "stress": "08ddd49091a4d56d81a05fe9d9515367864b2d4bcc2cba6645f943b91466fe2e",
+        "workbench": "87cdbbab0f338a9be60c77b6a6e92aded646ece60c0f6c2d3fde10db9b1bb5cb",
+        "cli": "d8f69a1983b72bc7702a3e9e2604f97e93ce05782279584f3eecbfdb10ab7c65"
+      }
+    },
+    "candidate": {
+      "commit": "e256dd29b3ea6dfd72872135dc5d67686ac21d96",
+      "binaries_sha256": {
+        "stress": "08f60ed32eab09d98e11651a349598344455d9fbb608943201b92af875245e9c",
+        "workbench": "1ae7ae48a1d5a0606dd6e6817bc1921c9b4db5892c7516011cd40b859348c736",
+        "cli": "cca19922804be3d4bb757d2c0c917487e8be3de48d17390f1832d283265d5c79"
+      }
+    }
+  },
+  "environment": {
+    "os": "Debian GNU/Linux 13 x86_64",
+    "processor": "AMD EPYC 9V74",
+    "available_logical_cpus": 9,
+    "mem_total_kib": 10206448,
+    "host": "shared cloud runner; uncontrolled OS cache; tmpfs fixtures",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "linked_sqlite": "3.50.2",
+    "profile": "Release; CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2; --offline --locked"
+  },
+  "workbench_loopback": {
+    "seed": 20261216,
+    "studio_attempts": 10004,
+    "scoped_attempts": [
+      1744,
+      1714,
+      1616,
+      1659,
+      1626,
+      1645
+    ],
+    "identical_workbench_responses": 3,
+    "verified_reads_per_host": 10,
+    "response_sha256": "7a80bba7f60f5746c3f363e6251d60b279b130c3ae41b7b26cbb67f2e52d8008",
+    "baseline_ms": [
+      22.718244,
+      22.577422,
+      23.475877,
+      23.317879,
+      24.804922,
+      23.253412,
+      23.287513
+    ],
+    "candidate_ms": [
+      4.682154,
+      4.625999,
+      4.499939,
+      4.535863,
+      4.455152,
+      4.694002,
+      4.770186
+    ],
+    "baseline_p50_ms": 23.287513,
+    "candidate_p50_ms": 4.625999,
+    "baseline_startup_ms": {
+      "first_open": 35.113294,
+      "reopen": 29.182808
+    },
+    "candidate_startup_ms": {
+      "first_open": 34.590745,
+      "reopen": 34.088408
+    },
+    "copied_database_before_open": {
+      "bytes": 15536128,
+      "covering_index_present": false
+    },
+    "baseline_database_after_open": {
+      "bytes": 15536128,
+      "covering_index_present": false
+    },
+    "candidate_database_after_open": {
+      "bytes": 16424960,
+      "covering_index_present": true
+    }
+  },
+  "stress_runs": [
+    {
+      "order": "baseline,candidate",
+      "baseline": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 15646720,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.700476,
+          "next_studio_recommendation": 57.068592,
+          "progress_generate_import": 9.872244,
+          "progress_generate_replay": 3.278937,
+          "reopen_both_handles": 1.0743809999999998,
+          "reopened_scope_and_total_queries": 55.669222,
+          "reopened_studio_replay": 69.11721899999999,
+          "studio_submit_including_remediation_check": 2434.976468
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 16650240,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.43712900000000005,
+          "next_studio_recommendation": 7.406653,
+          "progress_generate_import": 5.30268,
+          "progress_generate_replay": 2.847677,
+          "reopen_both_handles": 0.9129980000000001,
+          "reopened_scope_and_total_queries": 9.750249,
+          "reopened_studio_replay": 64.240833,
+          "studio_submit_including_remediation_check": 2561.2838460000003
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      }
+    },
+    {
+      "order": "candidate,baseline",
+      "baseline": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 15646720,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.796682,
+          "next_studio_recommendation": 56.256477,
+          "progress_generate_import": 5.46857,
+          "progress_generate_replay": 3.560952,
+          "reopen_both_handles": 1.172339,
+          "reopened_scope_and_total_queries": 70.423744,
+          "reopened_studio_replay": 82.649073,
+          "studio_submit_including_remediation_check": 2635.726536
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 16650240,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.517922,
+          "next_studio_recommendation": 7.721999,
+          "progress_generate_import": 4.685799,
+          "progress_generate_replay": 3.382833,
+          "reopen_both_handles": 0.9547,
+          "reopened_scope_and_total_queries": 9.975078,
+          "reopened_studio_replay": 76.207281,
+          "studio_submit_including_remediation_check": 2302.853997
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      }
+    },
+    {
+      "order": "baseline,candidate",
+      "baseline": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 15646720,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.584241,
+          "next_studio_recommendation": 45.880143999999994,
+          "progress_generate_import": 6.949689,
+          "progress_generate_replay": 3.6030849999999996,
+          "reopen_both_handles": 1.045256,
+          "reopened_scope_and_total_queries": 56.950654,
+          "reopened_studio_replay": 67.996638,
+          "studio_submit_including_remediation_check": 2249.878542
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "book_attempts": [
+          10750,
+          250
+        ],
+        "book_earned": [
+          8549,
+          209
+        ],
+        "database_bytes": 16650240,
+        "debug_assertions": false,
+        "elapsed_ms": {
+          "first_studio_recommendation": 0.619785,
+          "next_studio_recommendation": 7.301944000000001,
+          "progress_generate_import": 7.214053,
+          "progress_generate_replay": 4.033734,
+          "reopen_both_handles": 1.09365,
+          "reopened_scope_and_total_queries": 9.488865,
+          "reopened_studio_replay": 71.130821,
+          "studio_submit_including_remediation_check": 2139.054785
+        },
+        "fixture_sha256": "6c55db95d4ade80e47e235966d91988379394921683ede4450db5b35b90e08f7",
+        "os": "linux",
+        "progress_batch_max": 1024,
+        "progress_score_only_events": 1000,
+        "seed": 20261216,
+        "studio_graded_events": 10000
+      }
+    }
+  ],
+  "candidate_explain_diagnostic_separate_python_sqlite": {
+    "sqlite_version": "3.55.0",
+    "query_plan": [
+      "MATERIALIZE items",
+      "MATERIALIZE path",
+      "SETUP",
+      "SCAN CONSTANT ROW",
+      "RECURSIVE STEP",
+      "SEARCH a USING INDEX topic_index (book=?)",
+      "SEARCH h USING INDEX sqlite_autoindex_heads_1 (id=?)",
+      "SCAN p",
+      "SEARCH a USING INDEX topic_index (book=?)",
+      "BLOOM FILTER ON p (topic=?)",
+      "SEARCH p USING AUTOMATIC COVERING INDEX (topic=?)",
+      "SEARCH b USING INDEX sqlite_autoindex_heads_1 (id=?)",
+      "SEARCH h USING INDEX sqlite_autoindex_heads_1 (id=?) LEFT-JOIN",
+      "SEARCH s USING INDEX sqlite_autoindex_skills_1 (book=? AND topic=?) LEFT-JOIN",
+      "MATERIALIZE ranked",
+      "CO-ROUTINE (subquery-11)",
+      "CO-ROUTINE (subquery-12)",
+      "MATERIALIZE candidates",
+      "SCAN a",
+      "SEARCH r USING INDEX sqlite_autoindex_responses_1 (id=?)",
+      "CORRELATED LIST SUBQUERY 7",
+      "SEARCH q USING COVERING INDEX responses_by_activity (activity=?)",
+      "SEARCH t USING INDEX sqlite_autoindex_skills_log_1 (id=?) LEFT-JOIN",
+      "USE TEMP B-TREE FOR ORDER BY",
+      "SEARCH l USING INDEX sqlite_autoindex_skills_log_1 (id=?) LEFT-JOIN",
+      "SCAN candidates",
+      "USE TEMP B-TREE FOR ORDER BY",
+      "SCAN (subquery-12)",
+      "USE TEMP B-TREE FOR ORDER BY",
+      "SCAN (subquery-11)",
+      "MATERIALIZE totals",
+      "SCAN a",
+      "USE TEMP B-TREE FOR GROUP BY",
+      "CORRELATED SCALAR SUBQUERY 4",
+      "SEARCH r USING COVERING INDEX responses_by_activity (activity=?)",
+      "CORRELATED SCALAR SUBQUERY 5",
+      "SEARCH r USING COVERING INDEX responses_by_activity (activity=?)",
+      "SCAN a",
+      "BLOOM FILTER ON r (activity=?)",
+      "SEARCH r USING AUTOMATIC PARTIAL COVERING INDEX (activity=?) LEFT-JOIN",
+      "BLOOM FILTER ON t (topic=?)",
+      "SEARCH t USING AUTOMATIC COVERING INDEX (topic=?) LEFT-JOIN"
+    ]
+  }
+}

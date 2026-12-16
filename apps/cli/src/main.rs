@@ -17,26 +17,81 @@ fn main() -> Result<()> {
         println!("{}", Engine::check_workspace(db.as_ref(), true)?);
         return Ok(());
     }
+    // The first path is an encrypted input, never a workspace to initialize.
+    if op == "restore-preview" {
+        #[cfg(not(feature = "backup"))]
+        return Err("restore-preview requires the backup component".into());
+        #[cfg(feature = "backup")]
+        {
+            let [kind, book] = rest else {
+                return Err(
+                    "usage: gewu-engine SNAPSHOT restore-preview full|incremental BOOK_ID".into(),
+                );
+            };
+            let preview = snapshot(kind, db)?.preview_notebook(book, &backup_password()?)?;
+            println!("{preview}");
+            return Ok(());
+        }
+    }
+    if op == "restore-notebook" {
+        #[cfg(not(feature = "backup"))]
+        return Err("restore-notebook requires the backup component".into());
+        #[cfg(feature = "backup")]
+        {
+            let [kind, source, book] = rest else {
+                return Err(
+                    "usage: gewu-engine NEW_DIR restore-notebook full|incremental SNAPSHOT BOOK_ID"
+                        .into(),
+                );
+            };
+            return snapshot(kind, source)?.restore_notebook(
+                book,
+                db.as_ref(),
+                &backup_password()?,
+            );
+        }
+    }
+    // Even an unavailable feature or malformed restore invocation must never
+    // create an empty SQLite workspace at the requested export path.
+    if op == "restore-file" {
+        #[cfg(not(feature = "backup"))]
+        return Err("restore-file requires the backup component".into());
+        #[cfg(feature = "backup")]
+        {
+            let [kind, source, id, tail @ ..] = rest else {
+                return Err(
+                    "usage: gewu-engine OUTPUT restore-file full|incremental SNAPSHOT ID [REV]"
+                        .into(),
+                );
+            };
+            let revision = match tail {
+                [] => None,
+                [rev] => Some(rev.parse()?),
+                _ => return Err("expected at most one revision".into()),
+            };
+            return snapshot(kind, source)?.restore_file(
+                id,
+                revision,
+                db.as_ref(),
+                &backup_password()?,
+            );
+        }
+    }
     #[cfg(feature = "backup")]
     if let ("restore-incremental", [manifest]) = (op.as_str(), rest) {
         return gewu_engine::backup::incremental::restore(
             manifest.as_ref(),
             db.as_ref(),
-            &std::env::var("GEWU_BACKUP_PASSWORD")?,
+            &backup_password()?,
         );
     }
     #[cfg(feature = "backup")]
     if op == "restore" && rest.len() == 1 {
-        return gewu_engine::backup::restore(&rest[0], db, &std::env::var("GEWU_BACKUP_PASSWORD")?);
+        return gewu_engine::backup::restore(&rest[0], db, &backup_password()?);
     }
     #[cfg(feature = "backup")]
     if let ("pull", [provider, remote]) = (op.as_str(), rest) {
-        return cloud::pull(
-            db.as_ref(),
-            provider,
-            remote,
-            &std::env::var("GEWU_BACKUP_PASSWORD")?,
-        );
+        return cloud::pull(db.as_ref(), provider, remote, &backup_password()?);
     }
     #[cfg(feature = "scholar")]
     if let ("crossref", [term]) = (op.as_str(), rest) {
@@ -61,12 +116,17 @@ fn main() -> Result<()> {
             | "work"
             | "enqueue"
             | "jobs"
+            | "job-steps"
+            | "pause"
+            | "resume"
+            | "retry-review"
             | "recover-jobs"
             | "reset"
             | "vectorize"
             | "similar"
             | "cancel"
             | "mcp"
+            | "tool"
             | "media"
             | "watch"
             | "vault"
@@ -85,7 +145,7 @@ fn main() -> Result<()> {
             return cloud::push(
                 &engine,
                 provider,
-                &std::env::var("GEWU_BACKUP_PASSWORD")?,
+                &backup_password()?,
                 op == "push-verified",
             );
         }
@@ -106,15 +166,22 @@ fn main() -> Result<()> {
             }
         }
         #[cfg(feature = "backup")]
-        ("incremental", [dir]) => {
-            engine.incremental(dir.as_ref(), &std::env::var("GEWU_BACKUP_PASSWORD")?)?
-        }
+        ("incremental", [dir]) => engine.incremental(dir.as_ref(), &backup_password()?)?,
         #[cfg(feature = "backup")]
         ("merge-snapshot", [manifest]) => {
-            engine.merge_snapshot(manifest.as_ref(), &std::env::var("GEWU_BACKUP_PASSWORD")?)?
+            engine.merge_snapshot(manifest.as_ref(), &backup_password()?)?
         }
         #[cfg(feature = "mcp")]
-        ("mcp", [book]) => return mcp::serve(&engine, book.parse()?),
+        ("mcp", [book]) => return mcp::serve(&engine, book.parse()?, "search,read_note,schedule"),
+        #[cfg(feature = "mcp")]
+        ("mcp", [book, flag, allow]) if flag == "--tools" => {
+            return mcp::serve(&engine, book.parse()?, allow);
+        }
+        #[cfg(feature = "mcp")]
+        ("tool", [book, flag, allow]) if flag == "--tools" => {
+            mcp::once(&engine, book.parse()?, allow)?
+        }
+
         #[cfg(feature = "media")]
         ("media", [id, voice, target]) => {
             return media::render(&engine, id.parse()?, voice, target.as_ref());
@@ -192,7 +259,7 @@ fn main() -> Result<()> {
             if interval < 60 {
                 return Err("minimum interval 60 seconds".into());
             }
-            let password = std::env::var("GEWU_BACKUP_PASSWORD")?;
+            let password = backup_password()?;
             loop {
                 let name = format!(
                     "gewu-{}-{}.gewu",
@@ -211,7 +278,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "backup")]
         ("backup", [path]) => {
-            engine.backup(path, &std::env::var("GEWU_BACKUP_PASSWORD")?)?;
+            engine.backup(path, &backup_password()?)?;
             return Ok(());
         }
         #[cfg(feature = "ai")]
@@ -224,6 +291,23 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "ai")]
         ("jobs", []) => engine.jobs()?,
+        #[cfg(feature = "ai")]
+        ("job-steps", [id]) => engine.job_steps(id.parse()?)?,
+        #[cfg(feature = "ai")]
+        ("pause", [id]) => {
+            engine.pause_job(id.parse()?)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ai")]
+        ("resume", [id]) => {
+            engine.resume_job(id.parse()?)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ai")]
+        ("retry-review", [id, ack]) if ack == "--accept-possible-charge" => {
+            engine.retry_interrupted_review(id.parse()?)?;
+            return Ok(());
+        }
         ("recover-jobs", []) => serde_json::json!({"failed":engine.recover_jobs()?}),
         #[cfg(feature = "ai")]
         ("cancel", [id]) => {
@@ -250,3 +334,27 @@ use gewu_server_host as server;
 
 #[cfg(feature = "backup")]
 use gewu_cloud as cloud;
+
+#[cfg(feature = "backup")]
+fn backup_password() -> Result<String> {
+    // main's Termination prints errors with Debug. VarError::NotUnicode
+    // retains the raw environment value, so never propagate it.
+    use std::env::VarError;
+    std::env::var("GEWU_BACKUP_PASSWORD").map_err(|error| {
+        match error {
+            VarError::NotPresent => "GEWU_BACKUP_PASSWORD is not set",
+            VarError::NotUnicode(_) => "GEWU_BACKUP_PASSWORD must be valid UTF-8",
+        }
+        .into()
+    })
+}
+
+#[cfg(feature = "backup")]
+fn snapshot<'a>(kind: &str, source: &'a str) -> Result<gewu_engine::backup::Snapshot<'a>> {
+    use gewu_engine::backup::Snapshot;
+    match kind {
+        "full" => Ok(Snapshot::Full(source.as_ref())),
+        "incremental" => Ok(Snapshot::Incremental(source.as_ref())),
+        _ => Err("expected full or incremental".into()),
+    }
+}

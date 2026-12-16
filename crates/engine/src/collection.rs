@@ -148,11 +148,50 @@ fn receive(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     active_book(&tx, book)?;
     // Connection-private staging never enters a workspace snapshot. Bound all pending data.
+    // Expire whole transfers, never just the oldest chunks of an active upload.
     tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS parts(handle TEXT,pos INTEGER,data BLOB,at INTEGER,PRIMARY KEY(handle,pos));
- DELETE FROM parts WHERE at<unixepoch()-900;")?;
+ DELETE FROM parts WHERE handle IN (SELECT handle FROM parts GROUP BY handle HAVING max(at)<unixepoch()-900);")?;
     let handle = format!("{book}:{}:{}:{}", kind.tag(), entry.origin, entry.hash);
-    if offset == 0 {
-        tx.execute("DELETE FROM parts WHERE handle=?", [&handle])?;
+    // Preserve the old deterministic fork UUID, but scope staging by size as well.
+    let stage = format!("{handle}:{}", entry.size);
+    let replay = tx
+        .query_row(
+            "SELECT data=? FROM parts WHERE handle=? AND pos=?",
+            params![data, stage, offset],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    if replay == Some(true) {
+        // v1 clients always replay from zero after a disconnect. Advertise a
+        // verified skip only on that first chunk. Old clients can ignore it.
+        let mut response = json!({"next":offset + data.len()});
+        if offset == 0 {
+            let mut stmt = tx.prepare("SELECT data FROM parts WHERE handle=? ORDER BY pos")?;
+            let mut rows = stmt.query([&stage])?;
+            let mut hash = Sha256::new();
+            let mut end = 0;
+            while let Some(row) = rows.next()? {
+                let bytes = row.get::<_, Vec<u8>>(0)?;
+                end += bytes.len();
+                hash.update(bytes);
+            }
+            if end > CHUNK {
+                response["resume"] = json!({"offset":end,"sha256":format!("{:x}",hash.finalize())});
+            }
+        }
+        tx.execute(
+            "UPDATE parts SET at=unixepoch() WHERE handle=? AND pos=?",
+            params![stage, offset],
+        )?;
+        tx.commit()?;
+        return Ok(response);
+    }
+    if replay == Some(false) {
+        // A bad staged prefix can be repaired by replaying from zero.
+        tx.execute(
+            "DELETE FROM parts WHERE handle=? AND pos>=?",
+            params![stage, offset],
+        )?;
     }
     let used = tx.query_row("SELECT coalesce(sum(length(data)),0) FROM parts", [], |r| {
         r.get::<_, usize>(0)
@@ -162,7 +201,7 @@ fn receive(
     }
     let next = tx.query_row(
         "SELECT coalesce(max(pos+length(data)),0) FROM parts WHERE handle=?",
-        [&handle],
+        [&stage],
         |r| r.get::<_, usize>(0),
     )?;
     if next != offset {
@@ -170,7 +209,7 @@ fn receive(
     }
     tx.execute(
         "INSERT INTO parts VALUES(?,?,?,unixepoch())",
-        params![handle, offset, data],
+        params![stage, offset, data],
     )?;
     if offset + data.len() < entry.size {
         tx.commit()?;
@@ -179,7 +218,7 @@ fn receive(
     let mut bytes = Vec::with_capacity(entry.size);
     {
         let mut stmt = tx.prepare("SELECT data FROM parts WHERE handle=? ORDER BY pos")?;
-        let mut rows = stmt.query([&handle])?;
+        let mut rows = stmt.query([&stage])?;
         while let Some(row) = rows.next()? {
             bytes.extend(row.get::<_, Vec<u8>>(0)?)
         }
@@ -187,7 +226,7 @@ fn receive(
     if digest(&bytes) != entry.hash {
         return Err("corrupt transfer".into());
     }
-    tx.execute("DELETE FROM parts WHERE handle=?", [&handle])?;
+    tx.execute("DELETE FROM parts WHERE handle=?", [&stage])?;
     let content = match kind {
         Kind::Files => Content::File {
             digest: entry.hash.clone(),
@@ -295,6 +334,33 @@ impl Engine {
         }
     }
 }
+// A server hint is not a receipt. Only skip complete chunks when their
+// digest agrees with this local version. Otherwise replay normally.
+#[cfg(feature = "sync")]
+fn verified_resume(
+    response: &Value,
+    size: usize,
+    mut read: impl FnMut(usize) -> Result<Vec<u8>>,
+) -> Result<usize> {
+    let hint = &response["resume"];
+    let Some(end) = hint["offset"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > CHUNK && *n < size && n.is_multiple_of(CHUNK))
+    else {
+        return Ok(CHUNK);
+    };
+    let mut hash = Sha256::new();
+    for pos in (0..end).step_by(CHUNK) {
+        hash.update(read(pos)?);
+    }
+    Ok(if hint["sha256"] == format!("{:x}", hash.finalize()) {
+        end
+    } else {
+        CHUNK
+    })
+}
+
 #[cfg(feature = "sync")]
 impl Engine {
     pub async fn sync_collection(
@@ -334,15 +400,17 @@ impl Engine {
                 }
             }
         }
+        let mut resumed_bytes = 0u64;
         let mut uploaded = 0;
         let mut downloaded = 0;
         for (key, entry) in &local {
             if remote.contains_key(key) {
                 continue;
             }
-            for offset in (0..entry.size.max(1)).step_by(CHUNK) {
+            let mut offset = 0;
+            loop {
                 let data = part(&self.db, book, kind, entry, offset)?;
-                send(Transfer::Write {
+                let ack = send(Transfer::Write {
                     book,
                     kind,
                     entry: entry.clone(),
@@ -350,6 +418,28 @@ impl Engine {
                     data: STANDARD.encode(data),
                 })
                 .await?;
+                if offset + CHUNK >= entry.size {
+                    if !(ack["op"] == "import" || ack["state"] == "unchanged")
+                        || ack["id"]
+                            .as_str()
+                            .and_then(|id| Uuid::parse_str(id).ok())
+                            .is_none()
+                    {
+                        return Err("missing collection receipt".into());
+                    }
+                    break;
+                }
+                if ack["next"].as_u64() != Some((offset + CHUNK) as u64) {
+                    return Err("invalid collection offset".into());
+                }
+                if offset == 0 {
+                    offset = verified_resume(&ack, entry.size, |pos| {
+                        part(&self.db, book, kind, entry, pos)
+                    })?;
+                    resumed_bytes += (offset - CHUNK) as u64;
+                } else {
+                    offset += CHUNK;
+                }
             }
             uploaded += 1;
         }
@@ -370,13 +460,88 @@ impl Engine {
             }
             downloaded += 1;
         }
-        Ok(json!({"book":book,"kind":kind,"uploaded":uploaded,"downloaded":downloaded}))
+        Ok(
+            json!({"book":book,"kind":kind,"uploaded":uploaded,"downloaded":downloaded,"resumed_bytes":resumed_bytes}),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sync")]
+    #[test]
+    fn verify_before_skipping_staged_bytes() -> Result<()> {
+        let end = CHUNK * 2;
+        let size = end + 1;
+        let read = |offset: usize| Ok(vec![(offset / CHUNK) as u8; CHUNK]);
+        let sha = digest(&[read(0)?, read(CHUNK)?].concat());
+        let ack = json!({"next": CHUNK, "resume":{"offset":end,"sha256":sha}});
+        assert_eq!(verified_resume(&ack, size, read)?, end);
+        assert_eq!(verified_resume(&ack, size, |_| Ok(vec![0; CHUNK]))?, CHUNK);
+        for invalid in [
+            json!({"next":CHUNK}), // old host
+            json!({"resume":{"offset":end+1}}),
+            json!({"resume":{"offset":end-1}}),
+            json!({"resume":{"offset":u64::MAX}}),
+        ] {
+            assert_eq!(
+                verified_resume(&invalid, size, |_| panic!("must not read"))?,
+                CHUNK
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replay_repairs_bad_prefix_and_expires_entire_checkpoint() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut e = Engine::open(tmp.path().join("upload.sqlite"))?;
+        let book = Uuid::new_v4();
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Apply {
+                change: Change::Create {
+                    id: book,
+                    book,
+                    title: "A".into(),
+                    content: Content::Book,
+                },
+            },
+        })?;
+        let bytes = vec![1; CHUNK * 2 + 1];
+        let id = Uuid::new_v4();
+        let entry = Entry {
+            origin: id,
+            local: id,
+            title: "file".into(),
+            hash: digest(&bytes),
+            size: bytes.len(),
+        };
+        let write = |e: &mut Engine, offset, data: &[u8]| {
+            receive(&mut e.db, book, Kind::Files, &entry, offset, data)
+        };
+        let first = &bytes[..CHUNK];
+        write(&mut e, 0, first)?;
+        write(&mut e, CHUNK, &vec![0; CHUNK])?;
+        e.db.execute("UPDATE parts SET at=0 WHERE pos=0", [])?;
+        // A live transfer cannot lose its older first chunk.
+        assert_eq!(write(&mut e, 0, first)?["resume"]["offset"], CHUNK * 2);
+        e.db.execute("UPDATE parts SET at=0", [])?;
+        assert_eq!(write(&mut e, 0, first)?, json!({"next":CHUNK}));
+        assert!(write(&mut e, CHUNK * 2, &[1]).is_err());
+        write(&mut e, CHUNK, &vec![0; CHUNK])?;
+        assert!(write(&mut e, CHUNK * 2, &[1]).is_err());
+        assert!(e.export(id).is_err());
+        // A legacy client ignoring resume hints must still be able to repair
+        // the incorrect staged chunk, finish and receive the original file.
+        write(&mut e, 0, first)?;
+        write(&mut e, CHUNK, first)?;
+        write(&mut e, CHUNK * 2, &[1])?;
+        assert_eq!(e.export(id)?, bytes);
+        Ok(())
+    }
+
     #[test]
     fn corrupt_or_partial_file_is_not_published() -> Result<()> {
         let tmp = tempfile::tempdir()?;

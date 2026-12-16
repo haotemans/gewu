@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use gewu_engine::{Engine, Query, Request, Result};
+use gewu_engine::{Command, Engine, Query, Request, Result};
 use serde_json::Value;
 use std::{
     path::PathBuf,
@@ -15,11 +15,22 @@ struct App {
     registry: PathBuf,
     engine: Arc<Mutex<Engine>>,
 }
+type Reply = std::result::Result<Json<Value>, StatusCode>;
+
 async fn execute(
     app: App,
     headers: HeaderMap,
     f: impl FnOnce(&mut Engine) -> Result<Value> + Send + 'static,
-) -> std::result::Result<Json<Value>, StatusCode> {
+) -> Reply {
+    execute_in_scope(app, headers, true, f).await
+}
+
+async fn execute_in_scope(
+    app: App,
+    headers: HeaderMap,
+    allowed: bool,
+    f: impl FnOnce(&mut Engine) -> Result<Value> + Send + 'static,
+) -> Reply {
     tokio::task::spawn_blocking(move || {
         let header = headers
             .get("authorization")
@@ -27,6 +38,9 @@ async fn execute(
             .unwrap_or_default();
         if !gewu_identity::allowed(&app.registry, header, "workspace") {
             return Err(StatusCode::UNAUTHORIZED);
+        }
+        if !allowed {
+            return Err(StatusCode::FORBIDDEN);
         }
         let mut engine = app
             .engine
@@ -80,11 +94,19 @@ pub async fn serve(engine: Engine) -> Result<()> {
         )
         .route(
             "/v1/run",
-            post(|State(a), h: HeaderMap, Json(r): Json<Request>| execute(a, h, move |e| e.run(r))),
+            post(|State(a), h: HeaderMap, Json(r): Json<Request>| {
+                // The workspace token grants synchronization, not authority
+                // to attest that a human reviewed a local publication.
+                let allowed = !matches!(r.command, Command::PublishResearchNote { .. });
+                execute_in_scope(a, h, allowed, move |e| e.run(r))
+            }),
         )
         .route(
             "/v1/query",
-            post(|State(a), h: HeaderMap, Json(q): Json<Query>| execute(a, h, move |e| e.query(q))),
+            post(|State(a), h: HeaderMap, Json(q): Json<Query>| {
+                let allowed = !matches!(q, Query::ResearchNotePreview { .. });
+                execute_in_scope(a, h, allowed, move |e| e.query(q))
+            }),
         )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(App {

@@ -1,4 +1,6 @@
 //! In-process cloud chat client. The optional server adapter owns authentication and SSE.
+mod budget;
+pub use budget::{CheckedRequest, MAX_REQUEST_BYTES};
 #[cfg(any(windows, test))]
 mod credentials;
 #[cfg(any(windows, test))]
@@ -10,7 +12,7 @@ use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Clone)]
 struct Provider {
@@ -43,6 +45,16 @@ pub enum Vendor {
     Deepseek,
 }
 
+impl Vendor {
+    /// The public destination used by both the local approval preview and the transport.
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Self::Openai => "https://api.openai.com/v1/chat/completions",
+            Self::Deepseek => "https://api.deepseek.com/chat/completions",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -69,6 +81,8 @@ pub struct Chat {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChatError {
     InvalidChat,
+    InvalidBudget,
+    RequestTooLarge,
     InvalidKey,
     CredentialStore,
     NotConfigured,
@@ -114,8 +128,8 @@ impl ChatClient {
                 .read_timeout(Duration::from_secs(120))
                 .timeout(Duration::from_secs(600))
                 .build()?,
-            openai: Provider::new("https://api.openai.com/v1/chat/completions", openai),
-            deepseek: Provider::new("https://api.deepseek.com/chat/completions", deepseek),
+            openai: Provider::new(Vendor::Openai.endpoint(), openai),
+            deepseek: Provider::new(Vendor::Deepseek.endpoint(), deepseek),
         })
     }
 
@@ -132,12 +146,7 @@ impl ChatClient {
         &self,
         input: Chat,
     ) -> Result<impl Stream<Item = ChatEvent> + use<>, ChatError> {
-        if input.model.trim().is_empty()
-            || input.messages.is_empty()
-            || input.messages.iter().any(|m| m.content.trim().is_empty())
-        {
-            return Err(ChatError::InvalidChat);
-        }
+        let request = input.checked_request()?;
 
         // Never accept a destination URL or credentials from the client.
         let provider = match input.provider {
@@ -149,7 +158,8 @@ impl ChatClient {
             .http
             .post(provider.url.as_str())
             .bearer_auth(key)
-            .json(&json!({"model":input.model,"messages":input.messages,"stream":true}))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(request.bytes)
             .send()
             .await
             .map_err(|e| {
@@ -207,6 +217,8 @@ impl ChatClient {
         })
     }
 }
+
+pub mod revocable;
 
 #[cfg(test)]
 mod tests;

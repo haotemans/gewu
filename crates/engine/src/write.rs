@@ -7,10 +7,14 @@ fn note(d: &Document) -> Result<&str> {
         _ => Err("expected Markdown note".into()),
     }
 }
-fn validate(db: &Connection, d: &Document) -> Result<()> {
-    if d.title.trim().is_empty() || d.title.len() > 512 || d.title.chars().any(char::is_control) {
+pub(super) fn validate_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() || title.len() > 512 || title.chars().any(char::is_control) {
         return Err("invalid title".into());
     }
+    Ok(())
+}
+fn validate(db: &Connection, d: &Document) -> Result<()> {
+    validate_title(&d.title)?;
     match &d.content {
         Content::Book if d.id != d.book => return Err("notebook ID must equal book".into()),
         Content::Book => return Ok(()),
@@ -79,6 +83,7 @@ pub(super) fn apply(db: &Connection, request: Uuid, c: Change) -> Result<Value> 
             | Move { rev, .. }
             | Rename { rev, .. }
             | Restore { rev, .. }
+            | RestoreNote { rev, .. }
             | Archive { rev, .. }
             | Cite { rev, .. } => *rev,
             _ => unreachable!(),
@@ -116,6 +121,16 @@ pub(super) fn apply(db: &Connection, request: Uuid, c: Change) -> Result<Value> 
             Restore { version, .. } => {
                 let old = document(db, id, Some(version))?;
                 d = Document { rev, ..old }
+            }
+            RestoreNote { version, .. } => {
+                note(&d)?;
+                if version >= rev {
+                    return Err("expected an earlier revision".into());
+                }
+                let old = document(db, id, Some(version))?;
+                d.content = Content::Note {
+                    text: note(&old)?.to_owned(),
+                };
             }
             Cite {
                 source, selection, ..
@@ -267,17 +282,39 @@ fn settle(db: &Connection, proposal: Uuid, rev: i64) -> Result<()> {
 pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static str, Value)> {
     use Command::*;
     let result = match cmd {
+        PublishResearchNote {
+            book,
+            chat,
+            title,
+            approval_digest,
+        } => research_note::publish(db, key, book, chat, title, &approval_digest)?,
         ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
-        Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
-        Remember { book, name, body } => {
-            active_book(db, book)?;
-            db.execute(
-                "INSERT INTO preference_changes VALUES(?,?,?)",
-                params![book.to_string(), name, key.to_string()],
-            )?;
-            gewu_context::remember(db, book, name, body)?
+        ApplyLearningAdjustment {
+            book,
+            expected,
+            digest,
+        } => learning_adjustment::apply(db, key, book, expected, &digest)?,
+        SetLearningGoal {
+            book,
+            goal,
+            expected,
+        } => library::change_goal(db, key, book, Some(goal), expected)?,
+        ClearLearningGoal { book, expected } => {
+            library::change_goal(db, key, book, None, Some(expected))?
         }
+        RestoreLearningPlan {
+            book,
+            expected,
+            revision,
+        } => library::restore_plan(db, key, book, expected, revision)?,
+        Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
+        ForgetMemory {
+            book,
+            name,
+            version,
+        } => memory::change(db, key, book, name, None, Some(&version))?,
+        Remember { book, name, body } => memory::change(db, key, book, name, body, None)?,
         Embed {
             item,
             model,

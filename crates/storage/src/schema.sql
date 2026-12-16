@@ -26,6 +26,14 @@ CREATE INDEX IF NOT EXISTS by_quiz ON answers(quiz);
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY,body TEXT NOT NULL,state TEXT NOT NULL,lease TEXT,created INTEGER DEFAULT(unixepoch())
 );
+-- Local review checkpoints. Snapshots omit this table, like editor_drafts.
+CREATE TABLE IF NOT EXISTS agent_steps(
+ job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+ attempt INTEGER NOT NULL, step TEXT NOT NULL, input_hash TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('running','done','uncertain')),
+ output TEXT, started INTEGER NOT NULL DEFAULT(unixepoch()), ended INTEGER,
+ PRIMARY KEY(job,attempt)
+) WITHOUT ROWID;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(id UNINDEXED,title,body,tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS index_new AFTER INSERT ON heads BEGIN
@@ -71,6 +79,8 @@ CREATE TABLE IF NOT EXISTS activities(id TEXT PRIMARY KEY,book TEXT,source TEXT,
 CREATE INDEX IF NOT EXISTS topic_index ON activities(book,topic);
 CREATE TABLE IF NOT EXISTS skills(book TEXT,topic TEXT,total INTEGER,earned INTEGER,streak INTEGER,due INTEGER,PRIMARY KEY(book,topic));
 CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY,activity TEXT,body TEXT,correct INTEGER,created INTEGER DEFAULT(unixepoch()));
+-- Learning paths need response identity, recency and grades, never answer bodies.
+CREATE INDEX IF NOT EXISTS responses_by_activity ON responses(activity,id,created,correct);
 CREATE TABLE IF NOT EXISTS skills_log(id TEXT PRIMARY KEY,book TEXT,topic TEXT,correct INTEGER,created INTEGER);
 CREATE TABLE IF NOT EXISTS activity_drafts(id TEXT PRIMARY KEY,book TEXT,data TEXT,state TEXT);
 CREATE INDEX IF NOT EXISTS skills_time ON skills_log(created);

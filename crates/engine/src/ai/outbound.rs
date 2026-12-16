@@ -1,0 +1,551 @@
+//! Bind a single-turn workbench preview to its exact wire body, target and scope.
+//! The digest is an integrity check, not a credential. Only the host retains pending jobs.
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(super) const ANSWER: &str = "Answer the user using the selected context. Cite document id and part. Flag unsupported claims.";
+pub(super) const PRACTICE: &str = r#"Use the selected note and topic performance to design the next exercise. Return JSON only with prompt, explanation, exercise. Valid exercise examples: {"kind":"fill","accepted":["4"]}, {"kind":"multiple","choices":["A","B"],"answers":[0]}, {"kind":"flashcard","back":"..."} or {"kind":"polynomial","coefficients":[0,0,1],"x":3,"tolerance":0.01}. Use zero-based answers and ascending polynomial coefficients."#;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboundApproval {
+    expires: u64,
+    digest: String,
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+impl OutboundApproval {
+    pub fn current(&self) -> bool {
+        now().is_ok_and(|t| t < self.expires)
+    }
+}
+
+pub(super) fn practice_payload(
+    db: &Connection,
+    book: Uuid,
+    text: &str,
+    prompt: &str,
+    topic: &str,
+) -> Result<Value> {
+    let stats = adaptive::mastery(db, Some(book))?;
+    let progress = stats
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["topic"] == topic));
+    Ok(json!({"note":text,"instruction":prompt,"topic":topic,"progress":progress}))
+}
+
+// This policy applies before issuing a preview and before every individual
+// invocation, including unpreviewed CLI jobs and downstream review stages.
+fn preflight(
+    db: &Connection,
+    job: &Job,
+    book: Uuid,
+    chat: &Chat,
+) -> Result<gewu_chat::CheckedRequest> {
+    if matches!(job.task, Task::Dialogue { .. }) {
+        let max_chars = library::settings(db, Some(book))?
+            .context_chars
+            .saturating_add(4096);
+        let payload_chars: usize = chat
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, Role::User))
+            .map(|m| m.content.chars().count())
+            .sum();
+        if payload_chars > max_chars {
+            return Err("reduce context or raise character limit".into());
+        }
+    }
+    chat.checked_request()
+        .map_err(|error| format!("provider: {error:?}").into())
+}
+
+fn fingerprint(
+    job: &Job,
+    book: Uuid,
+    expires: u64,
+    request: &gewu_chat::CheckedRequest,
+) -> Result<String> {
+    let binding = json!({
+        "v":2,"request":job.request,"book":book,"source":job.source,"revision":job.revision,
+        "task":job.task,"expires":expires,"provider":job.provider,
+        "endpoint":job.provider.endpoint(),"body_sha256":digest(request.bytes()),
+        "max_request_bytes":request.limit(),
+    });
+    Ok(digest(&serde_json::to_vec(&binding)?))
+}
+
+impl Engine {
+    /// Preview is local-only: no job row, credential lookup or network connection.
+    pub fn preview_outbound(&self, job: &mut Job) -> Result<Value> {
+        if job.allow_cloud
+            || job.approval.is_some()
+            || job.model.trim().is_empty()
+            || job.prompt.trim().is_empty()
+        {
+            return Err("expected an unapproved request".into());
+        }
+        let d = document(&self.db, job.source, None)?;
+        active_book(&self.db, d.book)?;
+        let Content::Note { text } = &d.content else {
+            return Err("select a note".into());
+        };
+        if d.archived || d.rev != job.revision {
+            return Err("source changed".into());
+        }
+        let (instruction, payload) = match &job.task {
+            Task::Dialogue {
+                context,
+                digest,
+                review: false,
+            } => {
+                let evidence = checked(&self.db, d.book, context, digest)?;
+                (
+                    ANSWER,
+                    json!({"instruction":job.prompt,"evidence":evidence}),
+                )
+            }
+            Task::Practice { topic, .. } => (
+                PRACTICE,
+                practice_payload(&self.db, d.book, text, &job.prompt, topic)?,
+            ),
+            _ => return Err("not a single-turn preview".into()),
+        };
+        let chat = chat_request(job.provider, &job.model, instruction, &payload);
+        let request = preflight(&self.db, job, d.book, &chat)?;
+        let expires = now()? + 300;
+        let digest = fingerprint(job, d.book, expires, &request)?;
+        job.approval = Some(OutboundApproval { expires, digest });
+        Ok(
+            json!({"request":job.request,"expires":expires,"provider":job.provider,
+            "endpoint":job.provider.endpoint(),"model":job.model,"payload":payload,
+            "request_bytes":request.bytes().len(),"max_request_bytes":request.limit()}),
+        )
+    }
+}
+
+// Recheck at the last synchronous boundary before starting each upstream call.
+// A later edit cannot retract an HTTP request which is already in flight.
+pub(super) async fn dispatch<F, Fut>(
+    db: &Connection,
+    job: &Job,
+    lease: &str,
+    book: Uuid,
+    instruction: &str,
+    payload: &Value,
+    send: &F,
+) -> Result<String>
+where
+    F: Fn(Chat) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    gewu_agent::renew(db, job.request, lease)?;
+    if matches!(&job.task, Task::Dialogue { .. } | Task::Practice { .. }) {
+        let source = document(db, job.source, None)?;
+        if source.archived || source.book != book || source.rev != job.revision {
+            return Err("source changed".into());
+        }
+        active_book(db, book)?;
+        match &job.task {
+            Task::Dialogue {
+                context, digest, ..
+            } => {
+                checked(db, book, context, digest)?;
+            }
+            Task::Practice { topic, .. } if job.approval.is_some() => {
+                let Content::Note { text } = &source.content else {
+                    return Err("select a note".into());
+                };
+                if &practice_payload(db, book, text, &job.prompt, topic)? != payload {
+                    return Err("practice scores changed; preview again".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    let chat = chat_request(job.provider, &job.model, instruction, payload);
+    let request = preflight(db, job, book, &chat)?;
+    if let Some(approval) = &job.approval
+        && (!approval.current()
+            || approval.digest != fingerprint(job, book, approval.expires, &request)?)
+    {
+        return Err("outbound approval expired or changed; preview again".into());
+    }
+    drop(request);
+    send(chat).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn fixture() -> Result<(tempfile::TempDir, Engine, Uuid, Uuid)> {
+        let temp = tempfile::tempdir()?;
+        let mut e = Engine::open(temp.path().join("outbound"))?;
+        let book = Uuid::new_v4();
+        let source = Uuid::new_v4();
+        for (id, content) in [
+            (book, Content::Book),
+            (source, Content::Note { text: "a=b".into() }),
+        ] {
+            e.run(Request {
+                request: Uuid::new_v4(),
+                command: Command::Apply {
+                    change: Change::Create {
+                        id,
+                        book,
+                        title: "自测".into(),
+                        content,
+                    },
+                },
+            })?;
+        }
+        Ok((temp, e, book, source))
+    }
+
+    fn dialogue(e: &Engine, book: Uuid, source: Uuid, review: bool) -> Result<Job> {
+        let context = Context {
+            sources: vec![Selection {
+                id: source,
+                rev: 1,
+                part: 0,
+                quote: None,
+            }],
+            ..Context::default()
+        };
+        let preview = e.query(Query::Context {
+            book,
+            context: context.clone(),
+        })?;
+        Ok(Job {
+            request: Uuid::new_v4(),
+            source,
+            revision: 1,
+            provider: Vendor::Openai,
+            model: "fixture".into(),
+            prompt: "test".into(),
+            allow_cloud: false,
+            approval: None,
+            task: Task::Dialogue {
+                context,
+                digest: preview["digest"].as_str().unwrap().into(),
+                review,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn exact_request_or_zero_calls() -> Result<()> {
+        let (_temp, mut e, book, source) = fixture()?;
+        let calls = Cell::new(0);
+        let fake = |_: Chat| {
+            calls.set(calls.get() + 1);
+            std::future::ready(Ok("should not be sent".into()))
+        };
+        for field in [
+            "provider", "model", "prompt", "request", "expired", "digest",
+        ] {
+            let mut job = dialogue(&e, book, source, false)?;
+            let preview = e.preview_outbound(&mut job)?;
+            assert!(e.enqueue(&job).is_err());
+            assert_eq!(
+                preview["endpoint"],
+                "https://api.openai.com/v1/chat/completions"
+            );
+            assert_eq!(preview["payload"]["evidence"]["sources"][0]["text"], "a=b");
+            job.allow_cloud = true;
+            match field {
+                "provider" => job.provider = Vendor::Deepseek,
+                "model" => job.model.push('2'),
+                "prompt" => job.prompt.push('!'),
+                "request" => job.request = Uuid::new_v4(),
+                "expired" => job.approval.as_mut().unwrap().expires = 0,
+                "digest" => job.approval.as_mut().unwrap().digest.clear(),
+                _ => unreachable!(),
+            }
+            e.enqueue(&job)?;
+            assert!(
+                e.work_with(Some(job.request), fake).await.is_err(),
+                "{field}"
+            );
+            assert!(e.reset_job(job.request).is_err());
+            assert_eq!(calls.get(), 0, "{field}");
+        }
+        let mut job = dialogue(&e, book, source, false)?;
+        job.provider = Vendor::Deepseek;
+        let preview = e.preview_outbound(&mut job)?;
+        assert_eq!(
+            preview["endpoint"],
+            "https://api.deepseek.com/chat/completions"
+        );
+        job.allow_cloud = true;
+        e.enqueue(&job)?;
+        e.work_with(Some(job.request), |chat| {
+            let body = chat.body();
+            let encoded = chat.checked_request().unwrap();
+            assert_eq!(preview["request_bytes"], encoded.bytes().len());
+            assert_eq!(preview["max_request_bytes"], encoded.limit());
+            assert_eq!(body["model"], preview["model"]);
+            assert_eq!(
+                serde_json::from_str::<Value>(body["messages"][1]["content"].as_str().unwrap())
+                    .unwrap(),
+                preview["payload"]
+            );
+            calls.set(calls.get() + 1);
+            std::future::ready(Ok("answer".to_string()))
+        })
+        .await?;
+        assert!(e.enqueue(&job).is_err());
+        assert!(e.work_with(Some(job.request), fake).await.is_err());
+        assert_eq!(calls.get(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_payload_never_approves_or_dispatches_even_for_legacy_jobs() -> Result<()> {
+        let (_temp, mut e, book, source) = fixture()?;
+        for (task, prompt, error) in [
+            (None, "x".repeat(17_000), "character limit"),
+            (
+                Some(Task::Practice {
+                    topic: "math".into(),
+                    requires: None,
+                }),
+                "格".repeat(gewu_chat::MAX_REQUEST_BYTES / 3),
+                "RequestTooLarge",
+            ),
+        ] {
+            let mut job = dialogue(&e, book, source, false)?;
+            if let Some(task) = task {
+                job.task = task;
+            }
+            job.prompt = prompt;
+            assert!(
+                e.preview_outbound(&mut job)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(error)
+            );
+            assert!(job.approval.is_none());
+            job.allow_cloud = true;
+            e.enqueue(&job)?;
+            let result = e
+                .work_with(Some(job.request), |_| async {
+                    panic!("oversize request reached provider")
+                })
+                .await;
+            assert!(result.unwrap_err().to_string().contains(error));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn practice_rechecks_current_scores_after_confirmation() -> Result<()> {
+        let (_temp, mut e, book, source) = fixture()?;
+        let mut job = dialogue(&e, book, source, false)?;
+        job.task = Task::Practice {
+            topic: "math".into(),
+            requires: None,
+        };
+        let preview = e.preview_outbound(&mut job)?;
+        assert_eq!(preview["payload"]["progress"], Value::Null);
+        job.allow_cloud = true;
+        e.enqueue(&job)?;
+        let id = Uuid::new_v4();
+        e.run(Request {
+            request: id,
+            command: Command::CreateActivity {
+                activity: adaptive::Activity {
+                    source,
+                    rev: 1,
+                    topic: "math".into(),
+                    requires: None,
+                    prompt: "1+1".into(),
+                    exercise: adaptive::Exercise::Fill {
+                        accepted: vec!["2".into()],
+                    },
+                    explanation: "addition".into(),
+                },
+            },
+        })?;
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Submit {
+                activity: id,
+                reply: json!("2"),
+            },
+        })?;
+        let result = e
+            .work_with(Some(job.request), |_| async {
+                panic!("stale practice sent")
+            })
+            .await;
+        assert!(result.unwrap_err().to_string().contains("approval"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_dag_hands_off_to_explicit_research_publication_after_restart() -> Result<()> {
+        let (temp, mut e, book, source) = fixture()?;
+        let mut job = dialogue(&e, book, source, true)?;
+        job.allow_cloud = true; // Injected sender only, not a provider connection.
+        let chat = job.request;
+        e.enqueue(&job)?;
+        let calls = Cell::new(0);
+        let answer = "依据原文，a=b。";
+        e.work_with(Some(chat), |chat| {
+            calls.set(calls.get() + 1);
+            let role = &chat.messages[0].content;
+            std::future::ready(Ok(if role.starts_with("Planner") {
+                r#"{"steps":["verify"],"tools":[]}"#.into()
+            } else if role.starts_with("Reviewer") {
+                answer.into()
+            } else {
+                "a=b".into()
+            }))
+        })
+        .await?;
+        assert_eq!(calls.get(), 4);
+        drop(e);
+
+        let mut e = Engine::open(temp.path().join("outbound"))?;
+        let title: String = "研究笔记".into();
+        let preview = e.query(Query::ResearchNotePreview {
+            book,
+            chat,
+            title: title.clone(),
+        })?;
+        assert_eq!(preview["note"]["sources"][0]["text"], "a=b");
+        let id: Uuid = serde_json::from_value(preview["note"]["id"].clone())?;
+        assert!(e.find_note(id)?.is_none());
+        let receipt = e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::PublishResearchNote {
+                book,
+                chat,
+                title,
+                approval_digest: preview["digest"].as_str().unwrap().into(),
+            },
+        })?;
+        assert_eq!(receipt["id"], json!(id));
+        let text = e.export(id)?;
+        assert!(std::str::from_utf8(&text)?.starts_with(answer));
+        assert_eq!(
+            text,
+            preview["note"]["markdown"].as_str().unwrap().as_bytes()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn research_candidates_reach_older_unpublished_drafts_after_an_empty_page() -> Result<()>
+    {
+        let (_temp, mut e, book, source) = fixture()?;
+        let other = Uuid::new_v4();
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Apply {
+                change: Change::Create {
+                    id: other,
+                    book: other,
+                    title: "其他".into(),
+                    content: Content::Book,
+                },
+            },
+        })?;
+        let title = String::from("研究笔记");
+        for n in 0..36 {
+            let mut job = dialogue(&e, book, source, true)?;
+            let chat = Uuid::from_u128(100 + n);
+            job.request = chat;
+            job.allow_cloud = true;
+            e.enqueue(&job)?;
+            e.work_with(Some(chat), |chat| {
+                std::future::ready(Ok(if chat.messages[0].content.starts_with("Planner") {
+                    r#"{"steps":["verify"],"tools":[]}"#.into()
+                } else {
+                    "a=b".into()
+                }))
+            })
+            .await?;
+            // All ties: a time-only cursor would drop the remaining four.
+            e.db.execute("UPDATE jobs SET created=100 WHERE id=?", [chat.to_string()])?;
+            if n < 34 {
+                let draft = e.query(Query::ResearchNotePreview {
+                    book,
+                    chat,
+                    title: title.clone(),
+                })?;
+                e.run(Request {
+                    request: Uuid::new_v4(),
+                    command: Command::PublishResearchNote {
+                        book,
+                        chat,
+                        title: title.clone(),
+                        approval_digest: draft["digest"].as_str().unwrap().into(),
+                    },
+                })?;
+            }
+        }
+        let first = e.research_review_candidates(book, None)?;
+        assert_eq!(first["items"], json!([]));
+        assert_eq!(first["next"]["chat"], json!(Uuid::from_u128(131)));
+        let cursor = serde_json::from_value(first["next"].clone())?;
+        assert!(e.research_review_candidates(other, Some(cursor)).is_err());
+        // Moving past an archived anchor row requires no lookup on that row.
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Apply {
+                change: Change::Archive {
+                    id: Uuid::from_u128(131),
+                    rev: 1,
+                    archived: true,
+                },
+            },
+        })?;
+        let next = e.research_review_candidates(book, Some(cursor))?;
+        assert_eq!(
+            next,
+            json!({"items":[
+            {"chat":Uuid::from_u128(134),"prompt":"test"},
+            {"chat":Uuid::from_u128(135),"prompt":"test"}
+        ],"next":null})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edited_source_blocks_remaining_review_calls() -> Result<()> {
+        let (temp, mut e, book, source) = fixture()?;
+        let mut job = dialogue(&e, book, source, true)?;
+        assert!(e.preview_outbound(&mut job).is_err());
+        job.allow_cloud = true; // CLI explicitly opts into the existing multi-step review.
+        e.enqueue(&job)?;
+        let calls = Cell::new(0);
+        let (temp, calls) = (&temp, &calls);
+        let result = e
+            .work_with(Some(job.request), |chat| async move {
+                calls.set(calls.get() + 1);
+                assert!(chat.messages[0].content.starts_with("Planner"));
+                Engine::open(temp.path().join("outbound"))?.run(Request {
+                    request: Uuid::new_v4(),
+                    command: Command::Apply {
+                        change: Change::Edit {
+                            id: source,
+                            rev: 1,
+                            text: "a!=b".into(),
+                        },
+                    },
+                })?;
+                Ok(r#"{"steps":["verify"],"tools":[]}"#.into())
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(calls.get(), 1);
+        Ok(())
+    }
+}

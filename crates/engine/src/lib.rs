@@ -17,13 +17,19 @@ mod orchestrator;
 pub use gewu_backup as backup;
 pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
+pub mod layout;
+mod learning_adjustment;
 mod library;
+mod memory;
 mod recovery;
 pub use library::Settings;
 pub use recovery::Checkpoint;
 mod read;
+pub mod read_tools;
 mod reader;
-pub use reader::PageRange;
+mod research_note;
+pub use reader::{PageRange, PdfToolsUnavailable};
+pub use research_note::ResearchReviewCursor;
 mod write;
 
 pub use gewu_document::{Change, Content, Document};
@@ -31,6 +37,12 @@ pub use gewu_permission::Policy;
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    PublishResearchNote {
+        book: Uuid,
+        chat: Uuid,
+        title: String,
+        approval_digest: String,
+    },
     ReviewActivity {
         draft: Uuid,
         approve: bool,
@@ -38,9 +50,33 @@ pub enum Command {
     CreateActivity {
         activity: adaptive::Activity,
     },
+    ApplyLearningAdjustment {
+        book: Uuid,
+        expected: Uuid,
+        digest: String,
+    },
+    SetLearningGoal {
+        book: Uuid,
+        goal: String,
+        expected: Option<Uuid>,
+    },
+    ClearLearningGoal {
+        book: Uuid,
+        expected: Uuid,
+    },
+    RestoreLearningPlan {
+        book: Uuid,
+        expected: Uuid,
+        revision: Uuid,
+    },
     Submit {
         activity: Uuid,
         reply: Value,
+    },
+    ForgetMemory {
+        book: Uuid,
+        name: String,
+        version: String,
     },
     Remember {
         book: Uuid,
@@ -207,12 +243,8 @@ impl Engine {
             |db| gewu_storage::files::insert(db, file, &digest, len),
         )
     }
-    pub fn export_to(&self, id: Uuid, mut dest: impl std::io::Write) -> Result<()> {
-        match document(&self.db, id, None)?.content {
-            Content::Note { text } => Ok(dest.write_all(text.as_bytes())?),
-            Content::File { digest } => gewu_storage::files::export(&self.db, &digest, dest),
-            _ => Err("file or Markdown required".into()),
-        }
+    pub fn export_to(&self, id: Uuid, dest: impl std::io::Write) -> Result<()> {
+        gewu_storage::files::export_document(&self.db, id, None, dest)
     }
     fn execute(
         &mut self,

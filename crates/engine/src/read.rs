@@ -14,6 +14,11 @@ pub(crate) fn bytes(db: &Connection, d: &Document) -> Result<Vec<u8>> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    ResearchNotePreview {
+        book: Uuid,
+        chat: Uuid,
+        title: String,
+    },
     Drafts {
         book: Uuid,
     },
@@ -22,6 +27,21 @@ pub enum Query {
     },
     Graph {
         book: Uuid,
+    },
+    PassageHits {
+        book: Uuid,
+        text: String,
+        after: Option<(Uuid, usize)>,
+    },
+    CheckPassage {
+        book: Uuid,
+        source: Selection,
+        start: usize,
+        part_sha256: String,
+    },
+    LiteratureDuplicates {
+        book: Uuid,
+        after: Option<(Uuid, usize)>,
     },
     Literature {
         book: Option<Uuid>,
@@ -35,6 +55,20 @@ pub enum Query {
         #[serde(default)]
         reveal: bool,
     },
+    LearningAdjustmentPreview {
+        book: Uuid,
+    },
+    LearningGoal {
+        book: Uuid,
+    },
+    LearningPlanHistory {
+        book: Uuid,
+        before: Option<i64>,
+    },
+    LearningPath {
+        book: Uuid,
+        goal: String,
+    },
     Schedule {
         book: Option<Uuid>,
     },
@@ -44,9 +78,21 @@ pub enum Query {
         max: f64,
         steps: usize,
     },
+    MathExperiment {
+        coefficients: Vec<f64>,
+        experiment: adaptive::MathExperiment,
+    },
     Context {
         book: Uuid,
         context: Context,
+    },
+    Memories {
+        book: Uuid,
+        after: Option<String>,
+    },
+    Memory {
+        book: Uuid,
+        name: String,
     },
     Thread {
         id: Uuid,
@@ -93,6 +139,10 @@ pub enum Query {
     Progress {
         book: Option<Uuid>,
     },
+    ReviewContinuation {
+        book: Uuid,
+        after: Option<Uuid>,
+    },
     Timeline {
         #[serde(default)]
         after: i64,
@@ -137,16 +187,71 @@ impl Engine {
         use Query::*;
         let db = &self.db;
         Ok(match q {
+            ResearchNotePreview { book, chat, title } => {
+                let tx = db.unchecked_transaction()?;
+                let preview = research_note::preview(&tx, book, chat, title)?.json()?;
+                tx.commit()?;
+                preview
+            }
             Drafts { book } => adaptive::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,
             Graph { book } => {
                 active_book(db, book)?;
                 gewu_storage::views::graph(db, book)?
             }
+            PassageHits { book, text, after } => {
+                active_book(db, book)?;
+                gewu_storage::views::passage_hits(db, book, &text, after)?
+            }
+            CheckPassage {
+                book,
+                source,
+                start,
+                part_sha256,
+            } => {
+                active_book(db, book)?;
+                gewu_storage::views::check_passage(
+                    db,
+                    book,
+                    (source.id, source.rev, source.part),
+                    start,
+                    source.quote.as_deref().ok_or("missing quote")?,
+                    &part_sha256,
+                )?
+            }
+            LiteratureDuplicates { book, after } => {
+                active_book(db, book)?;
+                gewu_storage::views::literature_duplicates(db, book, after)?
+            }
             Literature { book, text, offset } => {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
             Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            LearningAdjustmentPreview { book } => {
+                let tx = db.unchecked_transaction()?;
+                let result = learning_adjustment::preview(&tx, book)?;
+                tx.commit()?;
+                result
+            }
+            LearningGoal { book } => {
+                let tx = db.unchecked_transaction()?;
+                let goal = library::learning_goal(&tx, book)?;
+                tx.commit()?;
+                json!({"book":book, "revision":goal.revision, "goal":goal.goal})
+            }
+            LearningPlanHistory { book, before } => {
+                let tx = db.unchecked_transaction()?;
+                let history = library::plan_history(&tx, book, before)?;
+                tx.commit()?;
+                history
+            }
+            LearningPath { book, goal } => {
+                let tx = db.unchecked_transaction()?;
+                active_book(&tx, book)?;
+                let path = learning_adjustment::current_path(&tx, book, &goal)?;
+                tx.commit()?;
+                path
+            }
             Schedule { book } => {
                 adaptive::schedule(db, book, library::settings(db, book)?.daily_reviews)?
             }
@@ -156,16 +261,24 @@ impl Engine {
                 max,
                 steps,
             } => adaptive::plot(coefficients, min, max, steps)?,
+            MathExperiment {
+                coefficients,
+                experiment,
+            } => experiment.run(&coefficients)?,
             Context { book, context } => {
-                active_book(db, book)?;
+                let tx = db.unchecked_transaction()?;
+                active_book(&tx, book)?;
                 let evidence = gewu_context::assemble(
-                    db,
+                    &tx,
                     book,
                     &context,
-                    library::settings(db, Some(book))?.context_chars,
+                    library::settings(&tx, Some(book))?.context_chars,
                 )?;
+                tx.commit()?;
                 json!({"digest":digest(&serde_json::to_vec(&evidence)?),"evidence":evidence})
             }
+            Memories { book, after } => memory::list(db, book, after)?,
+            Memory { book, name } => memory::inspect(db, book, &name)?,
             Thread { id } => gewu_context::thread(db, id)?,
             Rank {
                 book,
@@ -187,6 +300,9 @@ impl Engine {
             } => gewu_storage::views::search(db, book, text, archived, after)?,
             Plan { book } => gewu_studio::plan(db, book)?,
             Progress { book } => gewu_studio::progress(db, book)?,
+            ReviewContinuation { book, after } => {
+                gewu_studio::review_continuation(db, book, after)?
+            }
             Timeline { after } => gewu_storage::views::timeline(db, after)?,
             Proposals { book } => gewu_storage::views::proposals(db, book)?,
             Links { id } => gewu_storage::views::links(db, id)?,

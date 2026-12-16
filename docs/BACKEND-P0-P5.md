@@ -55,7 +55,7 @@ gewu-engine DB similar BOOK text-embedding-3-small '瞬时变化率'
 
 ## P2 · 记忆、对话和多智能体
 
-写入 `{"op":"remember","book":"BOOK","name":"偏好","body":"先给反例"}`。body 为 null 删除当前记忆，历史备份和已产生的回答不受影响。使用下列查询预览即将发送的上下文。parent 是上一条 dialogue 回答的 UUID，首次对话传 null。global 默认为 false，启用后仍需逐项指定跨本资料。
+写入 `{"op":"remember","book":"BOOK","name":"偏好","body":"先给反例"}`。body 为 null 删除当前记忆，历史备份和已产生的回答不受影响。新客户端建议先用 `memories` 列名称、`memory` 查看单条，再用 `forget_memory` 按版本删除，避免误删他人刚修改的内容（[示例与边界](backend-v2/agents/G1-13-memory.md)）。使用下列查询预览即将发送的上下文。parent 是上一条 dialogue 回答的 UUID，首次对话传 null。global 默认为 false，启用后仍需逐项指定跨本资料。
 
 ```json
 {"op":"context","book":"BOOK","context":{"sources":[{"id":"ID","rev":1,"part":0,"quote":"可选的原文摘录"}],"memories":["偏好"],"parent":null,"global":false}}

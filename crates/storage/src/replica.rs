@@ -28,6 +28,33 @@ fn merge_attached(db: &mut Connection) -> Result<Value> {
     if !ids.is_empty() {
         return Ok(json!({"state":"conflict","documents":ids,"applied":false}));
     }
+    let progress_tables: i64 = tx.query_row(
+        "SELECT count(*) FROM peer.sqlite_schema WHERE type='table'
+            AND name IN ('progress_questions','progress_edges')",
+        [],
+        |r| r.get(0),
+    )?;
+    if progress_tables == 1 {
+        return Err("incomplete question snapshot".into());
+    }
+    // An event carries its entire parent set, not a bag of independent edges.
+    // Unioning unequal sets would erase an unseen branch of the review queue.
+    if progress_tables == 2
+        && tx.query_row(
+            "WITH shared AS (SELECT book,id FROM main.progress_questions
+            INTERSECT SELECT book,id FROM peer.progress_questions),
+         local AS (SELECT book,id,parent FROM main.progress_edges JOIN shared USING(book,id)),
+         remote AS (SELECT book,id,parent FROM peer.progress_edges JOIN shared USING(book,id))
+         SELECT EXISTS(SELECT * FROM local EXCEPT SELECT * FROM remote)
+             OR EXISTS(SELECT * FROM remote EXCEPT SELECT * FROM local)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(
+            json!({"state":"conflict","table":"progress_edges","key":"book,id","applied":false}),
+        );
+    }
     let start = tx.total_changes();
     if let Some(conflict) = preferences(&tx)? {
         return Ok(conflict);
@@ -49,12 +76,18 @@ fn merge_attached(db: &mut Connection) -> Result<Value> {
         ("responses", "id"),
         ("conversations", "id"),
         ("attempts", "book,id"),
+        ("progress_questions", "book,id"),
+        ("progress_edges", "book,id,parent"),
         ("answers", "id"),
         ("replica_ids", "local"),
         ("skills_log", "id"),
         ("extracted", "doc,part"),
         ("vectors", "doc,part,model"),
     ] {
+        // Pre-v3 snapshots only store scores.
+        if table.starts_with("progress_") && progress_tables == 0 {
+            continue;
+        }
         // Names are constants. EXCEPT compares every field, including nulls.
         tx.execute_batch(&format!(
             "INSERT OR IGNORE INTO main.{table} SELECT * FROM peer.{table}"
@@ -154,4 +187,46 @@ fn preferences(db: &Connection) -> Result<Option<Value>> {
         "INSERT OR IGNORE INTO main.preference_changes SELECT * FROM peer.preference_changes",
     )?;
     Ok(None)
+}
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn full_merge_refuses_different_parents_for_one_event_and_accepts_legacy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let book = Uuid::new_v4().to_string();
+        let question = Uuid::new_v4().to_string();
+        let shared = Uuid::new_v4().to_string();
+        let peer = dir.path().join("peer.db");
+        let mut local = open(dir.path().join("local.db"))?;
+        let mut other = open(&peer)?;
+        for db in [&mut local, &mut other] {
+            let tx = db.transaction()?;
+            for id in [Uuid::new_v4().to_string(), shared.clone()] {
+                tx.execute("INSERT INTO attempts VALUES(?,?,0,1)", [&book, &id])?;
+                track_question(&tx, &book, &id, &question)?;
+            }
+            tx.commit()?;
+        }
+        drop(other);
+        let result = merge(&mut local, &peer)?;
+        assert_eq!(result["table"], "progress_edges");
+        assert_eq!(result["applied"], false);
+        assert_eq!(
+            local.query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        let mut clean = open(dir.path().join("clean.db"))?;
+        assert_eq!(merge(&mut clean, &peer)?["state"], "merged");
+        assert_eq!(review_status(&clean, Some(&book))?, vec![(question, true)]);
+        assert_eq!(merge(&mut clean, &peer)?["changes"], 0);
+        open(&peer)?.execute_batch("DROP TABLE progress_edges; DROP TABLE progress_questions")?;
+        assert_eq!(merge(&mut local, &peer)?["state"], "merged");
+        assert_eq!(
+            local.query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))?,
+            3
+        );
+        Ok(())
+    }
 }

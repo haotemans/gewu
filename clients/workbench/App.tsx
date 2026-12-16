@@ -1,5 +1,6 @@
-import { type ScrollRef, cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
-import { Paper } from "./Paper";
+import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { Paper, type PdfCitationFocus } from "./Paper";
+import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { Input, TextView } from "nsh/base";
 import {
   api,
@@ -9,12 +10,28 @@ import {
   type Location,
   type Page,
   SessionChanged,
+  ReadingLayoutConflict,
+  DraftPublishRejected,
+  LearningAdjustmentRejected,
+  PdfToolsUnavailable,
+  type ReadingLayout,
+  type ReadingLayoutState,
+  type PdfScrollPosition,
   query,
   run,
   type Recovery,
+  type ResearchReceipt,
+  type ResearchSourcePin,
   type Doc,
+  type NoteVersion,
   type Activity,
+  type LearningPath,
+  type LearningGoal,
+  type LearningNext,
+  type LearningAdjustmentPreview,
+  type CoursePlanHistory,
   type Progress,
+  type ReviewContinuation,
   type Answer,
   type Exercise,
   type Part,
@@ -50,10 +67,11 @@ const colors = ["#7161d8", "#3784d3", "#20987f", "#cb7841", "#b9588d", "#5572d9"
 const tints = ["#efebff", "#e4f1ff", "#def6ee", "#fff0e1", "#fce8f1", "#e9edff"];
 const tools = ["练习测试", "学习卡片", "学习计划", "错题复习", "新建笔记", "制作卡片"];
 const glyphs = ["list-checks", "layers", "graduation-cap", "rotate-ccw", "square-pen", "sparkles"];
-function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean }) {
+function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean; accessibleLabel?: string }) {
   return (
     <View
       role="button"
+      accessibilityLabel={p.accessibleLabel}
       onPress={p.action}
       style={{
         ...chip,
@@ -124,14 +142,14 @@ function App() {
     }
   };
   const leave = () => {
-    if (dirty() || busy()) {
-      error.set(dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
+    if (dirty() || busy() || noteComposing) {
+      error.set(noteComposing ? "请先确认正在输入的文字" : dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
       return false;
     }
     return true;
   };
   const conflict = signal(false),
-    connection = signal("");
+    connection = signal(""), sessionInvalid = signal(false);
   let cursor = "",
     generation = 0;
   const stop = new AbortController();
@@ -169,7 +187,21 @@ function App() {
       } else if (v.rev !== opened.rev) {
         note.set({ ...v, kind: v.content.kind });
         if (v.content.kind === "note") body.set(v.content.text);
+        else if (v.content.kind === "file" && page() && !pinned()) {
+          page.set(undefined);
+          pick(-1);
+          error.set("PDF 已更新，请重新打开资料。");
+        }
       }
+    }
+    const paper = pinned();
+    if (paper && (!active || (!archived() && !items?.some(
+      (d) => d.id === paper.id && d.book === paper.book && d.rev === paper.rev,
+    )))) {
+      pinned.set(undefined);
+      page.set(undefined);
+      pick(-1);
+      rememberReader();
     }
     drafts.set(snapshot.drafts);
     books.set(all);
@@ -203,6 +235,7 @@ function App() {
       } catch (e) {
         if (stop.signal.aborted) return;
         if (e instanceof SessionChanged) {
+          sessionInvalid.set(true);
           connection.set(e.message);
           return;
         }
@@ -284,13 +317,24 @@ function App() {
     const d = note()!;
     // Force a fresh checkpoint on retry if another window consumed it.
     persisted = undefined;
+    const copy = conflict();
     const result = await api.publish(
       slot,
       saved,
-      conflict(),
+      copy,
       books().some((b) => b.id === d.book) ? d.book : scope(),
-    );
-    const copy = conflict();
+    ).catch(async (e) => {
+      // A write may be rejected before the event stream delivers the newer
+      // version. Confirm a genuine document change; never silently make a copy.
+      if (!copy && e instanceof DraftPublishRejected) {
+        const head = await api.get(d.id).catch(() => undefined);
+        if (head && (head.rev !== d.rev || head.archived || head.book !== d.book)) {
+          conflict.set(true);
+          throw Error("原笔记已改变，草稿仍保留；可另存副本。");
+        }
+      }
+      throw e;
+    });
     resetDraft();
     note.set({ ...d, id: result.id, rev: result.rev, book: result.book });
     if (copy) await read(note()!);
@@ -309,6 +353,9 @@ function App() {
   }
   function closeEditor() {
     safe(async () => {
+      readingIntent++;
+      // Leaving settings is not an instruction to delete the active window layout.
+      const preserveLayout = mode() === "工作空间设置";
       publishing.set(true);
       clearTimer();
       try {
@@ -319,10 +366,150 @@ function App() {
         page.set(undefined);
         parent.set(undefined);
         mode.set("");
+        if (!preserveLayout) rememberReader();
       } finally {
         publishing.set(false);
       }
     });
+  }
+  const history = signal<{ id: string; rows: NoteVersion[]; more: boolean } | undefined>(undefined),
+    comparison = signal<{ base: number; version: number; current: string; previous: string } | undefined>(undefined),
+    confirmingRestore = signal(false);
+  const historyOpen = () => !!history() && history()?.id === note()?.id;
+  function closeHistory() {
+    history.set(undefined);
+    comparison.set(undefined);
+    confirmingRestore.set(false);
+  }
+  function openHistory() {
+    if (noteComposing || !leave()) return;
+    const d = note();
+    if (mode() !== "阅读" || d?.kind !== "note") return;
+    safe(async () => {
+      const rows = await api.history(d.id);
+      comparison.set(undefined);
+      confirmingRestore.set(false);
+      history.set({ id: d.id, rows, more: rows.length === 100 });
+    });
+  }
+  function moreHistory() {
+    const h = history();
+    if (!h?.more || !historyOpen()) return;
+    safe(async () => {
+      const rows = await api.history(h.id, h.rows[h.rows.length - 1].rev);
+      history.set({ ...h, rows: [...h.rows, ...rows], more: rows.length === 100 });
+    });
+  }
+  function compareVersion(version: number) {
+    const d = note();
+    if (!leave() || !historyOpen() || !d || version >= d.rev) return;
+    safe(async () => {
+      confirmingRestore.set(false);
+      comparison.set(undefined);
+      const [current, previous] = await Promise.all([api.get(d.id, d.rev), api.get(d.id, version)]);
+      if (current.content.kind !== "note" || previous.content.kind !== "note")
+        throw Error("无法比较非 Markdown 版本");
+      comparison.set({ base: d.rev, version, current: current.content.text, previous: previous.content.text });
+    });
+  }
+  function restoreVersion() {
+    const d = note(), c = comparison();
+    if (!historyOpen() || !d || !c || !leave() || c.current === c.previous) return;
+    if (d.rev !== c.base) {
+      confirmingRestore.set(false);
+      error.set("当前笔记已有新版本，请重新选择历史版本再比较。");
+      return;
+    }
+    if (!confirmingRestore()) {
+      confirmingRestore.set(true);
+      return;
+    }
+    safe(async () => {
+      confirmingRestore.set(false);
+      try {
+        await api.restoreNote(d.id, c.base, c.version);
+      } catch (e) {
+        const latest = await api.get(d.id).catch(() => undefined);
+        // Never silently rebase confirmation onto a newer version.
+        if (latest && (latest.rev !== c.base || latest.archived || latest.book !== d.book)) {
+          await refresh();
+          throw Error("当前笔记已有新版本，未恢复；请重新比较。");
+        }
+        throw e;
+      }
+      closeHistory();
+      try {
+        await refresh();
+      } catch {
+        throw Error("正文已恢复，但显示未刷新。请重新打开笔记。");
+      }
+    });
+  }
+  function historyPanel() {
+    return (
+      <View style={{ flex: 1, flexDirection: "column", gap: 10 }}>
+        <View style={row}>
+          <Text style={{ ...title, flex: 1 }}>版本历史</Text>
+          <Button icon="x" label="返回笔记" action={() => { if (!busy()) closeHistory(); }} />
+        </View>
+        <If when={!!comparison()}>
+          <View style={{ flex: 1, flexDirection: "column", gap: 8 }}>
+            <View style={{ flex: 1, gap: 10, flexDirection: !paired() && width() >= 1160 ? "row" : "column" }}>
+              <View style={{ flex: 1, flexDirection: "column", gap: 6, backgroundColor: "#f5f6fa", padding: 10, borderRadius: 10 }}>
+                <Text style={small}>{"比较基准 · 版本 " + comparison()?.base}</Text>
+                <Input multiline readonly testID="history-current" style={field} value={comparison()?.current ?? ""} />
+              </View>
+              <View style={{ flex: 1, flexDirection: "column", gap: 6, backgroundColor: "#f5f6fa", padding: 10, borderRadius: 10 }}>
+                <Text style={small}>{"历史正文 · 版本 " + comparison()?.version}</Text>
+                <Input multiline readonly testID="history-previous" style={field} value={comparison()?.previous ?? ""} />
+              </View>
+            </View>
+            <If when={note()?.rev !== comparison()?.base}>
+              <Text style={small}>当前笔记已有新版本，请重新选择后比较。</Text>
+            </If>
+            <If when={note()?.rev === comparison()?.base && comparison()?.current === comparison()?.previous}>
+              <Text style={small}>这两个版本的正文相同。</Text>
+            </If>
+            <If when={note()?.rev === comparison()?.base && comparison()?.current !== comparison()?.previous}>
+              <View style={{ gap: 5 }}>
+                <If when={confirmingRestore()}>
+                  <Text style={small}>仅恢复正文，会另建一个版本。标题、位置和所有旧版本保留。</Text>
+                </If>
+                <View style={{ ...row, justifyContent: "flex-end" }}>
+                  <If when={confirmingRestore()}>
+                    <Button icon="x" label="取消恢复" action={() => { if (!busy()) confirmingRestore.set(false); }} />
+                  </If>
+                  <Button
+                    icon="rotate-ccw"
+                    primary
+                    label={confirmingRestore() ? "确认恢复正文" : "恢复此正文"}
+                    action={restoreVersion}
+                  />
+                </View>
+              </View>
+            </If>
+          </View>
+        </If>
+        <Scroll style={comparison() ? { height: 116 } : { flex: 1 }}>
+          <View style={{ gap: 4 }}>
+            <If when={!history()?.rows.some((item) => item.rev < (note()?.rev ?? 0))}>
+              <Text style={small}>还没有可比较的旧版本。</Text>
+            </If>
+            <Each of={history()?.rows.filter((item) => item.rev < (note()?.rev ?? 0)) ?? []} key={(item) => item.rev}>
+              {(item) => (
+                <View style={{ ...row, backgroundColor: comparison()?.version === item().rev ? pale : "#ffffff" }}>
+                  <Button icon="clock" label={"比较版本 " + item().rev} action={() => compareVersion(item().rev)} />
+                  <Text style={small}>{item().created ? new Date(item().created! * 1000).toLocaleString() : ""}</Text>
+                </View>
+              )}
+            </Each>
+            <If when={!!history()?.more}>
+              <Button icon="plus" label="更早的版本" action={moreHistory} />
+            </If>
+          </View>
+        </Scroll>
+      </View>
+    );
   }
   function recover(r: Recovery) {
     safe(async () => {
@@ -330,6 +517,7 @@ function App() {
       if (!target) throw Error("原笔记本已归档，请进入其他笔记本再恢复");
       const restored = await api.publish(r.slot, r.generation, true, target.id);
       recovery.set(recovery().filter((v) => v.slot !== r.slot));
+      detachReaderProfile();
       book.set(target);
       filter.set("");
       archived.set(false);
@@ -337,7 +525,9 @@ function App() {
       parent.set(undefined);
       question.set("");
       await refresh(true);
+      await resumeReader(target.id, false);
       await read(docs().find((d) => d.id === restored.id)!);
+      rememberReader();
     });
   }
   function listRecovery() {
@@ -358,17 +548,40 @@ function App() {
       }
     });
   }
-  function change(d?: Doc) {
+  // A profile belongs to this App instance, not the shared host/session.
+  const readerWindow = signal("main"), windowInput = signal("");
+  function change(d?: Doc, targetWindow?: string) {
     if (!leave()) return;
-    book.set(d);
-    mode.set("");
-    studio.set("");
-    filter.set("");
-    archived.set(false);
-    parent.set(undefined);
-    question.set("");
-    note.set(undefined);
-    safe(() => refresh(true));
+    if (targetWindow !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(targetWindow)) {
+      error.set("窗口名限 1 至 64 个英文字母、数字、短横线或下划线");
+      return;
+    }
+    safe(async () => {
+      // Flush an explicitly adjusted split while it still belongs to this book.
+      if (pendingReader !== undefined) rememberReader();
+      await writeReader;
+      // Read before detaching. A failed lookup must never turn a new window
+      // into a writer of the previous window's layout (or vice versa).
+      let profile: ReadingLayoutState | undefined;
+      if (targetWindow !== undefined) {
+        profile = await api.readingLayout(undefined, targetWindow);
+        if (stop.signal.aborted) return;
+        d = books().find((b) => b.id === profile?.book);
+        readerWindow.set(targetWindow);
+      }
+      detachReaderProfile();
+      book.set(d);
+      mode.set("");
+      studio.set("");
+      filter.set("");
+      archived.set(false);
+      parent.set(undefined);
+      question.set("");
+      note.set(undefined);
+      clearReader();
+      await refresh(true);
+      if (d && scope() === d.id) await resumeReader(d.id, true, profile);
+    });
   }
   safe(async () => {
     config.set(await api.status());
@@ -376,7 +589,10 @@ function App() {
     await refresh(true);
     if (config().session) {
       void follow();
-      recovery.set(await api.checkpoints());
+      await Promise.all([
+        resumeReader(),
+        api.checkpoints().then((rows) => recovery.set(rows), () => {}),
+      ]);
     }
   });
   function form(m: string) {
@@ -390,6 +606,11 @@ function App() {
     rendered = signal(false);
   const range = signal<number[]>([]),
     anchor = signal<Location | undefined>(undefined);
+  const citationFocus = signal<PdfCitationFocus | undefined>(undefined);
+  function locateCitation(loc?: Location, onPage?: Page) {
+    anchor.set(loc);
+    citationFocus.set(loc && onPage ? { page: onPage } : undefined);
+  }
   const first = () => Math.min(...range()),
     last = () => Math.max(...range());
   const selectedWords = () => (range().length ? (page()?.words.slice(first(), last() + 1) ?? []) : []);
@@ -411,33 +632,268 @@ function App() {
       .map((w, i, a) => (i ? (a[i - 1].line === w.line ? " " : "\n") : "") + w.text)
       .join("");
   let request = "";
+  const maxTabs = 12; // crates/engine/src/layout.rs, MAX_TABS
+  const tabs = signal<string[]>([]);
   const pinned = signal<Doc | undefined>(undefined),
     ratio = signal(0.7),
-    wholePage = signal(false);
+    wholePage = signal(false),
+    zoomPercent = signal<number | undefined>(undefined);
+  // Keep bounds in sync with the profile host (layout.rs). The default fit
+  // modes aren't a numeric zoom, even when one happens to fit at 100%.
+  const normalizeZoom = (n: number | undefined) =>
+    n !== undefined && Number.isFinite(n) ? Math.round(Math.max(50, Math.min(400, n))) : undefined;
+  let readerProfile: ReadingLayoutState | undefined,
+    writeReader = Promise.resolve(),
+    pendingReader: ReturnType<typeof setTimeout> | undefined;
+  // Kept outside reactive state: a user's wheel movement updates the file
+  // profile, not the already-positioned native Scroll view.
+  type SavedPdf = NonNullable<ReadingLayout["pdf"]>;
+  let scrollOrigin: { page: Page; position: PdfScrollPosition } | undefined;
+  let citationOrigin: { page: Page; target: Box | undefined } | undefined;
+  let readingIntent = 0;
+  const positionAt = (p: Page) => scrollOrigin?.page === p ? scrollOrigin.position : undefined;
+  const viewOrigin = (p: Page) => citationOrigin?.page === p
+    ? { target: citationOrigin.target } : { position: positionAt(p) };
+  function didRevealCitation(focus: PdfCitationFocus, target: Box | undefined) {
+    if (citationFocus() !== focus || page() !== focus.page) return;
+    // Keep a transient citation origin on relayout only until the user moves.
+    // It never enters the device-local layout because positionAt ignores it.
+    citationOrigin = { page: focus.page, target };
+    citationFocus.set(undefined);
+  }
+  function recordPdfScroll(p: Page, position: PdfScrollPosition) {
+    if (p !== page() || busy() || mode() !== "阅读") return;
+    citationOrigin = undefined;
+    const prev = positionAt(p);
+    if (prev?.x_ppm === position.x_ppm && prev.y_ppm === position.y_ppm) return;
+    scrollOrigin = { page: p, position };
+    rememberReader(180);
+  }
+  function restorePdfView(p: Page, saved: SavedPdf) {
+    wholePage.set(saved.whole_page);
+    zoomPercent.set(normalizeZoom(saved.zoom_percent));
+    scrollOrigin = saved.scroll_position && p.index === saved.page
+      ? { page: p, position: saved.scroll_position } : undefined;
+  }
+  const layoutFingerprint = (layout: ReadingLayout | null) =>
+    JSON.stringify([
+      layout?.note, layout?.pdf?.id, layout?.pdf?.rev, layout?.pdf?.page,
+      layout?.pdf?.whole_page, layout?.pdf?.zoom_percent,
+      layout?.pdf?.scroll_position?.x_ppm, layout?.pdf?.scroll_position?.y_ppm,
+      layout?.split, layout?.tabs ?? [],
+    ]);
+  function detachReaderProfile() {
+    if (pendingReader !== undefined) clearTimeout(pendingReader);
+    pendingReader = undefined;
+    readerProfile = undefined;
+  }
+  cleanup(detachReaderProfile);
+
+  function clearReader() {
+    readingIntent++;
+    scrollOrigin = undefined;
+    citationOrigin = undefined;
+    tabs.set([]);
+    pinned.set(undefined);
+    page.set(undefined);
+    pick(-1);
+    ratio.set(0.7);
+    wholePage.set(false);
+    zoomPercent.set(undefined);
+  }
+
+  function rememberReader(delay = 0) {
+    const state = readerProfile;
+    if (!state?.book || scope() !== state.book || stop.signal.aborted) return;
+    const bookID = state.book, windowID = readerWindow();
+    const current = mode() === "阅读" && note()?.book === bookID ? note() : undefined;
+    const file = current && page() ? pinned() ?? current : undefined;
+    const p = page(), position = p ? positionAt(p) : undefined;
+    const pdf = p && file?.kind === "file" && file.book === bookID
+      ? { id: file.id, rev: file.rev, page: p.index, whole_page: wholePage(),
+          ...(zoomPercent() === undefined ? {} : { zoom_percent: zoomPercent() }),
+          ...(position ? { scroll_position: position } : {}) }
+      : null;
+    const id = current?.kind === "note" ? current.id : null;
+    const open = id ? tabs().filter((x) => x === id || docs().some(
+      (d) => d.id === x && d.book === bookID && d.kind === "note",
+    )) : [];
+    if (id && !open.includes(id)) open.push(id);
+    const layout: ReadingLayout | null = id || pdf
+      ? { note: id, pdf, split: ratio(), ...(open.length > 1 ? { tabs: open } : {}) }
+      : null;
+    const key = layoutFingerprint(layout);
+    if (pendingReader !== undefined) clearTimeout(pendingReader);
+    const queue = () => {
+      pendingReader = undefined;
+      const ownsScope = () =>
+        readerProfile === state && scope() === bookID && readerWindow() === windowID && !stop.signal.aborted;
+      // Only one request at a time: an earlier save can advance the expected
+      // generation, but a queued edit from a departed scope may not send.
+      writeReader = writeReader.then(async () => {
+        if (!ownsScope() || key === layoutFingerprint(state.layout)) return;
+        try {
+          const saved = await api.saveReadingLayout(bookID, state.generation, layout, windowID);
+          state.generation = saved.generation;
+          state.layout = saved.layout;
+        } catch (e) {
+          if (ownsScope()) {
+            detachReaderProfile();
+            if (!error())
+              error.set(e instanceof ReadingLayoutConflict || e instanceof SessionChanged
+                ? e.message : "阅读位置未保存。重新打开笔记本后可继续记录。");
+          }
+        }
+      });
+    };
+    if (delay) pendingReader = setTimeout(queue, delay);
+    else queue();
+  }
+
+  async function resumeReader(requestedBook?: string, reopen = true, profile?: ReadingLayoutState) {
+    if (!config().session) return;
+    let intent = readingIntent;
+    const currentIntent = () => intent === readingIntent && !stop.signal.aborted;
+    // A save already issued before this switch must settle before loading its
+    // generation again. An aborted HTTP response may still commit; CAS protects a retry.
+    await writeReader;
+    if (!currentIntent() || (requestedBook && scope() !== requestedBook)) return;
+    let saved: ReadingLayoutState;
+    try {
+      saved = profile ?? await api.readingLayout(requestedBook, readerWindow());
+    } catch {
+      return; // Layout storage is optional. Do not block drafts or reading.
+    }
+    if (!currentIntent()) return;
+    if (!requestedBook && !saved.book) {
+      const activeBook = scope();
+      if (activeBook) await resumeReader(activeBook, reopen);
+      return;
+    }
+    const target = books().find((b) => b.id === (requestedBook ?? saved.book));
+    if (!target || (saved.book !== null && saved.book !== target.id)) return;
+    if (scope() !== target.id) {
+      book.set(target);
+      clearReader();
+      intent = readingIntent;
+      await refresh(true);
+    }
+    const current = () => currentIntent() && scope() === target.id;
+    if (!current()) return;
+    readerProfile = { ...saved, book: target.id };
+    const layout = saved.layout;
+    if (!reopen || !layout) return;
+    intent = ++readingIntent;
+    if (Number.isFinite(layout.split)) ratio.set(Math.max(0.4, Math.min(0.85, layout.split)));
+
+    // Active snapshot headers must match the current book, and reading never
+    // restores draft text or the previous citation selection.
+    const available = (id: string | null, kind: string) =>
+      docs().find((d) => d.id === id && d.book === target.id && d.kind === kind);
+    tabs.set((layout.tabs ?? []).filter((id) => !!available(id, "note")).slice(0, maxTabs));
+    const memo = available(layout.note, "note") ?? available(tabs()[0] ?? null, "note");
+    let openedNote = false;
+    if (memo) {
+      try {
+        openedNote = await read(memo, undefined, false, undefined, undefined, intent);
+      } catch {
+        // The document may have moved since the snapshot.
+      }
+    }
+    if (!current()) return;
+    const savedPdf = layout.pdf;
+    const file = available(savedPdf?.id ?? null, "file");
+    if (savedPdf && file) {
+      try {
+        if (savedPdf.rev !== file.rev) throw Error("资料已变化");
+        if (openedNote) {
+          const restored = await reader.resumePage(file, savedPdf.page);
+          if (current()) {
+            restorePdfView(restored, savedPdf);
+            pinned.set(file);
+            page.set(restored);
+            studio.set("");
+          }
+        } else {
+          await read(file, undefined, false, undefined, savedPdf, intent);
+        }
+      } catch (e) {
+        if (!current()) return;
+        if (e instanceof SessionChanged) throw e;
+        scrollOrigin = undefined;
+        wholePage.set(false);
+        zoomPercent.set(undefined);
+        if (!stop.signal.aborted && !error()) {
+          if (e instanceof PdfToolsUnavailable) {
+            error.set(e.message + (openedNote ? " 已打开笔记。" : ""));
+          } else {
+            error.set(openedNote ? "未能恢复 PDF，已打开笔记。" : "未能恢复 PDF，请重新打开资料。");
+          }
+        }
+      }
+    }
+  }
   const splitWidth = () => width() - 46;
   const paperWidth = () => Math.min(splitWidth() - 360, splitWidth() * ratio());
-  function FitButton() {
+  function setPdfZoom(percent: number) {
+    const next = normalizeZoom(percent);
+    if (busy() || next === zoomPercent()) return;
+    zoomPercent.set(next);
+    rememberReader();
+  }
+  function togglePdfZoom() {
+    setPdfZoom((zoomPercent() ?? 100) > 100 ? 100 : 200);
+  }
+  function PdfZoomControls() {
     return (
-      <Button
-        icon="book-open"
-        label={wholePage() ? "适宽" : "整页"}
-        action={() => wholePage.set(!wholePage())}
-      />
+      <View style={{ ...row, gap: 1 }}>
+        <Button icon="minus" accessibleLabel="缩小 PDF" action={() => setPdfZoom((zoomPercent() ?? 100) - 25)} />
+        <Button
+          icon="book-open"
+          label={zoomPercent() === undefined ? wholePage() ? "适宽" : "整页" : "适宽 " + zoomPercent() + "%"}
+          action={() => {
+            if (busy()) return;
+            if (zoomPercent() === undefined) wholePage.set(!wholePage());
+            else {
+              zoomPercent.set(undefined);
+              wholePage.set(false);
+            }
+            rememberReader();
+          }}
+        />
+        <Button icon="plus" accessibleLabel="放大 PDF" action={() => setPdfZoom((zoomPercent() ?? 100) + 25)} />
+      </View>
     );
   }
   const paired = () => mode() === "阅读" && !!pinned() && !!page();
   const singlePage = () => !!page() && !paired();
   function pair(target: Doc) {
     if (!leave() || !page()) return;
-    safe(() => read(target, undefined, false, note()));
+    safe(async () => {
+      await read(target, undefined, false, note());
+      rememberReader();
+    });
   }
   function unpin() {
     if (busy()) return;
+    readingIntent++;
+    scrollOrigin = undefined;
     page.set(undefined);
     pinned.set(undefined);
     pick(-1);
+    rememberReader();
   }
-  function appendSelection() {
+  let noteEditor: InputRef | undefined;
+  let noteSelection: { start: number; end: number } | undefined;
+  let noteComposing = false;
+  function trackNoteEditor(ref: InputRef | null | undefined) {
+    if (noteEditor !== ref) {
+      noteEditor = ref ?? undefined;
+      noteSelection = undefined;
+      noteComposing = false;
+    }
+  }
+  async function appendSelection() {
     if (!range().length || !paired()) return;
     if (conflict()) {
       error.set("请先将冲突的笔记另存为副本");
@@ -447,7 +903,17 @@ function App() {
       error.set("单条引用最多选择 1024 个词块");
       return;
     }
-    safe(async () => {
+    if (historyOpen()) {
+      error.set("请先返回笔记再插入引用");
+      return;
+    }
+    if (noteComposing) {
+      error.set("请先确认正在输入的文字，再插入引用");
+      return;
+    }
+    const editor = noteEditor, selection = noteSelection, before = body(), doc = note()?.id;
+    let appended = false;
+    await safe(async () => {
       publishing.set(true);
       try {
         const hasEdits = dirty();
@@ -460,19 +926,34 @@ function App() {
           throw e;
         }
         pick(-1);
-        await refresh();
-        rendered.set(true);
-        focusLink.set(link);
-        anchor.set(await reader.resolve(link));
+        try {
+          await refresh();
+        } catch {
+          throw Error("引用已保存，但笔记未能刷新。请重新打开笔记，不要重复插入。");
+        }
+        appended = true;
+        if (paired()) {
+          try {
+            const loc = await reader.resolve(link), rendered = page();
+            if (rendered?.index === loc.page_index) locateCitation(loc, rendered);
+          } catch {
+            error.set("引用已保存，暂时无法定位原文。");
+          }
+        }
       } finally {
         publishing.set(false);
       }
     });
+    // Citation writes append to the note. Restore UTF-16 offsets only if the
+    // whole original prefix survived and the same editor is still mounted.
+    if (appended && editor && editor === noteEditor && note()?.id === doc && body().startsWith(before)) {
+      editor.focus();
+      if (selection) editor.setSelection(selection.start, selection.end);
+    }
   }
   function pick(i: number) {
     if (i >= 0 && busy()) return;
-    if (paired()) focusLink.set("");
-    anchor.set(undefined);
+    locateCitation(undefined);
     range.set(i < 0 ? [] : range().length === 1 ? [range()[0], i] : [i]);
     request = crypto.randomUUID();
     if (i >= 0 && !paired() && studio() !== "文档引用") {
@@ -484,9 +965,13 @@ function App() {
     const p = page();
     if (!p || p.index + delta < 0 || p.index + delta >= p.pages) return;
     safe(async () => {
+      const intent = ++readingIntent;
       const next = await reader.page((paired() ? pinned()! : note()!).id, p.index + delta);
+      if (intent !== readingIntent || stop.signal.aborted) return;
+      scrollOrigin = undefined;
       pick(-1);
       page.set(next);
+      rememberReader();
     });
   }
   function showLinks() {
@@ -508,6 +993,7 @@ function App() {
       await reader.cite(note()!.id, page()!, first(), last(), target, request);
       await refresh();
       await read(target, undefined, true);
+      rememberReader();
     });
   }
   const focusLink = signal("");
@@ -529,12 +1015,19 @@ function App() {
   function jump(c: Citation) {
     if (!busy() && paired() && c.active && c.source === pinned()?.id) {
       safe(async () => {
+        const intent = ++readingIntent;
+        const oldPage = page();
         const loc = await reader.resolve(c.link);
         const next = await reader.page(c.source, loc.page_index);
+        if (intent !== readingIntent || stop.signal.aborted) return;
+        const previous = oldPage && oldPage.index === next.index ? positionAt(oldPage) : undefined;
+        // A same-page citation is temporary; resume the last manual reading
+        // point unless the reader scrolls from the selected passage again.
+        scrollOrigin = previous ? { page: next, position: previous } : undefined;
         pick(-1);
         page.set(next);
-        anchor.set(loc);
-        focusLink.set(c.link);
+        locateCitation(loc, next);
+        rememberReader();
       });
       return;
     }
@@ -549,6 +1042,7 @@ function App() {
       const loc = await reader.resolve(c.link);
       await read(target, back ? undefined : loc, true);
       if (back) focusLink.set(c.link);
+      rememberReader();
     });
   }
   function markdown() {
@@ -565,17 +1059,38 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc, loc?: Location, render = false, beside?: Doc) {
-    const v = await api.get(d.id);
+  async function read(d: Doc & { exactRevision?: boolean }, loc?: Location, render = false, beside?: Doc,
+    restore?: SavedPdf, intent = ++readingIntent) {
+    const sourceBook = scope(), start = restore?.page;
+    // The reviewed head is the last read before opening it. An unrelated
+    // citation lookup must not leave a window to display an obsolete receipt.
+    const reviewedLinks = d.exactRevision ? await reader.links(d.id) : undefined;
+    const v = await api.get(d.id).catch((e) => {
+      if (d.exactRevision && !(e instanceof SessionChanged))
+        throw Error("未能打开已保存笔记，请检查它是否仍在当前笔记本。");
+      throw e;
+    });
+    if (d.exactRevision && (v.id !== d.id || v.book !== d.book || v.rev !== d.rev ||
+      v.archived || v.content.kind !== d.kind)) {
+      throw Error("已保存笔记已更新、移动或归档，请从资料列表打开当前版本。");
+    }
+    if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
-    const citations = await reader.links(d.id);
-    let pdf: Page | undefined;
-    if (v.content.kind === "file" && (loc || v.title.toLowerCase().endsWith(".pdf"))) {
+    const citations = reviewedLinks ?? await reader.links(d.id);
+    let pdf: Page | undefined, pdfFailure: string | undefined;
+    if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
       try {
-        pdf = await reader.page(d.id, loc?.page_index ?? 0);
-      } catch {
-        if (loc) throw Error("无法打开引用原页，请检查原件和 Poppler");
-        error.set("无法渲染 PDF，已切换至文本。请检查 Poppler 是否可用。");
+        pdf = start !== undefined && !loc
+          ? await reader.resumePage(d, start)
+          : await reader.page(d.id, loc?.page_index ?? 0);
+      } catch (e) {
+        if (e instanceof SessionChanged) throw e;
+        const component = e instanceof PdfToolsUnavailable;
+        if (loc || start !== undefined) {
+          if (component) throw e;
+          throw Error("无法打开 PDF 原页，请检查原件。");
+        }
+        pdfFailure = component ? e.message : "无法打开 PDF 原页，请检查原件。";
       }
     }
     if (v.content.kind === "file" && !pdf) {
@@ -588,23 +1103,50 @@ function App() {
         parts.push(...batch);
         if (batch.length < 25) break;
       }
-      text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
+      const extracted = parts.map((p) => p.text).join("\n\n");
+      const readable = !!extracted.trim();
+      text = readable ? extracted : "已保留原件，暂无可预览的文本。";
+      if (pdfFailure && readable) pdfFailure += " 已显示原有索引文本。";
+    }
+    if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
+    if (pdfFailure) error.set(pdfFailure);
+    if (d.exactRevision && beside) {
+      const live = reviewablePaper();
+      beside = live?.id === beside.id && live.rev === beside.rev ? live : undefined;
+      // The old note's citation jump is not an anchor for the new note.
+      // Keep the user's underlying scroll position in scrollOrigin.
+      citationOrigin = undefined;
+    }
+    const currentPdf = page() ? pinned() ?? note() : undefined;
+    if (pdf && restore) {
+      restorePdfView(pdf, restore);
+    } else if (pdf && (currentPdf?.id !== v.id || currentPdf.rev !== v.rev)) {
+      scrollOrigin = undefined;
+      wholePage.set(false);
+      zoomPercent.set(undefined);
     }
     resetDraft();
+    closeHistory();
+    readerReview.set(undefined);
     note.set({ ...v, kind: v.content.kind });
     body.set(text ?? "");
     focusLink.set("");
     links.set(citations);
     rendered.set(render);
     pinned.set(beside);
+    if (v.content.kind === "note" && v.book === scope() && !tabs().includes(d.id)) {
+      tabs.set([...tabs().slice(1 - maxTabs), d.id]);
+    }
     if (beside) {
+      range.set([]);
+      locateCitation(undefined);
       studio.set("");
       mode.set("阅读");
-      return;
+      return true;
     }
     range.set([]);
-    anchor.set(loc);
     page.set(pdf);
+    locateCitation(loc, pdf);
     if (pdf || render) {
       studio.set("文档引用");
       if (!narrow()) showR.set(true);
@@ -612,11 +1154,136 @@ function App() {
     dirty.set(false);
     mode.set("阅读");
     if (pdf || width() < 900) showL.set(false);
+    return true;
+  }
+  function switchTab(d: Doc) {
+    if (!leave() || d.id === note()?.id) return;
+    safe(async () => {
+      await read(d, undefined, false, paired() ? pinned() : undefined);
+      rememberReader();
+    });
+  }
+  function canMoveTab(delta: -1 | 1) {
+    const open = visibleTabs();
+    const current = open.findIndex((d) => d.id === note()?.id);
+    return !busy() && current >= 0 && !!open[current + delta];
+  }
+  function moveTab(delta: -1 | 1) {
+    if (busy() || noteComposing) return;
+    const ids = visibleTabs().map((d) => d.id);
+    const index = ids.findIndex((id) => id === note()?.id);
+    const next = index + delta;
+    if (index < 0 || next < 0 || next >= ids.length) return;
+    // Reordering is metadata-only. Never reload the open note or touch a draft.
+    [ids[index], ids[next]] = [ids[next], ids[index]];
+    tabs.set(ids);
+    rememberReader();
+  }
+  function removeTab(d: Doc) {
+    if (!leave()) return;
+    const remaining = tabs().filter((id) => id !== d.id);
+    if (d.id === note()?.id) {
+      const open = visibleTabs();
+      const index = open.findIndex((v) => v.id === d.id);
+      const next = open[index + 1] ?? open[index - 1];
+      if (!next) return;
+      safe(async () => {
+        await read(next, undefined, false, paired() ? pinned() : undefined);
+        tabs.set(remaining);
+        rememberReader();
+      });
+    } else {
+      tabs.set(remaining);
+      rememberReader();
+    }
+  }
+  const visibleTabs = () => tabs().flatMap((id) => {
+    const d = docs().find((v) => v.id === id && v.book === scope() && v.kind === "note");
+    return d ? [d] : [];
+  });
+  const tabStripWidth = signal(0);
+  function NoteTab(props: { doc: Doc }) {
+    let tab: ViewRef | undefined;
+    const active = () => props.doc.id === note()?.id;
+    effect(() => {
+      // Loading the paired PDF or resizing a pane changes the viewport without
+      // moving individual tabs. Keep the focused note visible in both cases.
+      if (active() && tabStripWidth() > 0) tab?.reveal({ animated: false });
+    });
+    return (
+      <View ref={tab} style={{ ...row, flexShrink: 0, gap: 0, borderRadius: 10,
+        backgroundColor: active() ? pale : "#f5f6fa" }}
+        onLayout={() => { if (active()) tab?.reveal({ animated: false }); }}>
+        <View role="button" accessibilityLabel={"切换：" + props.doc.title} tooltip={props.doc.title}
+          style={{ ...chip, paddingHorizontal: 10 }}
+          onPress={() => switchTab(props.doc)}>
+          <Icon name="file-text" color={active() ? violet : muted} />
+          <Text style={{ numberOfLines: 1, maxWidth: 142, fontSize: 14, color: ink }}>{props.doc.title}</Text>
+        </View>
+        <View role="button" accessibilityLabel={"关闭标签：" + props.doc.title} tooltip="关闭标签"
+          onPress={() => removeTab(props.doc)} style={{ ...chip, paddingHorizontal: 8 }}>
+          <Icon name="x" color={muted} />
+        </View>
+      </View>
+    );
   }
   function open(d: Doc) {
     if (!leave()) return;
     if (d.kind === "book") change(d);
-    else safe(() => read(d));
+    else safe(async () => {
+      await read(d);
+      rememberReader();
+    });
+  }
+  const readerReview = signal<{ book: string; note: string } | undefined>(undefined);
+  const canReviewResearch = () => !!config().research_publication && !!scope() && !archived();
+  function reviewablePaper() {
+    const paper = page() && mode() === "阅读" ? pinned() ?? note() : undefined;
+    return paper?.kind === "file" && paper.book === scope() && docs().some(
+      (d) => d.id === paper.id && d.book === paper.book && d.rev === paper.rev,
+    ) ? paper : undefined;
+  }
+  const reviewingReader = () => {
+    const previous = readerReview();
+    return !!previous && canReviewResearch() && previous.book === scope() &&
+      previous.note === note()?.id && !!reviewablePaper();
+  };
+  const reviewingResearch = () => canReviewResearch() && (mode() === "审阅稿" || reviewingReader());
+  const researchSourceNotes = () => {
+    const d = note();
+    // Published note IDs use UUIDv8. This cheap filter avoids a request for
+    // ordinary notes; only the host receipt can authorize displaying the UI.
+    return !sessionInvalid() && canReviewResearch() && !historyOpen() && d?.kind === "note" &&
+      d.book === scope() && d.rev === 1 && docs().some((item) =>
+        item.id === d.id && item.book === d.book && item.rev === d.rev && item.kind === "note") &&
+      /^[\da-f]{8}-[\da-f]{4}-8[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(d.id) ? [d] : [];
+  };
+  function researchSourceIsCurrent(pin: ResearchSourcePin) {
+    const matches = (d: Doc) => d.id === pin.id && d.book === scope() && d.rev === pin.rev;
+    return !sessionInvalid() && (docs().some(matches) || threads().some(matches));
+  }
+  effect(() => {
+    if (readerReview() && !reviewingReader()) readerReview.set(undefined);
+  });
+  function openResearchReview() {
+    if (!canReviewResearch() || !leave()) return;
+    if (mode() === "阅读") {
+      if (reviewablePaper()) readerReview.set({ book: scope()!, note: note()!.id });
+    } else form("审阅稿");
+  }
+  function closeResearchReview() {
+    if (reviewingReader() && leave()) readerReview.set(undefined);
+  }
+  async function openResearchReceipt(receipt: ResearchReceipt) {
+    if (!leave() || !reviewingResearch()) return;
+    await safe(async () => {
+      if (scope() !== receipt.book || archived()) throw Error("请回到保存这篇笔记的笔记本。");
+      const beside = reviewingReader() ? reviewablePaper() : undefined;
+      // Open only the confirmed version's current head, never a same-title
+      // search hit or an old body loaded behind a newer edit.
+      if (await read({ ...receipt, title: "", kind: "note", exactRevision: true },
+        undefined, false, beside)) rememberReader();
+    });
   }
   function create() {
     safe(async () => {
@@ -625,6 +1292,8 @@ function App() {
       const newBook = mode() === "新建笔记本";
       const v = await api.create(t, newBook ? undefined : scope());
       if (newBook) {
+        detachReaderProfile();
+        clearReader();
         book.set({ id: v.id, book: v.id, rev: 1, kind: "book", title: t });
         mode.set("");
         studio.set("");
@@ -634,7 +1303,12 @@ function App() {
       archived.set(false);
       filter.set("");
       await refresh(true);
-      if (!newBook) await read(docs().find((d) => d.id === v.id)!);
+      if (newBook) {
+        await resumeReader(v.id, false);
+      } else {
+        await read(docs().find((d) => d.id === v.id)!);
+        rememberReader();
+      }
     });
   }
   function upload() {
@@ -651,7 +1325,33 @@ function App() {
       await refresh(true);
     });
   }
-  let preview: { digest: string; context: object; prompt: string; topic?: string } | undefined;
+  let preview: { request: string; selection: string; practice: boolean } | undefined;
+  const selectionKey = () => JSON.stringify([scope(), parent(), selected().map((d) => [d.id, d.rev])]);
+  async function showPreview(context: object, q: string, practiceTopic?: string) {
+    const selection = selectionKey();
+    const v = await api.preview(scope()!, context, q, practiceTopic);
+    const { instruction, evidence, note, topic, progress } = v.payload;
+    const detail = evidence ? [
+      ...evidence.sources.map((s) => s.title + " · v" + s.rev + " · 分段 " + s.part + "\n" + s.text),
+      ...evidence.memory.map((m) => m.name + "\n" + m.body),
+      ...evidence.turns.map((t) => t.user + "\n" + t.assistant),
+      ...(evidence.truncated ? ["仅发送以上对话记录"] : []),
+    ] : [
+      "主题 · " + topic,
+      progress ? "作答 " + progress.attempts + " 次 · 得分 " + progress.earned +
+        " · 连对 " + progress.streak + " 次 · 复习时间 " + new Date(progress.due * 1000).toLocaleString() +
+        "\n笔记本 " + progress.book : "无历史练习记录",
+      note,
+    ];
+    preview = { request: v.request, selection, practice: !!topic };
+    prompt.set(instruction);
+    response.set([
+      v.provider + " · " + v.model + "\n" + v.endpoint,
+      "仅限本次发送 · " + new Date(v.expires * 1000).toLocaleTimeString() + " 前有效 · 费用未知",
+      ...detail,
+    ].join("\n\n"));
+    mode.set("发送预览");
+  }
   function review(d: Draft, approve: boolean) {
     safe(async () => {
       await run({ op: "review_activity", draft: d.draft, approve });
@@ -668,18 +1368,8 @@ function App() {
     }
     safe(async () => {
       const context = { global: false, sources: [{ id: source.id, rev: source.rev, part: 0 }] };
-      const v = await query<{ digest: string }>("context", { book: scope(), context });
-      const t = source.title;
       const q = question().trim() || "根据笔记与该主题的学习进度，生成一道有解析的练习题。";
-      preview = { digest: v.digest, context, prompt: q, topic: t };
-      prompt.set(q);
-      response.set(
-        "主题  ·  " +
-          t +
-          "\n将发送以下笔记全文和该主题当前的练习次数、得分、连续答对次数、复习时间及笔记本编号。\n\n" +
-          (await api.get(source.id)).content.text,
-      );
-      mode.set("发送预览");
+      await showPreview(context, q, source.title);
     });
   }
   function send(q = question()) {
@@ -695,21 +1385,7 @@ function App() {
           global: false,
           parent: parent(),
         };
-        const v = await query<{
-          digest: string;
-          evidence: {
-            turns: { user: string; assistant: string }[];
-            sources: { title: string; text: string }[];
-          };
-        }>("context", { book: scope(), context });
-        preview = { digest: v.digest, context, prompt: q };
-        response.set(
-          [
-            ...v.evidence.sources.map((s) => s.title + "\n" + s.text),
-            ...v.evidence.turns.map((t) => t.user + "\n" + t.assistant),
-          ].join("\n\n"),
-        );
-        mode.set("发送预览");
+        await showPreview(context, q);
       } else {
         const list = await api.list(scope(), q.trim());
         const found = scope()
@@ -723,9 +1399,13 @@ function App() {
   }
   function confirm() {
     safe(async () => {
-      const p = preview!;
-      const v = await api.ask(scope()!, p.context, p.digest, p.prompt, p.topic);
-      if (p.topic) {
+      if (!preview) throw Error("请重新预览后再确认");
+      const p = preview;
+      preview = undefined;
+      mode.set("新建对话");
+      if (selectionKey() !== p.selection) throw Error("资料选择或版本已改变，请重新预览");
+      const v = await api.ask(p.request);
+      if (p.practice) {
         await refresh();
         mode.set("");
         question.set("");
@@ -739,13 +1419,294 @@ function App() {
       await refresh();
     });
   }
+  const learning = signal<LearningPath | undefined>(undefined);
+  const path = () => learning()?.book === scope() ? learning() : undefined;
+  const goals = () => [...new Set(activities().filter((a) => a.book === scope()).map((a) => a.topic))];
+  const reasonLabels: Record<string, string> = {
+    diagnose: "先做一次诊断", retry: "重做错题", remediate: "补练薄弱知识点",
+    reinforce: "巩固练习", review: "到期复习", ready: "已就绪", check_source: "来源已变更",
+  };
+  let practiceOrigin: { book: string; goal: string } | undefined;
+  const stored = signal<LearningGoal | undefined>(undefined);
+  const savedGoal = () => stored()?.book === scope() ? stored() : undefined;
+  const courseHistory = signal<CoursePlanHistory | undefined>(undefined);
+  const shownHistory = () => courseHistory()?.book === scope() ? courseHistory() : undefined;
+  const adjustment = signal<LearningAdjustmentPreview | undefined>(undefined);
+  const adjustmentNotice = signal<{ book: string; message: string } | undefined>(undefined);
+  const shownAdjustment = () => {
+    const preview = adjustment(), current = savedGoal();
+    return preview && current && preview.book === current.book && preview.revision === current.revision &&
+      preview.goal === current.goal && path()?.goal === current.goal ? preview : undefined;
+  };
+  const adjustmentEnabled = () => config().learning_adjustment === true && !!savedGoal()?.revision &&
+    !!savedGoal()?.goal && savedGoal()?.goal === path()?.goal;
+  function clearAdjustment() {
+    adjustment.set(undefined);
+    adjustmentNotice.set(undefined);
+  }
+  const recommendationLabel = (item: LearningNext | undefined) =>
+    item ? item.topic + " · " + (reasonLabels[item.reason] ?? item.reason) : "";
+  function compareAdjustment() {
+    const current = savedGoal();
+    if (!current?.revision || !adjustmentEnabled() || busy()) return;
+    if (shownAdjustment()) {
+      clearAdjustment();
+      return;
+    }
+    safe(async () => {
+      clearAdjustment();
+      const preview = await api.learningAdjustment(current.book);
+      if (preview.book !== current.book) throw Error("请重新打开当前笔记本");
+      if (preview.revision !== current.revision || preview.goal !== current.goal) {
+        await resumeGoal(current.book);
+        adjustmentNotice.set({
+          book: current.book,
+          message: preview.status === "already_applied" && preview.goal === current.goal
+            ? "当前建议已采用" : "学习计划已变化，请重新查看建议",
+        });
+        return;
+      }
+      adjustment.set(preview);
+    });
+  }
+  function approveAdjustment() {
+    const preview = shownAdjustment();
+    if (!preview?.revision || !preview.adjustment || !leave()) return;
+    const { book, revision, adjustment: { digest } } = preview;
+    safe(async () => {
+      clearAdjustment();
+      try {
+        await api.applyLearningAdjustment(book, revision, digest);
+      } catch (e) {
+        if (!(e instanceof LearningAdjustmentRejected)) throw e;
+        // Read the new state for feedback, but don't arm another confirmation
+        // with a fresh digest on the user's behalf.
+        await resumeGoal(book);
+        const fresh = await api.learningAdjustment(book);
+        adjustmentNotice.set({
+          book,
+          message: fresh.status === "already_applied" && fresh.goal === preview.goal
+            ? "当前建议已采用" : "建议或学习目标已变化，请重新查看后再确认",
+        });
+        return;
+      }
+      await resumeGoal(book);
+      adjustmentNotice.set({ book, message: "已采用新顺序，可在目标历史中恢复" });
+    });
+  }
+  function adjustmentPanel() {
+    return (
+      <If when={adjustmentEnabled()}>
+        <Button icon="list-checks" label={shownAdjustment() ? "收起调整建议" : "查看调整建议"}
+          action={compareAdjustment} />
+        <If when={!!shownAdjustment()}>
+          <If when={!!shownAdjustment()?.adjustment} else={
+            <Text style={small}>{shownAdjustment()?.status === "already_applied"
+              ? "当前建议已采用" : "现在不需要调整顺序"}</Text>
+          }>
+            <Text style={small}>现在：{recommendationLabel(shownAdjustment()?.adjustment?.change.before)}</Text>
+            <Text style={small}>建议：{recommendationLabel(shownAdjustment()?.adjustment?.change.after)}</Text>
+            <Text style={small}>{shownAdjustment()?.adjustment?.change.after.reason === "remediate"
+              ? "这道题连续做错，先补练再做新主题诊断。" : "有未解决的错题，先重做再做新主题诊断。"}</Text>
+            <Button icon="circle-check" label="采用新顺序" action={approveAdjustment} />
+          </If>
+        </If>
+      </If>
+    );
+  }
+  function showCourseHistory(more = false) {
+    const b = scope(), current = shownHistory();
+    if (!b) return;
+    if (!more && current) {
+      courseHistory.set(undefined);
+      return;
+    }
+    if (more && current?.before == null) return;
+    safe(async () => {
+      const data = await api.courseHistory(b, more ? current?.before ?? undefined : undefined);
+      const items = more && current ? [...current.items, ...data.items] : data.items;
+      courseHistory.set({ ...data, items });
+    });
+  }
+  function restoreCourse(revision: string) {
+    const current = savedGoal();
+    if (!current?.revision || !leave()) return;
+    const expected = current.revision;
+    safe(async () => {
+      try {
+        await api.restoreCourse(current.book, expected, revision);
+      } catch (e) {
+        if (!(e instanceof SessionChanged)) {
+          await resumeGoal(current.book);
+          courseHistory.set(await api.courseHistory(current.book));
+        }
+        throw e;
+      }
+      await resumeGoal(current.book);
+      courseHistory.set(await api.courseHistory(current.book));
+    });
+  }
+  async function resumeGoal(b: string) {
+    clearAdjustment();
+    stored.set(undefined);
+    learning.set(undefined);
+    courseHistory.set(undefined);
+    const saved = await api.learningGoal(b);
+    stored.set(saved);
+    // Never cache a recommendation across sessions: an answer or a revision may have changed.
+    if (saved.goal) learning.set(await api.learningPath(b, saved.goal));
+  }
+  function changeGoal(goal: string | null) {
+    const current = savedGoal();
+    if (!current || !leave()) return;
+    safe(async () => {
+      try {
+        await api.changeGoal(current, goal);
+      } catch (e) {
+        // A concurrent writer or a lost receipt is not permission to retry with a new revision.
+        if (!(e instanceof SessionChanged)) await resumeGoal(current.book);
+        throw e;
+      }
+      await resumeGoal(current.book);
+    });
+  }
+  function chooseGoal(goal: string) {
+    const b = scope();
+    if (!b || !leave()) return;
+    safe(async () => {
+      clearAdjustment();
+      learning.set(undefined);
+      learning.set(await api.learningPath(b, goal));
+    });
+  }
+  function startRecommended() {
+    const shown = path(), candidate = shown?.next;
+    if (!shown || !candidate || !leave()) return;
+    safe(async () => {
+      const fresh = await api.learningPath(shown.book, shown.goal);
+      learning.set(fresh);
+      if (!fresh.next || fresh.next.activity !== candidate.activity || fresh.next.reason !== candidate.reason)
+        throw Error("推荐已更新，请核对后再开始");
+      const exercise = await query<Exercise>("activity", { id: fresh.next.activity });
+      const a = activities().find((x) => x.id === candidate.activity && x.book === shown.book) ?? {
+        id: candidate.activity, topic: candidate.topic, book: shown.book,
+        kind: exercise.exercise.kind, step: candidate.reason, streak: 0, attempts: 0,
+      };
+      openExercise(a, exercise);
+      practiceOrigin = { book: shown.book, goal: shown.goal };
+    });
+  }
+  function learningPanel() {
+    return (
+      <View style={{ gap: 10 }}>
+        <If when={!scope()}>
+          <Text style={small}>打开笔记本后选择学习目标。</Text>
+        </If>
+        <If when={!!scope() && !goals().length}>
+          <Text style={small}>本笔记本还没有学习主题。</Text>
+        </If>
+        <If when={!!savedGoal()?.goal}>
+          <View style={row}>
+            <View style={{ flex: 1 }}>
+              <Button icon="circle-check" label={"已保存：" + savedGoal()?.goal} action={() => {
+                const goal = savedGoal()?.goal;
+                if (goal) chooseGoal(goal);
+              }} />
+            </View>
+            <Button icon="x" label="清除目标" action={() => changeGoal(null)} />
+          </View>
+        </If>
+        <If when={!!savedGoal()?.revision}>
+          <Button icon="clock" label={shownHistory() ? "收起目标历史" : "目标历史"} action={() => showCourseHistory()} />
+        </If>
+        <If when={!!shownHistory()}>
+          <View style={{ gap: 6 }}>
+            <If when={!shownHistory()?.items.length}>
+              <Text style={small}>暂无可恢复的历史版本。</Text>
+            </If>
+            <Each of={shownHistory()?.items ?? []} key={(item) => item.revision}>
+              {(item) => (
+                <If when={item().goal !== savedGoal()?.goal || (
+                  shownHistory()?.items.find((v) => v.revision === savedGoal()?.revision)?.reason === "adjustment" &&
+                  item().revision === shownHistory()?.items.find((v) => v.goal === savedGoal()?.goal &&
+                    v.reason !== "adjustment")?.revision
+                )} else={
+                  <Text style={small}>{(item().goal ?? "未设定目标") +
+                    (item().reason === "adjustment" ? " · 已调整顺序" : "") +
+                    (item().revision === savedGoal()?.revision ? " · 当前" : item().reason === "restore" ? " · 已恢复" : "")}</Text>
+                }>
+                  <Button icon="rotate-ccw" label={item().goal === savedGoal()?.goal ? "恢复原顺序" :
+                    "恢复：" + (item().goal ?? "未设定目标")} action={() => restoreCourse(item().revision)} />
+                </If>
+              )}
+            </Each>
+            <If when={shownHistory()?.before != null}>
+              <Button icon="chevron-down" label="更早版本" action={() => showCourseHistory(true)} />
+            </If>
+          </View>
+        </If>
+        <Each of={goals().filter((topic) => topic !== savedGoal()?.goal)} key={(goal) => goal}>
+          {(goal) => <Button icon="graduation-cap" label={"目标：" + goal()} action={() => chooseGoal(goal())} />}
+        </Each>
+        <If when={!!scope() && adjustmentNotice()?.book === scope()}>
+          <Text style={small}>{adjustmentNotice()?.message}</Text>
+        </If>
+        <If when={!!path()}>
+          <View style={{ backgroundColor: pale, borderRadius: 12, padding: 12, gap: 8 }}>
+            <If when={savedGoal()?.goal !== path()?.goal}>
+              <Text style={title}>{path()?.goal}</Text>
+            </If>
+            <If when={!!savedGoal() && savedGoal()?.goal !== path()?.goal &&
+              !path()?.steps.some((step) => step.reason === "check_source")}>
+              <Button icon="save" label="设为学习目标" action={() => {
+                const goal = path()?.goal;
+                if (goal) changeGoal(goal);
+              }} />
+            </If>
+            <If when={!!path()?.next} else={
+              <Text style={small}>{path()?.ready ? "目标已就绪，暂无推荐练习。" : "暂无可开始的练习，请检查关联资料。"}</Text>
+            }>
+              <Text style={small}>{path()?.next?.topic + " · " + reasonLabels[path()?.next?.reason ?? ""]}</Text>
+              <Button primary icon="arrow-up-right" label="开始推荐练习" action={startRecommended} />
+            </If>
+            {adjustmentPanel()}
+            <Each of={path()?.steps ?? []} key={(step) => step.topic}>
+              {(step) => <Text style={small}>{
+                step().topic + " · " + (step().blocked_by.length
+                  ? "先完成 " + step().blocked_by.join("、")
+                  : reasonLabels[step().reason] ?? step().reason)
+              }</Text>}
+            </Each>
+          </View>
+        </If>
+      </View>
+    );
+  }
   const practicing = () => mode() === "答题";
   const scratch = signal(""),
     hideActivities = signal(false);
   function finishPractice() {
     if (busy()) return;
+    const origin = practiceOrigin;
+    practiceOrigin = undefined;
     mode.set("");
+    if (origin?.book !== scope() || !origin) {
+      studio.set("");
+      return;
+    }
+    studio.set("学习计划");
+    chooseGoal(origin.goal);
+  }
+  function openExercise(a: Activity, exercise: Exercise) {
+    quiz.set(exercise);
+    current.set(a);
+    reply.set("");
+    checks.set([]);
+    result.set(undefined);
+    if (!practicing()) hideActivities.set(false);
+    scratch.set("");
     studio.set("");
+    mode.set("答题");
   }
   function start(a: Activity) {
     if (!leave()) return;
@@ -754,15 +1715,9 @@ function App() {
       return;
     }
     safe(async () => {
-      quiz.set(await query<Exercise>("activity", { id: a.id }));
-      current.set(a);
-      reply.set("");
-      checks.set([]);
-      result.set(undefined);
-      if (!practicing()) hideActivities.set(false);
-      scratch.set("");
-      studio.set("");
-      mode.set("答题");
+      const exercise = await query<Exercise>("activity", { id: a.id });
+      practiceOrigin = undefined;
+      openExercise(a, exercise);
     });
   }
   function submit(value: unknown) {
@@ -811,7 +1766,34 @@ function App() {
       return i !== 3 || (!!a.attempts && !a.streak);
     });
   }
+  const reviewHandoff = signal<ReviewContinuation | undefined>(undefined);
+  const shownHandoff = () => reviewHandoff()?.book === scope() ? reviewHandoff() : undefined;
+  const needsMaterial = () => shownHandoff()?.items.filter((item) =>
+    ["verify_material", "need_material", "check_source"].includes(item.step)) ?? [];
+  function checkHandoff(more = false) {
+    const book = scope(), shown = shownHandoff();
+    if (!book || (more && !shown?.after)) return;
+    safe(async () => {
+      const data = await api.reviewContinuation(book, more ? shown?.after ?? undefined : undefined);
+      reviewHandoff.set({
+        ...data, items: more && shown ? [...shown.items, ...data.items] : data.items,
+      });
+    });
+  }
   function tool(i: number) {
+    if (i === 3) {
+      if (busy()) return;
+      studio.set(tools[i]);
+      checkHandoff();
+      return;
+    }
+    if (i === 2) {
+      const b = scope();
+      if (busy()) return;
+      studio.set(tools[i]);
+      if (b) safe(() => resumeGoal(b));
+      return;
+    }
     if (i === 4 || i === 5) {
       if (archived()) {
         error.set("请先返回资料列表");
@@ -839,9 +1821,10 @@ function App() {
           start = e.pageX;
           initial = paperWidth() / splitWidth();
         }}
-        onResponderMove={(e) =>
-          ratio.set(Math.max(0.4, Math.min(0.85, initial + (e.pageX - start) / splitWidth())))
-        }
+        onResponderMove={(e) => {
+          ratio.set(Math.max(0.4, Math.min(0.85, initial + (e.pageX - start) / splitWidth())));
+          rememberReader(180);
+        }}
       >
         <View style={{ width: 4, height: 42, borderRadius: 2, backgroundColor: "#ccd0e4" }} />
       </View>
@@ -1011,7 +1994,12 @@ function App() {
         <If when={recovery().length > 0}>
           <Button icon="clock" label={"待恢复 " + recovery().length} action={listRecovery} />
         </If>
-        <Button icon="settings" action={() => form("工作空间设置")} />
+        <Button icon="settings" accessibleLabel="工作空间设置" action={() => {
+          if (!leave()) return;
+          if (pendingReader !== undefined) rememberReader();
+          windowInput.set("");
+          form("工作空间设置");
+        }} />
       </View>
       <If when={!!connection()}>
         <Text style={{ padding: 10, color: "#a34c41" }}>{connection()}</Text>
@@ -1155,13 +2143,20 @@ function App() {
             <View style={h}>
               <Icon name="book-open" color={violet} size={21} />
               <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
-              <FitButton />
-              <Button icon="x" label="结束分屏" action={unpin} />
+              <PdfZoomControls />
+              <If when={!reviewingReader()}>
+                <Button icon="x" label="结束分屏" action={unpin} />
+              </If>
             </View>
             <View style={{ flex: 1, paddingHorizontal: 9, paddingBottom: 6, gap: 4 }}>
               <Paper
                 whole={wholePage()}
-                locating={!!anchor()}
+                zoom={zoomPercent()}
+                toggleZoom={togglePdfZoom}
+                viewOrigin={viewOrigin}
+                moved={recordPdfScroll}
+                citationFocus={citationFocus()}
+                didReveal={didRevealCitation}
                 page={page()!}
                 highlights={highlights()}
                 pick={pick}
@@ -1179,7 +2174,7 @@ function App() {
                         : "本页只读"
                     : ""}
                 </Text>
-                <If when={range().length > 0}>
+                <If when={!reviewingReader() && range().length > 0}>
                   <Button
                     primary
                     icon="pencil-line"
@@ -1360,16 +2355,19 @@ function App() {
           <View style={{ ...panel, flex: 1 }}>
             <View style={h}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
-              <Text style={title}>{paired() ? "笔记" : mode() || "对话"}</Text>
+              <Text style={title}>{reviewingReader() ? "审阅稿" : paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
-              <If when={singlePage() && mode() === "阅读"}>
-                <FitButton />
+              <If when={!reviewingReader() && singlePage() && mode() === "阅读"}>
+                <PdfZoomControls />
               </If>
-              <If when={mode() === "阅读" && note()?.kind === "note"}>
+              <If when={!reviewingReader() && mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
+                <Button icon="clock" label="历史" action={openHistory} />
                 <Button
                   icon="book-open"
                   label={rendered() ? "编辑" : "预览"}
-                  action={() => rendered.set(!rendered())}
+                  action={() => {
+                    if (!busy() && !noteComposing) rendered.set(!rendered());
+                  }}
                 />
                 <If when={!paired()}>
                   <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
@@ -1380,6 +2378,10 @@ function App() {
               </If>
               <If when={threads().length > 0 && !mode()}>
                 <Button icon="clock" action={() => form("对话历史")} />
+              </If>
+              <If when={canReviewResearch() && !reviewingResearch() &&
+                (!mode() || mode() === "对话历史" || !!reviewablePaper())}>
+                <Button icon="file-text" label="审阅稿" action={openResearchReview} />
               </If>
               <If
                 when={!!mode()}
@@ -1396,11 +2398,16 @@ function App() {
                   />
                 }
               >
-                <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor} />
+                <If when={reviewingReader()} else={
+                  <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor}
+                    accessibleLabel={mode() === "工作空间设置" ? "关闭工作空间设置" : undefined} />
+                }>
+                  <Button icon="x" label="返回阅读" action={closeResearchReview} />
+                </If>
               </If>
             </View>
             <If
-              when={mode() === "阅读"}
+              when={mode() === "阅读" && !reviewingReader()}
               else={
                 <Scroll style={{ flex: 1 }}>
                   <View style={{ paddingHorizontal: 30, paddingBottom: 18, gap: 19 }}>
@@ -1482,6 +2489,10 @@ function App() {
                       />
                       <Button icon="plus" primary label="创建" action={create} />
                     </If>
+                    <If when={reviewingResearch()}>
+                      <ResearchPublication book={scope()!} onOpen={openResearchReceipt}
+                        onSaved={() => void refresh().catch(() => {})} />
+                    </If>
                     <If when={mode() === "对话历史"}>
                       <Each of={threads()} key={(d) => d.id}>
                         {(d) => (
@@ -1512,6 +2523,7 @@ function App() {
                                 const d = note()!;
                                 await api.apply({ op: "move", id: d.id, rev: d.rev, book: b().id });
                                 mode.set("");
+                                rememberReader();
                                 await refresh();
                               })
                             }
@@ -1551,6 +2563,22 @@ function App() {
                       </Each>
                     </If>
                     <If when={mode() === "工作空间设置"}>
+                      <If when={!!config().session}>
+                        <View style={{ gap: 8 }}>
+                          <Text style={title}>{"本机窗口 · " + readerWindow()}</Text>
+                          <Text style={small}>每个窗口名独立记住上次阅读的位置和标签。新窗口默认使用 main。</Text>
+                          <View style={row}>
+                            <Input style={{ ...field, height: 40, backgroundColor: "#f7f7fb", padding: 10 }}
+                              value={windowInput()} onChange={(e) => windowInput.set(e.value)}
+                              placeholder="窗口名，如 study" onSubmit={() => change(undefined, windowInput())} />
+                            <Button icon="arrow-up-right" label="切换窗口布局"
+                              action={() => change(undefined, windowInput())} />
+                          </View>
+                          <If when={readerWindow() !== "main"}>
+                            <Button icon="panel-left" label="返回主窗口布局" action={() => change(undefined, "main")} />
+                          </If>
+                        </View>
+                      </If>
                       <Button icon="clock" label="查看未保存草稿" action={listRecovery} />
                       <Button icon="circle-check" label="检查数据库完整性" action={checkDatabase} />
                       <If when={!!checking()}>
@@ -1602,94 +2630,139 @@ function App() {
               }
             >
               <View style={{ flex: 1, padding: paired() ? 16 : 24, gap: paired() ? 12 : 18 }}>
+                <If when={note()?.kind === "note" && visibleTabs().length > 1 && !historyOpen()}>
+                  <View style={{ ...row, gap: 4 }}>
+                    <Scroll horizontal testID="note-tabs" style={{ flex: 1, height: 44 }}
+                      onLayout={(e) => tabStripWidth.set(e.bounds.size.width)}>
+                      <View style={{ ...row, gap: 4 }}>
+                        <Each of={visibleTabs()} key={(d) => d.id}>
+                          {(d) => <NoteTab doc={d()} />}
+                        </Each>
+                      </View>
+                    </Scroll>
+                    <Each of={[-1, 1] as const} key={(dir) => dir}>
+                      {(dir) => (
+                        <View role="button" accessibilityLabel={dir() < 0 ? "左移标签" : "右移标签"}
+                          disabled={!canMoveTab(dir())} disabledStyle={{ opacity: 0.35 }}
+                          tooltip={dir() < 0 ? "左移标签" : "右移标签"} onPress={() => moveTab(dir())}
+                          style={{ ...chip, width: 32, paddingHorizontal: 0 }} hoverStyle={{ backgroundColor: pale }}>
+                          <Text style={{ color: muted, fontSize: 18 }}>{dir() < 0 ? "←" : "→"}</Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
                 <Text style={{ ...title, fontSize: paired() ? 21 : 25 }}>{note()?.title}</Text>
+                <Each of={researchSourceNotes()} key={(d) => d.id}>
+                  {(d) => <ResearchSources note={d()} canOpen={leave} isCurrent={researchSourceIsCurrent} />}
+                </Each>
                 <If when={conflict()}>
                   <Text style={{ color: "#a34c41" }}>原文已在其他位置更改。已保留你的编辑，可另存副本。</Text>
                 </If>
                 <If
-                  when={singlePage()}
+                  when={historyOpen()}
                   else={
-                    <If
-                      when={rendered() && note()?.kind === "note"}
-                      else={
-                        <Input
-                          multiline
-                          style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                          readonly={busy() || publishing() || note()?.kind !== "note"}
-                          value={body()}
-                          onChange={(e) => edited(e.value)}
-                          placeholder="开始写 Markdown…"
-                        />
-                      }
-                    >
-                      <Scroll ref={previewScroll} style={{ flex: 1 }}>
-                        <View style={{ gap: 12 }}>
-                          <Each of={sections()}>
-                            {(section) => (
-                              <View
-                                style={{
-                                  padding: section().focus ? 12 : 0,
-                                  backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
-                                  borderRadius: 10,
-                                }}
-                                onLayout={(e) => {
-                                  if (section().focus)
-                                    previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
-                                }}
-                              >
-                                <TextView
-                                  markdown={section().value}
-                                  options={{ math: true, html: false, images: false }}
-                                  selectable
-                                  links="report"
-                                  onLinkPress={(e) => followLink(e.url)}
-                                />
+                    <>
+                      <If
+                        when={singlePage()}
+                        else={
+                          <If
+                            when={rendered() && note()?.kind === "note"}
+                            else={
+                              <Input
+                                multiline
+                                testID="note-editor"
+                                ref={trackNoteEditor}
+                                onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
+                                onCompositionChange={(e) => { noteComposing = e.composing; }}
+                                style={{ ...field, lineHeight: 27, fontSize: 16 }}
+                                readonly={busy() || publishing() || note()?.kind !== "note"}
+                                value={body()}
+                                onChange={(e) => edited(e.value)}
+                                placeholder="开始写 Markdown…"
+                              />
+                            }
+                          >
+                            <Scroll ref={previewScroll} style={{ flex: 1 }}>
+                              <View style={{ gap: 12 }}>
+                                <Each of={sections()}>
+                                  {(section) => (
+                                    <View
+                                      testID={section().focus ? "focused-note-citation" : undefined}
+                                      style={{
+                                        padding: section().focus ? 12 : 0,
+                                        backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
+                                        borderRadius: 10,
+                                      }}
+                                      onLayout={(e) => {
+                                        if (section().focus)
+                                          previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
+                                      }}
+                                    >
+                                      <TextView
+                                        markdown={section().value}
+                                        options={{ math: true, html: false, images: false }}
+                                        selectable
+                                        links="report"
+                                        onLinkPress={(e) => followLink(e.url)}
+                                      />
+                                    </View>
+                                  )}
+                                </Each>
                               </View>
-                            )}
-                          </Each>
+                            </Scroll>
+                          </If>
+                        }
+                      >
+                        <Paper
+                          whole={wholePage()}
+                          zoom={zoomPercent()}
+                          toggleZoom={togglePdfZoom}
+                          viewOrigin={viewOrigin}
+                          moved={recordPdfScroll}
+                          citationFocus={citationFocus()}
+                          didReveal={didRevealCitation}
+                          page={page()!}
+                          highlights={highlights()}
+                          pick={pick}
+                        />
+                        <View style={{ ...row, justifyContent: "center" }}>
+                          <Button icon="minus" label="上一页" action={() => navigate(-1)} />
+                          <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
+                          <Button icon="plus" label="下一页" action={() => navigate(1)} />
+                          <Button primary icon="pencil-line" label="引用" action={showLinks} />
                         </View>
-                      </Scroll>
-                    </If>
+                      </If>
+                      <View style={row}>
+                        <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
+                        <If when={scope() === note()?.book}>
+                          <If when={books().length > 1}>
+                            <Button icon="folder-open" label="移动" action={() => form("移动到")} />
+                          </If>
+                          <Button
+                            icon="archive"
+                            label="归档"
+                            action={() => {
+                              if (!leave()) return;
+                              const d = note()!;
+                              safe(async () => {
+                                await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
+                                mode.set("");
+                                rememberReader();
+                                await refresh();
+                              });
+                            }}
+                          />
+                        </If>
+                        <If when={note()?.kind === "note"}>
+                          <Button primary icon="save" label={conflict() ? "另存副本" : "保存"} action={save} />
+                        </If>
+                      </View>
+                    </>
                   }
-                >
-                  <Paper
-                    whole={wholePage()}
-                    locating={!!anchor()}
-                    page={page()!}
-                    highlights={highlights()}
-                    pick={pick}
-                  />
-                  <View style={{ ...row, justifyContent: "center" }}>
-                    <Button icon="minus" label="上一页" action={() => navigate(-1)} />
-                    <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
-                    <Button icon="plus" label="下一页" action={() => navigate(1)} />
-                    <Button primary icon="pencil-line" label="引用" action={showLinks} />
-                  </View>
+>
+                  {historyPanel()}
                 </If>
-                <View style={row}>
-                  <Text style={{ ...small, flex: 1 }}>{"版本 " + note()?.rev}</Text>
-                  <If when={scope() === note()?.book}>
-                    <If when={books().length > 1}>
-                      <Button icon="folder-open" label="移动" action={() => form("移动到")} />
-                    </If>
-                    <Button
-                      icon="archive"
-                      label="归档"
-                      action={() => {
-                        if (!leave()) return;
-                        const d = note()!;
-                        safe(async () => {
-                          await api.apply({ op: "archive", archived: true, id: d.id, rev: d.rev });
-                          mode.set("");
-                          await refresh();
-                        });
-                      }}
-                    />
-                  </If>
-                  <If when={note()?.kind === "note"}>
-                    <Button primary icon="save" label={conflict() ? "另存副本" : "保存"} action={save} />
-                  </If>
-                </View>
               </View>
             </If>
             <If when={!archived() && ["", "新建对话", "本地检索", "对话"].includes(mode())}>
@@ -1871,7 +2944,20 @@ function App() {
                   </View>
                   {activityList(activities)}
                 </If>
-                <If when={tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
+                <If when={studio() === "学习计划"}>{learningPanel()}</If>
+                <If when={studio() === "错题复习"}>
+                  <If when={needsMaterial().length > 0}>
+                    <View style={{ gap: 6, backgroundColor: pale, borderRadius: 12, padding: 10 }}>
+                      <Text style={title}>{"核对资料 · " + needsMaterial().length + " 题"}</Text>
+                      <Text style={small}>成绩已同步。请先核对来源，必要时从可信备份合入题目和原作答。</Text>
+                      <Button icon="rotate-ccw" label="重新核对" action={() => checkHandoff()} />
+                    </View>
+                  </If>
+                  <If when={!!shownHandoff()?.after}>
+                    <Button icon="chevron-down" label="更多同步错题" action={() => checkHandoff(true)} />
+                  </If>
+                </If>
+                <If when={studio() !== "学习计划" && tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
                 <If when={studio() === "制作卡片"}>
                   <Text style={small}>
                     {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}

@@ -41,7 +41,7 @@ for package in packages:
         forbidden = {"axum", "reqwest", "tokio", "keyring", "argon2", "zstd", "chacha20poly1305"}
         if deps & forbidden or any(t["kind"] == ["bin"] for t in package["targets"]):
             raise SystemExit("Engine must not own a transport, credentials, crypto or a binary")
-    if name in {"server-host", "cli", "cloud"} and "rusqlite" in deps:
+    if name in {"server-host", "cli", "cloud", "workbench"} and "rusqlite" in deps:
         raise SystemExit(f"{name} must use Engine for database access")
 
 for name in ("gewu-cli", "gewu-engine", "gewu-progress"):

@@ -6,11 +6,16 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use gewu_engine::{Change, Command, Content, Engine, Query, Request, Result, Uuid};
+use gewu_engine::{
+    Change, Command, Content, Engine, PdfToolsUnavailable, Query, Request, Result, Uuid,
+};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf};
 use tower_http::services::ServeDir;
 mod changes;
+#[cfg(feature = "ai")]
+mod outbound;
+mod research_publication;
 mod sample;
 const HOST: &str = "127.0.0.1:8792";
 
@@ -19,7 +24,11 @@ struct App {
     feed: changes::Feed,
     path: PathBuf,
     demo: bool,
+    research_publication: bool,
+    research_previews: research_publication::Pending,
     model: Option<String>,
+    #[cfg(feature = "ai")]
+    previews: outbound::Previews,
 }
 fn client(headers: &HeaderMap) -> bool {
     let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
@@ -42,7 +51,10 @@ fn authorize(app: &App, h: &HeaderMap) -> std::result::Result<(), StatusCode> {
 }
 fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
-        return Ok(json!({"demo":app.demo,"model":app.model,"session":app.feed.session}));
+        return Ok(
+            json!({"demo":app.demo,"model":app.model,"session":app.feed.session,
+            "research_publication":app.research_publication,"learning_adjustment":true}),
+        );
     }
     if op == "check" {
         return Engine::check_workspace(&app.path, true);
@@ -50,18 +62,41 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "snapshot" {
         return app.feed.snapshot(serde_json::from_slice(&body)?);
     }
+    if op == "layout" {
+        if body.len() > 4096 {
+            return Err("layout request too large".into());
+        }
+        let args = serde_json::from_slice(&body)?;
+        let path = gewu_engine::layout::profile_path(&app.path)?;
+        let engine = Engine::open(&app.path)?;
+        return Ok(serde_json::to_value(engine.reading_layout(&path, args)?)?);
+    }
     let mut engine = Engine::open(app.path)?;
     match op {
         "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
         "page" => {
             let args: Value = serde_json::from_slice(&body)?;
-            engine.pdf_page(
-                serde_json::from_value(args["id"].clone())?,
-                serde_json::from_value(args["index"].clone())?,
-            )
+            let id = serde_json::from_value(args["id"].clone())?;
+            let index = serde_json::from_value(args["index"].clone())?;
+            if let Some(restore) = args.get("restore") {
+                engine.resume_pdf(
+                    id,
+                    index,
+                    serde_json::from_value(restore["book"].clone())?,
+                    serde_json::from_value(restore["rev"].clone())?,
+                )
+            } else {
+                engine.pdf_page(id, index)
+            }
         }
         "cite" => engine.cite_range(serde_json::from_slice(&body)?),
-        "query" => engine.query(serde_json::from_slice(&body)?),
+        "query" => {
+            let q = serde_json::from_slice(&body)?;
+            if matches!(q, Query::ResearchNotePreview { .. }) {
+                return Err("operation unavailable".into());
+            }
+            engine.query(q)
+        }
         "run" => {
             let req: Request = serde_json::from_slice(&body)?;
             if !matches!(
@@ -70,6 +105,10 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                     | Command::Answer { .. }
                     | Command::CreateActivity { .. }
                     | Command::ReviewActivity { .. }
+                    | Command::SetLearningGoal { .. }
+                    | Command::ClearLearningGoal { .. }
+                    | Command::RestoreLearningPlan { .. }
+                    | Command::ApplyLearningAdjustment { .. }
                     | Command::Submit { .. }
             ) {
                 return Err("operation unavailable".into());
@@ -109,66 +148,37 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
         _ => Err("unknown operation".into()),
     }
 }
-#[cfg(feature = "ai")]
-async fn ask(app: App, body: Bytes) -> Result<Value> {
-    let model = app.model.ok_or("model disabled")?;
-    let input: Value = serde_json::from_slice(&body)?;
-    if input["allow_cloud"] != true {
-        return Err("confirmation required".into());
-    }
-    let mut e = Engine::open(app.path)?;
-    let book = serde_json::from_value(input["book"].clone())?;
-    let ctx: gewu_engine::Context = serde_json::from_value(input["context"].clone())?;
-    if ctx.global || ctx.sources.is_empty() {
-        return Err("choose notebook sources".into());
-    }
-    let source = ctx
-        .sources
-        .iter()
-        .find_map(|s| e.find_note(s.id).ok().flatten())
-        .ok_or("select a Markdown note")?;
-    if source.book != book {
-        return Err("invalid notebook".into());
-    }
-    let preview = e.query(Query::Context {
-        book,
-        context: ctx.clone(),
-    })?;
-    if preview["digest"] != input["digest"] {
-        return Err("stale preview".into());
-    }
-    let task = if let Some(topic) = input.get("topic").and_then(Value::as_str) {
-        // Practice sends a whole note, never silently expand a preview of a quote.
-        let Content::Note { text } = &source.content else {
-            return Err("expected note".into());
-        };
-        if ctx.sources.len() != 1
-            || ctx.parent.is_some()
-            || !ctx.memories.is_empty()
-            || preview["evidence"]["sources"][0]["text"].as_str() != Some(text)
-            || topic.trim().is_empty()
-        {
-            return Err("preview one complete note".into());
-        }
-        json!({"role":"practice","topic":topic})
-    } else {
-        json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
-    };
-    let job = serde_json::from_value(json!({
-        "request":Uuid::new_v4(),"source":source.id,"revision":source.rev,
-        "model":model,"provider":env::var("GEWU_PROVIDER").unwrap_or_else(|_|"openai".into()),
-        "allow_cloud":true,"prompt":input["prompt"],"task":task
-    }))?;
-    e.ask(job).await
-}
 type Reply = std::result::Result<Json<Value>, StatusCode>;
 async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
     authorize(&app, &h)?;
+    if !h.contains_key("x-gewu-session") {
+        let requires_session = match op.as_str() {
+            "layout" | "preview" | "ask" => true,
+            // These two operations need a current Workbench session, but older
+            // local clients keep their existing access to other domain commands.
+            "query" => matches!(
+                serde_json::from_slice(&body),
+                Ok(Query::LearningAdjustmentPreview { .. })
+            ),
+            "run" => matches!(
+                serde_json::from_slice(&body),
+                Ok(Request {
+                    command: Command::ApplyLearningAdjustment { .. },
+                    ..
+                })
+            ),
+            _ => false,
+        };
+        if requires_session {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+    }
     if op == "changes" {
         return app.feed.wait(body).await;
     }
     static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = if matches!(op.as_str(), "page" | "cite") {
+    let pdf_op = matches!(op.as_str(), "page" | "cite");
+    let permit = if pdf_op {
         Some(
             PAGES
                 .try_acquire()
@@ -180,14 +190,22 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(feature = "ai")]
+        if op == "preview" {
+            return outbound::preview(&app, body);
+        }
+        #[cfg(feature = "ai")]
         if op == "ask" {
-            return tokio::runtime::Handle::current().block_on(ask(app, body));
+            let job = app.previews.confirm(body)?;
+            return tokio::runtime::Handle::current().block_on(Engine::open(app.path)?.ask(job));
         }
         local(app, &op, body)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     result.map(Json).map_err(|err| {
+        if pdf_op && err.is::<PdfToolsUnavailable>() {
+            return StatusCode::FAILED_DEPENDENCY;
+        }
         eprintln!("workbench: {err}");
         StatusCode::CONFLICT
     })
@@ -236,19 +254,30 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let mut router = Router::new()
-        .route("/ui/{op}", post(api))
-        .route(
-            "/ui/import/{book}/{title}",
-            post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
-        )
-        .with_state(App {
-            path,
-            demo,
-            model,
-            feed,
-        });
-    if let Some(i) = args.iter().position(|v| v == "--web") {
+    let desktop = args.iter().any(|a| a == "--desktop");
+    let web = args.iter().position(|a| a == "--web");
+    let research_publication = desktop && web.is_none();
+    let mut router = Router::new().route("/ui/{op}", post(api)).route(
+        "/ui/import/{book}/{title}",
+        post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+    );
+    if research_publication {
+        router = router.route(
+            "/ui/research-publication",
+            post(research_publication::route),
+        );
+    }
+    let mut router = router.with_state(App {
+        path,
+        demo,
+        research_publication,
+        research_previews: Default::default(),
+        model,
+        #[cfg(feature = "ai")]
+        previews: Default::default(),
+        feed,
+    });
+    if let Some(i) = web {
         let dir = PathBuf::from(args.get(i + 1).ok_or("missing web directory")?);
         if !dir.join("index.html").is_file() {
             return Err("expected packaged NSH site".into());
@@ -257,7 +286,7 @@ async fn main() -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(HOST).await?;
     println!("GEWU http://{HOST}");
-    if args.iter().any(|a| a == "--desktop") {
+    if desktop {
         let mut child =
             tokio::process::Command::new(env::current_exe()?.with_file_name("GEWU.exe"))
                 .env_remove("OPENAI_API_KEY")
@@ -300,7 +329,11 @@ mod tests {
             feed: changes::Feed::start(Engine::open(&path)?)?,
             path: path.clone(),
             demo: true,
+            research_publication: false,
+            research_previews: Default::default(),
             model: None,
+            #[cfg(feature = "ai")]
+            previews: Default::default(),
         };
         sample::seed(&mut Engine::open(&path)?)?;
         let call = |op, body: Value| local(app.clone(), op, body.to_string().into());

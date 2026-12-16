@@ -1,4 +1,8 @@
 //! SQLite setup shared by the progress-only client and the full workspace.
+mod questions;
+pub use questions::{MAX_PARENTS, review_status, track_question};
+#[cfg(feature = "workspace")]
+pub use questions::{QuestionGrade, strip_question_tips_from_snapshot, track_graded_question};
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
 #[cfg(feature = "workspace")]
@@ -33,11 +37,29 @@ pub fn validate_version(db: &Connection) -> Result<()> {
 const ATTEMPTS: &str = "CREATE TABLE IF NOT EXISTS attempts(
             book TEXT NOT NULL, id TEXT NOT NULL, earned INTEGER NOT NULL,
             possible INTEGER NOT NULL, PRIMARY KEY(book,id)
-          ) WITHOUT ROWID;";
+          ) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS progress_questions(
+            book TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL,
+            clock INTEGER NOT NULL CHECK(clock > 0), PRIMARY KEY(book,id),
+            FOREIGN KEY(book,id) REFERENCES attempts(book,id)
+          ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS progress_timeline ON progress_questions(book,question,clock DESC,id);
+          CREATE INDEX IF NOT EXISTS progress_pages ON progress_questions(book,clock,id);
+          CREATE TABLE IF NOT EXISTS progress_edges(
+            book TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, PRIMARY KEY(book,id,parent),
+            FOREIGN KEY(book,id) REFERENCES progress_questions(book,id),
+            FOREIGN KEY(book,parent) REFERENCES progress_questions(book,id)
+          ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS progress_children ON progress_edges(book,parent);";
 
 pub fn progress(path: impl AsRef<Path>) -> Result<Connection> {
-    let db = connect(path)?;
+    let mut db = connect(path)?;
     db.execute_batch(ATTEMPTS)?;
+    if !questions::tips_ready(&db)? {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        questions::init_tips(&tx, false)?;
+        tx.commit()?;
+    }
     Ok(db)
 }
 

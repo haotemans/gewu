@@ -1,5 +1,9 @@
 export type Doc = { id: string; book: string; rev: number; title: string; kind: string };
-export type RecordDoc = Doc & { content: { kind: string; text: string; prompt: string; response: string } };
+export type RecordDoc = Doc & {
+  archived?: boolean;
+  content: { kind: string; text: string; prompt: string; response: string };
+};
+export type NoteVersion = { rev: number; created: number | null };
 export type Activity = {
   id: string;
   topic: string;
@@ -9,8 +13,77 @@ export type Activity = {
   streak: number;
   attempts: number;
 };
+export type LearningGoal = { book: string; goal: string | null; revision: string | null };
+export type CoursePlanVersion = { revision: string; goal: string | null; reason: "set" | "clear" | "restore" | "adjustment" };
+export type CoursePlanHistory = { book: string; items: CoursePlanVersion[]; before: number | null };
+export type LearningNext = { topic: string; activity: string; reason: string };
+export type LearningPath = {
+  book: string; goal: string; ready: boolean; next: LearningNext | null;
+  steps: { topic: string; blocked_by: string[]; reason: string; attempts: number }[];
+};
+export type LearningAdjustmentPreview = LearningGoal & {
+  status: "available" | "already_applied" | "unavailable";
+  adjustment: {
+    digest: string;
+    change: { before: LearningNext; after: LearningNext; reason: "repair_before_diagnose" };
+  } | null;
+};
 export type Progress = { attempts: number; earned: number; possible: number };
-export type Config = { model: string | null; demo: boolean; session: string };
+export type ReviewContinuation = {
+  book: string;
+  after: string | null;
+  items: { question: string; failed_tips: number; step: string }[];
+};
+export type OutboundPreview = {
+  request: string;
+  provider: string;
+  model: string;
+  endpoint: string;
+  expires: number;
+  payload: {
+    instruction: string;
+    note?: string;
+    topic?: string;
+    progress?: { attempts: number; earned: number; streak: number; due: number; book: string } | null;
+    evidence?: {
+      turns: { user: string; assistant: string }[];
+      sources: { title: string; text: string; rev: number; part: number }[];
+      memory: { name: string; body: string }[];
+      truncated: boolean;
+    };
+  };
+};
+export type Config = {
+  model: string | null; demo: boolean; session: string;
+  research_publication?: boolean; learning_adjustment?: boolean;
+};
+export type ReviewedChat = { chat: string; prompt: string };
+export type ResearchCursor = { book: string; created: number; chat: string };
+export type ReviewedChatPage = { items: ReviewedChat[]; next: ResearchCursor | null };
+export type ResearchPreview = {
+  token: string;
+  note: {
+    id: string; title: string; markdown: string;
+    sources: { id: string; rev: number; part: number; title: string; text: string }[];
+  };
+};
+export type ResearchReceipt = { id: string; book: string; rev: number };
+export type ResearchSourcePin = { id: string; rev: number };
+export type PublishedResearchSources = {
+  published: boolean;
+  pins?: ResearchSourcePin[];
+  sources: { title: string; text: string; rev: number; part: number; truncated: boolean }[] | null;
+};
+export const researchPublication = {
+  list: (book: string, after?: ResearchCursor) =>
+    post<ReviewedChatPage>("research-publication", { op: "list", book, after }),
+  preview: (book: string, chat: string, title: string) =>
+    post<ResearchPreview>("research-publication", { op: "preview", book, chat, title }),
+  confirm: (token: string) => post<ResearchReceipt>("research-publication", { op: "confirm", token, approve: true }),
+  discard: (token: string) => post("research-publication", { op: "discard", token }),
+  sources: (book: string, note: string, rev: number, reveal: boolean) =>
+    post<PublishedResearchSources>("research-publication", { op: "sources", book, note, rev, reveal }),
+};
 export type Recovery = {
   slot: string;
   generation: number;
@@ -31,7 +104,26 @@ export type Snapshot = {
   progress: Progress;
   document: (RecordDoc & { archived: boolean }) | null;
 };
+export type PdfScrollPosition = { x_ppm: number; y_ppm: number };
+export type ReadingLayout = {
+  note: string | null;
+  tabs?: string[];
+  pdf: {
+    id: string; rev: number; page: number; whole_page: boolean; zoom_percent?: number;
+    scroll_position?: PdfScrollPosition;
+  } | null;
+  split: number;
+};
+export type ReadingLayoutState = {
+  book: string | null;
+  generation: number;
+  layout: ReadingLayout | null;
+};
 export class SessionChanged extends Error {}
+export class ReadingLayoutConflict extends Error {}
+export class DraftPublishRejected extends Error {}
+export class LearningAdjustmentRejected extends Error {}
+export class PdfToolsUnavailable extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
@@ -50,6 +142,15 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
+  if ((op === "page" || op === "cite") && res.status === 424)
+    throw new PdfToolsUnavailable("PDF 组件不可用。请安装可运行的 Poppler 命令工具，再重启格物。");
+  if (op === "layout" && res.status === 409)
+    throw new ReadingLayoutConflict("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
+  if (op === "checkpoint" && res.status === 409 && (body as { op?: string }).op === "publish")
+    throw new DraftPublishRejected("草稿未发布，请检查版本或重试。");
+  if (op === "run" && res.status === 409 &&
+      (body as { command?: { op?: string } }).command?.op === "apply_learning_adjustment")
+    throw new LearningAdjustmentRejected("调整未保存，请重新查看建议。");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -62,7 +163,35 @@ export function query<T>(op: string, args: object = {}): Promise<T> {
 export function run<T>(command: object, request = crypto.randomUUID()): Promise<T> {
   return post<T>("run", { request, command });
 }
+// Book omission asks for the most recently saved reader, not the last UI route.
+async function layoutRequest(window: string, body: object): Promise<ReadingLayoutState> {
+  const cancel = new AbortController();
+  const timeout = setTimeout(() => cancel.abort(), 2500);
+  try {
+    return await post<ReadingLayoutState>("layout", { window, ...body }, undefined, cancel.signal);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 export const api = {
+  reviewContinuation: (book: string, after?: string) =>
+    query<ReviewContinuation>("review_continuation", { book, after }),
+  learningGoal: (book: string) => query<LearningGoal>("learning_goal", { book }),
+  changeGoal: ({ book, revision: expected }: LearningGoal, goal: string | null) =>
+    run<{ book: string; revision: string }>(goal === null
+      ? { op: "clear_learning_goal", book, expected }
+      : { op: "set_learning_goal", book, goal, expected }),
+  courseHistory: (book: string, before?: number) =>
+    query<CoursePlanHistory>("learning_plan_history", { book, before }),
+  restoreCourse: (book: string, expected: string, revision: string) =>
+    run<{ book: string; revision: string }>({ op: "restore_learning_plan", book, expected, revision }),
+  learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
+  learningAdjustment: (book: string) => query<LearningAdjustmentPreview>("learning_adjustment_preview", { book }),
+  applyLearningAdjustment: (book: string, expected: string, digest: string) =>
+    run<{ book: string; revision: string }>({ op: "apply_learning_adjustment", book, expected, digest }),
+  readingLayout: (book?: string, window = "main") => layoutRequest(window, { op: "get", book }),
+  saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null, window = "main") =>
+    layoutRequest(window, { op: "save", book, expected, layout }),
   async status() {
     const status = await post<Config>("status", {});
     session = status.session;
@@ -86,7 +215,10 @@ export const api = {
   changes: (after: string, signal: AbortSignal) =>
     post<{ cursor: string }>("changes", { after }, undefined, signal),
   list: (book?: string, text = "", archived = false) => post<Doc[]>("list", { book, text, archived }),
-  get: (id: string) => query<RecordDoc>("get", { id }),
+  get: (id: string, version?: number) => query<RecordDoc>("get", { id, version }),
+  history: (id: string, before?: number) => query<NoteVersion[]>("history", { id, before }),
+  restoreNote: (id: string, rev: number, version: number) =>
+    run<{ id: string; rev: number }>({ op: "apply", change: { op: "restore_note", id, rev, version } }),
   apply: (change: object) => run<{ id: string; rev: number }>({ op: "apply", change }),
   async create(title: string, book?: string, text = "") {
     const id = crypto.randomUUID();
@@ -100,8 +232,10 @@ export const api = {
   },
   import: (book: string, file: File) =>
     post<{ indexed: boolean }>("import/" + book + "/" + encodeURIComponent(file.name), {}, file),
-  ask: (book: string, context: object, digest: string, prompt: string, topic?: string) =>
-    post<{ id: string; draft?: string }>("ask", { allow_cloud: true, book, context, digest, prompt, topic }),
+  preview: (book: string, context: object, prompt: string, topic?: string) =>
+    post<OutboundPreview>("preview", { book, context, prompt, topic }),
+  ask: (request: string) =>
+    post<{ id: string; draft?: string }>("ask", { allow_cloud: true, request }),
 };
 
 export type Draft = {
@@ -136,6 +270,8 @@ export type Citation = {
 export type Location = { page_index: number; quote: string; rects: Box[] };
 export const reader = {
   page: (id: string, index: number) => post<Page>("page", { id, index }),
+  resumePage: ({ id, book, rev }: Doc, index: number) =>
+    post<Page>("page", { id, index, restore: { book, rev } }),
   links: (id: string) => query<Citation[]>("links", { id }),
   resolve: (link: string) => query<Location>("resolve", { link }),
   cite: (source: string, page: Page, first: number, last: number, note: Doc, request: string) =>
