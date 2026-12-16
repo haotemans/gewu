@@ -13,6 +13,93 @@ fn note_id(chat: Uuid) -> Uuid {
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchReviewCursor {
+    book: Uuid,
+    created: i64,
+    chat: Uuid,
+}
+
+impl Engine {
+    /// Console/desktop selection aid, intentionally not an HTTP Query variant.
+    /// The full approval preview still checks evidence and all current revisions.
+    pub fn research_review_candidates(
+        &self,
+        book: Uuid,
+        after: Option<ResearchReviewCursor>,
+    ) -> Result<Value> {
+        if after.is_some_and(|a| a.book != book) {
+            return Err("research review cursor is outside notebook".into());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        active_book(&tx, book)?;
+        let (items, next) = {
+            // Bound JSON and source checks to the materialized key page;
+            // selecting/sorting the keys doesn't read whole notes or extracts.
+            let mut notes = tx.prepare_cached(
+                "WITH head_page AS MATERIALIZED (
+                   SELECT h.id,j.created FROM heads h JOIN jobs j ON j.id=h.id AND j.state='done'
+                   WHERE h.book=?1 AND h.rev=1 AND NOT h.archived AND j.created IS NOT NULL
+                     AND (?2 IS NULL OR j.created < ?2 OR (j.created=?2 AND h.id > ?3))
+                   ORDER BY j.created DESC,h.id LIMIT 33
+                 )
+                 SELECT p.id,(
+                   SELECT substr(json_extract(v.data,'$.content.prompt'),1,80)
+                   FROM jobs j JOIN versions v ON v.id=j.id AND v.rev=1
+                   JOIN conversations c ON c.id=j.id
+                   JOIN heads seed ON seed.id=c.source AND seed.book=?1 AND NOT seed.archived
+                   JOIN events e ON e.request=j.id AND e.hash='ai' AND e.actor='tutor'
+                   WHERE j.id=p.id AND json_extract(v.data,'$.content.kind')='chat'
+                     AND json_extract(j.body,'$.task.role')='dialogue'
+                     AND json_type(j.body,'$.task.review')='true'
+                     AND json_extract(j.body,'$.revision')=seed.rev
+                     AND coalesce(json_extract(c.context,'$.global'),0)=0
+                     AND json_extract(c.context,'$.parent') IS NULL
+                     AND coalesce(json_array_length(c.context,'$.memories'),0)=0
+                     AND json_array_length(c.context,'$.sources') BETWEEN 1 AND 16
+                     AND NOT EXISTS(
+                       SELECT 1 FROM json_each(c.context,'$.sources') s
+                       LEFT JOIN heads src ON src.id=json_extract(s.value,'$.id')
+                         AND src.book=?1 AND src.rev=json_extract(s.value,'$.rev')
+                         AND NOT src.archived
+                       WHERE src.id IS NULL
+                     )
+                     AND 'done'=(SELECT state FROM agent_steps WHERE job=j.id
+                                 AND step='reviewer' ORDER BY attempt DESC LIMIT 1)
+                 ),p.created FROM head_page p ORDER BY p.created DESC,p.id",
+            )?;
+            let mut rows = notes.query(params![
+                book.to_string(),
+                after.map(|a| a.created),
+                after.map(|a| a.chat.to_string()),
+            ])?;
+            let mut exists = tx.prepare_cached("SELECT 1 FROM heads WHERE id=?")?;
+            let mut candidates = Vec::new();
+            let mut last = None;
+            for _ in 0..32 {
+                let Some(row) = rows.next()? else { break };
+                let chat: Uuid = row.get_ref(0)?.as_str()?.parse()?;
+                // Advance over *examined* rows even when none can be shown.
+                last = Some(ResearchReviewCursor {
+                    book,
+                    chat,
+                    created: row.get(2)?,
+                });
+                if let Some(prompt) = row.get::<_, Option<String>>(1)?
+                    && !exists.exists([note_id(chat).to_string()])?
+                {
+                    candidates.push(json!({"chat":chat,"prompt":prompt}));
+                }
+            }
+            let next = if rows.next()?.is_some() { last } else { None };
+            (candidates, next)
+        };
+        tx.commit()?;
+        Ok(json!({"items":items,"next":next}))
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Preview {
     book: Uuid,

@@ -442,6 +442,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn research_candidates_reach_older_unpublished_drafts_after_an_empty_page() -> Result<()>
+    {
+        let (_temp, mut e, book, source) = fixture()?;
+        let other = Uuid::new_v4();
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Apply {
+                change: Change::Create {
+                    id: other,
+                    book: other,
+                    title: "其他".into(),
+                    content: Content::Book,
+                },
+            },
+        })?;
+        let title = String::from("研究笔记");
+        for n in 0..36 {
+            let mut job = dialogue(&e, book, source, true)?;
+            let chat = Uuid::from_u128(100 + n);
+            job.request = chat;
+            job.allow_cloud = true;
+            e.enqueue(&job)?;
+            e.work_with(Some(chat), |chat| {
+                std::future::ready(Ok(if chat.messages[0].content.starts_with("Planner") {
+                    r#"{"steps":["verify"],"tools":[]}"#.into()
+                } else {
+                    "a=b".into()
+                }))
+            })
+            .await?;
+            // All ties: a time-only cursor would drop the remaining four.
+            e.db.execute("UPDATE jobs SET created=100 WHERE id=?", [chat.to_string()])?;
+            if n < 34 {
+                let draft = e.query(Query::ResearchNotePreview {
+                    book,
+                    chat,
+                    title: title.clone(),
+                })?;
+                e.run(Request {
+                    request: Uuid::new_v4(),
+                    command: Command::PublishResearchNote {
+                        book,
+                        chat,
+                        title: title.clone(),
+                        approval_digest: draft["digest"].as_str().unwrap().into(),
+                    },
+                })?;
+            }
+        }
+        let first = e.research_review_candidates(book, None)?;
+        assert_eq!(first["items"], json!([]));
+        assert_eq!(first["next"]["chat"], json!(Uuid::from_u128(131)));
+        let cursor = serde_json::from_value(first["next"].clone())?;
+        assert!(e.research_review_candidates(other, Some(cursor)).is_err());
+        // Moving past an archived anchor row requires no lookup on that row.
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Apply {
+                change: Change::Archive {
+                    id: Uuid::from_u128(131),
+                    rev: 1,
+                    archived: true,
+                },
+            },
+        })?;
+        let next = e.research_review_candidates(book, Some(cursor))?;
+        assert_eq!(
+            next,
+            json!({"items":[
+            {"chat":Uuid::from_u128(134),"prompt":"test"},
+            {"chat":Uuid::from_u128(135),"prompt":"test"}
+        ],"next":null})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn edited_source_blocks_remaining_review_calls() -> Result<()> {
         let (temp, mut e, book, source) = fixture()?;
         let mut job = dialogue(&e, book, source, true)?;

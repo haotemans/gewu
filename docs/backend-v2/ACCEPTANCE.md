@@ -36,3 +36,6 @@ A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Lin
 - 上述合跑：Linux Rust 全功能 110 项、Clippy/格式/架构边界、NSH 无窗口 23 项和 TypeScript；两个 CLI/HTTP 场景经主代理复跑。G2 非整体 PASS。
 
 - G5-STUDIO-PATH-MILLION：`TESTED`。Linux Release 同种子双样本，语料、分数、隔离及重放一致，推荐 14.79 → 5.24 秒；写入耗时、库大小和不可外推范围见 [G5](reports/g5.md#百万答题--读取优化复测)。
+
+- G2-AR01-NATIVE-REVIEW：`REVIEWED`。`7d827bb` + `4a05915` + `119c4bd`，独立复核原生宿主权限与可见的两步流程。主代理依次复跑 112 项全特性 Rust、Clippy/格式/依赖边界、TS 和 27 项 NSH 无窗口，CLI、个人服务器和打包桌面宿主的回归。Windows 实际原生请求头与 GUI 未测试。
+- Linux CI `cfac5bd4` 失败来自串行测试预检端口遇到 TIME_WAIT，不是审批业务断言。预检与 Linux Rust 监听器使用相同的地址重用方式，仍拒绝存活监听；已用合成 TCP 状态与实际 `test_engine.py` → `test_research_publication.py` 串行验证。等待远程重新验收。

@@ -80,10 +80,10 @@ def expect(route, payload, headers, status=200):
 
 
 @contextmanager
-def workbench(binary, db, env, *, abrupt=False):
+def workbench(binary, db, env, *, abrupt=False, args=()):
     """Wait only for this child's readiness banner before calling the port."""
     with tempfile.TemporaryFile(dir=env["TMPDIR"]) as stderr:
-        with subprocess.Popen([binary, db], cwd=db.parent, env=env, stdin=subprocess.DEVNULL,
+        with subprocess.Popen([binary, db, *args], cwd=db.parent, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=stderr, text=True,
                               encoding="utf8", errors="replace") as child:
             lines = Queue()

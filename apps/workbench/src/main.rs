@@ -13,6 +13,7 @@ use tower_http::services::ServeDir;
 mod changes;
 #[cfg(feature = "ai")]
 mod outbound;
+mod research_publication;
 mod sample;
 const HOST: &str = "127.0.0.1:8792";
 
@@ -21,6 +22,8 @@ struct App {
     feed: changes::Feed,
     path: PathBuf,
     demo: bool,
+    research_publication: bool,
+    research_previews: research_publication::Pending,
     model: Option<String>,
     #[cfg(feature = "ai")]
     previews: outbound::Previews,
@@ -46,7 +49,10 @@ fn authorize(app: &App, h: &HeaderMap) -> std::result::Result<(), StatusCode> {
 }
 fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
-        return Ok(json!({"demo":app.demo,"model":app.model,"session":app.feed.session}));
+        return Ok(
+            json!({"demo":app.demo,"model":app.model,"session":app.feed.session,
+            "research_publication":app.research_publication}),
+        );
     }
     if op == "check" {
         return Engine::check_workspace(&app.path, true);
@@ -222,21 +228,30 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let mut router = Router::new()
-        .route("/ui/{op}", post(api))
-        .route(
-            "/ui/import/{book}/{title}",
-            post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
-        )
-        .with_state(App {
-            path,
-            demo,
-            model,
-            #[cfg(feature = "ai")]
-            previews: Default::default(),
-            feed,
-        });
-    if let Some(i) = args.iter().position(|v| v == "--web") {
+    let desktop = args.iter().any(|a| a == "--desktop");
+    let web = args.iter().position(|a| a == "--web");
+    let research_publication = desktop && web.is_none();
+    let mut router = Router::new().route("/ui/{op}", post(api)).route(
+        "/ui/import/{book}/{title}",
+        post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+    );
+    if research_publication {
+        router = router.route(
+            "/ui/research-publication",
+            post(research_publication::route),
+        );
+    }
+    let mut router = router.with_state(App {
+        path,
+        demo,
+        research_publication,
+        research_previews: Default::default(),
+        model,
+        #[cfg(feature = "ai")]
+        previews: Default::default(),
+        feed,
+    });
+    if let Some(i) = web {
         let dir = PathBuf::from(args.get(i + 1).ok_or("missing web directory")?);
         if !dir.join("index.html").is_file() {
             return Err("expected packaged NSH site".into());
@@ -245,7 +260,7 @@ async fn main() -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(HOST).await?;
     println!("GEWU http://{HOST}");
-    if args.iter().any(|a| a == "--desktop") {
+    if desktop {
         let mut child =
             tokio::process::Command::new(env::current_exe()?.with_file_name("GEWU.exe"))
                 .env_remove("OPENAI_API_KEY")
@@ -288,6 +303,8 @@ mod tests {
             feed: changes::Feed::start(Engine::open(&path)?)?,
             path: path.clone(),
             demo: true,
+            research_publication: false,
+            research_previews: Default::default(),
             model: None,
             #[cfg(feature = "ai")]
             previews: Default::default(),

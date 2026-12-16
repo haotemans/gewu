@@ -1,5 +1,6 @@
 import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
 import { Paper } from "./Paper";
+import { ResearchPublication } from "./ResearchPublication";
 import { Input, TextView } from "nsh/base";
 import {
   api,
@@ -2085,6 +2086,10 @@ function App() {
               <If when={threads().length > 0 && !mode()}>
                 <Button icon="clock" action={() => form("对话历史")} />
               </If>
+              <If when={!!config().research_publication && !!scope() && !archived() &&
+                (!mode() || mode() === "对话历史")}>
+                <Button icon="file-text" label="审阅稿" action={() => form("审阅稿")} />
+              </If>
               <If
                 when={!!mode()}
                 else={
@@ -2186,6 +2191,9 @@ function App() {
                         onSubmit={create}
                       />
                       <Button icon="plus" primary label="创建" action={create} />
+                    </If>
+                    <If when={mode() === "审阅稿" && !!scope()}>
+                      <ResearchPublication book={scope()!} onSaved={() => void refresh().catch(() => {})} />
                     </If>
                     <If when={mode() === "对话历史"}>
                       <Each of={threads()} key={(d) => d.id}>

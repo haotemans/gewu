@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -18,6 +19,16 @@ env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "TEMP") if k in os.envir
 
 def key():
     return str(uuid4())
+
+
+def assert_test_port_available(port):
+    with socket.socket() as probe:
+        # On Linux the Rust listener uses SO_REUSEADDR. A preceding serial
+        # integration test may leave closed TCP connections in TIME_WAIT;
+        # match listener behavior while still refusing any active listener.
+        if os.name == "posix":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
 
 
 def check_http_boundary(root, db, book, request, command, progress, desktop):
@@ -40,8 +51,7 @@ def check_http_boundary(root, db, book, request, command, progress, desktop):
         finally:
             conn.close()
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 8790))  # Never use an already-running instance.
+    assert_test_port_available(8790)
     with subprocess.Popen([binary, db, "serve"], env={**env, "GEWU_DEVICES": str(registry)}) as child:
         try:
             for _ in range(80):
@@ -68,8 +78,7 @@ def check_http_boundary(root, db, book, request, command, progress, desktop):
             child.wait(timeout=10)
 
     from test_workbench_layout import credentials, expect, profile, workbench
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 8792))
+    assert_test_port_available(8792)
     with workbench(desktop, db, profile(root / "workbench-profile")) as session:
         headers = credentials(session)
         expect("query", request, headers, 409)
@@ -77,6 +86,75 @@ def check_http_boundary(root, db, book, request, command, progress, desktop):
         assert expect("query", dict(op="get", id=book), headers)["id"] == book
     print("PASS real HTTP: workspace token 403, progress token 401, normal reads/writes intact, "
           "Workbench generic preview and write closed")
+
+
+def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, change, verify):
+    from test_workbench_layout import CLIENT, credentials, expect, profile, request, workbench
+
+    # Run the actual packaged launcher mode. Linux uses a harmless stand-in
+    # for the Windows GUI child; no change to the production flag or route.
+    host_path = root / "package"
+    host_path.mkdir()
+    executable = host_path / desktop.name
+    shutil.copy2(desktop, executable)
+    gui = host_path / "GEWU.exe"
+    gui.write_text(f"#!{sys.executable}\nimport os,time\n"
+                   "os.close(1)\nos.close(2)\nhost=os.getppid()\n"
+                   "end=time.monotonic()+10\n"
+                   "while host>1 and os.getppid()==host and time.monotonic()<end: time.sleep(.05)\n")
+    gui.chmod(0o700)
+    site = host_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<!doctype html><title>test</title>")
+    route = "research-publication"
+    listing = dict(op="list", book=book)
+    select = dict(op="preview", book=book, chat=chat, title="研究笔记")
+    native = ("--desktop",)
+    native_env = profile(root / "native-profile")
+
+    def confirm(token):
+        return dict(op="confirm", token=token, approve=True)
+
+    for args in [("--web", site), ("--desktop", "--web", site)]:
+        with workbench(executable, db, native_env, args=args) as session:
+            h = credentials(session)
+            assert expect("status", {}, h)["research_publication"] is False
+            expect(route, listing, h, 409)
+    with workbench(executable, db, native_env, args=native) as session:
+        h = credentials(session)
+        assert expect("status", {}, h)["research_publication"] is True
+        expect(route, listing, CLIENT, 412)
+        expect(route, listing, credentials(key()), 412)
+        expect(route, listing, dict(h, origin="http://127.0.0.1:8792"), 403)
+        expect(route, listing, {**h, "sec-fetch-mode": "cors"}, 403)
+        assert expect(route, dict(op="list", book=other), h) == {"items": [], "next": None}
+        assert {row["chat"] for row in expect(route, listing, h)["items"]} == {chat, stale_chat}
+        old = expect(route, select, h)["token"]
+    with workbench(executable, db, native_env, args=native) as session:
+        h = credentials(session)
+        expect(route, confirm(old), h, 409)  # state lost on restart
+        discarded = expect(route, select, h)
+        assert "digest" not in discarded
+        expect(route, dict(op="discard", token=discarded["token"]), h)
+        expect(route, confirm(discarded["token"]), h, 409)
+        stale = expect(route, dict(select, chat=stale_chat), h)
+        change()
+        expect(route, confirm(stale["token"]), h, 409)
+        expect(route, confirm(stale["token"]), h, 409)
+
+        first, second = (expect(route, select, h) for _ in range(2))
+        assert first["note"] == second["note"]
+        assert first["note"]["sources"][0]["text"] == "Native evidence"
+        expect(route, dict(confirm(first["token"]), title="change"), h, 400)
+        expect(route, dict(confirm(first["token"]), approve=False), h, 409)
+        verify(first["note"]["id"], False)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            requests = [first["token"], first["token"], second["token"]]
+            replies = list(pool.map(lambda token: request(route, confirm(token), h), requests))
+        assert sorted(status for status, _ in replies) == [200, 409, 409], replies
+        verify(first["note"]["id"], first["note"]["markdown"])
+        expect(route, select, h, 409)
+    print("PASS packaged host: Web paths/default closed, localhost+session, discard/restart, stale source, one publication")
 
 
 def exercise(root, endpoints):
@@ -212,6 +290,22 @@ def exercise(root, endpoints):
     # An earlier successful request remains exactly replayable after changes.
     assert approve(stale_seed_job, prepared["digest"], request=approval) == receipt
     print("PASS real CLI: exact preview, stale/cross-book denial, receipt, replay, concurrent duplicate denial")
+
+    if endpoints and sys.platform.startswith("linux"):
+        reviewed = completed_review(sources=[dict(id=note(b, "Native evidence"), rev=1)])
+        expired_source = note(b, "Old evidence")
+        stale_native = completed_review(sources=[dict(id=expired_source, rev=1)])
+
+        def change():
+            apply(op="edit", id=expired_source, rev=1, text="New evidence")
+
+        def verify(id, markdown):
+            if markdown is False:
+                cli("query", body=dict(op="get", id=id), fail=True)
+            else:
+                assert query("get", id=id)["content"] == dict(kind="note", text=markdown)
+
+        check_native_boundary(root, db, endpoints[1], b, other, reviewed, stale_native, change, verify)
 
 
 if __name__ == "__main__":

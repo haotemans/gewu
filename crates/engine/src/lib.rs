@@ -28,6 +28,7 @@ pub mod read_tools;
 mod reader;
 mod research_note;
 pub use reader::PageRange;
+pub use research_note::ResearchReviewCursor;
 mod write;
 
 pub use gewu_document::{Change, Content, Document};

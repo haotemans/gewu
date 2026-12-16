@@ -46,7 +46,25 @@ export type OutboundPreview = {
     };
   };
 };
-export type Config = { model: string | null; demo: boolean; session: string };
+export type Config = { model: string | null; demo: boolean; session: string; research_publication?: boolean };
+export type ReviewedChat = { chat: string; prompt: string };
+export type ResearchCursor = { book: string; created: number; chat: string };
+export type ReviewedChatPage = { items: ReviewedChat[]; next: ResearchCursor | null };
+export type ResearchPreview = {
+  token: string;
+  note: {
+    id: string; title: string; markdown: string;
+    sources: { id: string; rev: number; part: number; title: string; text: string }[];
+  };
+};
+export const researchPublication = {
+  list: (book: string, after?: ResearchCursor) =>
+    post<ReviewedChatPage>("research-publication", { op: "list", book, after }),
+  preview: (book: string, chat: string, title: string) =>
+    post<ResearchPreview>("research-publication", { op: "preview", book, chat, title }),
+  confirm: (token: string) => post<{ id: string }>("research-publication", { op: "confirm", token, approve: true }),
+  discard: (token: string) => post("research-publication", { op: "discard", token }),
+};
 export type Recovery = {
   slot: string;
   generation: number;

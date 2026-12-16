@@ -30,4 +30,4 @@ G5 已完成单库百万次正式 Studio 评分，重启后全量重放不重复
 G2：工作台已有离线课程目标历史，可恢复旧目标而不回退作答；完整课程结构、自动调整提案仍待完成。[范围与复验](agents/G2-08-course-history.md)。
 G5：同库 10,004 次答题验证推荐输出等价；百万记录同种子复测，下一步推荐 14.79 → 5.24 秒，写入用时与索引开销单列。[报告](reports/g5.md)
 
-G2 继续推进：[跨设备错题核对](agents/G2-CL01-material-check.md) 保留尚未核验资料的错题；[科研审阅发布](agents/G2-10-research-publication.md) 仅限本机 CLI 显式批准，未接入图形化审批。
+G2 继续推进：[跨设备错题核对](agents/G2-CL01-material-check.md) 保留尚未核验资料的错题；[科研审阅发布](agents/G2-10-research-publication.md) 支持本机 CLI 与原生工作台两步审批；Web 通用入口不开放，原生 Windows 界面仍未实机。
