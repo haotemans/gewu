@@ -12,6 +12,7 @@ import {
   SessionChanged,
   ReadingLayoutConflict,
   DraftPublishRejected,
+  LearningAdjustmentRejected,
   type ReadingLayout,
   type ReadingLayoutState,
   type PdfScrollPosition,
@@ -24,6 +25,8 @@ import {
   type Activity,
   type LearningPath,
   type LearningGoal,
+  type LearningNext,
+  type LearningAdjustmentPreview,
   type CoursePlanHistory,
   type Progress,
   type ReviewContinuation,
@@ -1397,6 +1400,89 @@ function App() {
   const savedGoal = () => stored()?.book === scope() ? stored() : undefined;
   const courseHistory = signal<CoursePlanHistory | undefined>(undefined);
   const shownHistory = () => courseHistory()?.book === scope() ? courseHistory() : undefined;
+  const adjustment = signal<LearningAdjustmentPreview | undefined>(undefined);
+  const adjustmentNotice = signal<{ book: string; message: string } | undefined>(undefined);
+  const shownAdjustment = () => {
+    const preview = adjustment(), current = savedGoal();
+    return preview && current && preview.book === current.book && preview.revision === current.revision &&
+      preview.goal === current.goal && path()?.goal === current.goal ? preview : undefined;
+  };
+  const adjustmentEnabled = () => config().learning_adjustment === true && !!savedGoal()?.revision &&
+    !!savedGoal()?.goal && savedGoal()?.goal === path()?.goal;
+  function clearAdjustment() {
+    adjustment.set(undefined);
+    adjustmentNotice.set(undefined);
+  }
+  const recommendationLabel = (item: LearningNext | undefined) =>
+    item ? item.topic + " · " + (reasonLabels[item.reason] ?? item.reason) : "";
+  function compareAdjustment() {
+    const current = savedGoal();
+    if (!current?.revision || !adjustmentEnabled() || busy()) return;
+    if (shownAdjustment()) {
+      clearAdjustment();
+      return;
+    }
+    safe(async () => {
+      clearAdjustment();
+      const preview = await api.learningAdjustment(current.book);
+      if (preview.book !== current.book) throw Error("请重新打开当前笔记本");
+      if (preview.revision !== current.revision || preview.goal !== current.goal) {
+        await resumeGoal(current.book);
+        adjustmentNotice.set({
+          book: current.book,
+          message: preview.status === "already_applied" && preview.goal === current.goal
+            ? "当前建议已采用" : "学习计划已变化，请重新查看建议",
+        });
+        return;
+      }
+      adjustment.set(preview);
+    });
+  }
+  function approveAdjustment() {
+    const preview = shownAdjustment();
+    if (!preview?.revision || !preview.adjustment || !leave()) return;
+    const { book, revision, adjustment: { digest } } = preview;
+    safe(async () => {
+      clearAdjustment();
+      try {
+        await api.applyLearningAdjustment(book, revision, digest);
+      } catch (e) {
+        if (!(e instanceof LearningAdjustmentRejected)) throw e;
+        // Read the new state for feedback, but don't arm another confirmation
+        // with a fresh digest on the user's behalf.
+        await resumeGoal(book);
+        const fresh = await api.learningAdjustment(book);
+        adjustmentNotice.set({
+          book,
+          message: fresh.status === "already_applied" && fresh.goal === preview.goal
+            ? "当前建议已采用" : "建议或学习目标已变化，请重新查看后再确认",
+        });
+        return;
+      }
+      await resumeGoal(book);
+      adjustmentNotice.set({ book, message: "已采用新顺序，可在目标历史中恢复" });
+    });
+  }
+  function adjustmentPanel() {
+    return (
+      <If when={adjustmentEnabled()}>
+        <Button icon="list-checks" label={shownAdjustment() ? "收起调整建议" : "查看调整建议"}
+          action={compareAdjustment} />
+        <If when={!!shownAdjustment()}>
+          <If when={!!shownAdjustment()?.adjustment} else={
+            <Text style={small}>{shownAdjustment()?.status === "already_applied"
+              ? "当前建议已采用" : "现在不需要调整顺序"}</Text>
+          }>
+            <Text style={small}>现在：{recommendationLabel(shownAdjustment()?.adjustment?.change.before)}</Text>
+            <Text style={small}>建议：{recommendationLabel(shownAdjustment()?.adjustment?.change.after)}</Text>
+            <Text style={small}>{shownAdjustment()?.adjustment?.change.after.reason === "remediate"
+              ? "这道题连续做错，先补练再做新主题诊断。" : "有未解决的错题，先重做再做新主题诊断。"}</Text>
+            <Button icon="circle-check" label="采用新顺序" action={approveAdjustment} />
+          </If>
+        </If>
+      </If>
+    );
+  }
   function showCourseHistory(more = false) {
     const b = scope(), current = shownHistory();
     if (!b) return;
@@ -1430,6 +1516,7 @@ function App() {
     });
   }
   async function resumeGoal(b: string) {
+    clearAdjustment();
     stored.set(undefined);
     learning.set(undefined);
     courseHistory.set(undefined);
@@ -1456,6 +1543,7 @@ function App() {
     const b = scope();
     if (!b || !leave()) return;
     safe(async () => {
+      clearAdjustment();
       learning.set(undefined);
       learning.set(await api.learningPath(b, goal));
     });
@@ -1529,6 +1617,9 @@ function App() {
         <Each of={goals().filter((topic) => topic !== savedGoal()?.goal)} key={(goal) => goal}>
           {(goal) => <Button icon="graduation-cap" label={"目标：" + goal()} action={() => chooseGoal(goal())} />}
         </Each>
+        <If when={!!scope() && adjustmentNotice()?.book === scope()}>
+          <Text style={small}>{adjustmentNotice()?.message}</Text>
+        </If>
         <If when={!!path()}>
           <View style={{ backgroundColor: pale, borderRadius: 12, padding: 12, gap: 8 }}>
             <If when={savedGoal()?.goal !== path()?.goal}>
@@ -1547,6 +1638,7 @@ function App() {
               <Text style={small}>{path()?.next?.topic + " · " + reasonLabels[path()?.next?.reason ?? ""]}</Text>
               <Button primary icon="arrow-up-right" label="开始推荐练习" action={startRecommended} />
             </If>
+            {adjustmentPanel()}
             <Each of={path()?.steps ?? []} key={(step) => step.topic}>
               {(step) => <Text style={small}>{
                 step().topic + " · " + (step().blocked_by.length

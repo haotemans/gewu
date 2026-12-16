@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "state": "ok",
+  "stages": [
+    {
+      "name": "nsh_windows",
+      "state": "ok",
+      "started_utc": "2026-12-16T03:22:50+00:00",
+      "elapsed_s": 1.723
+    },
+    {
+      "name": "nsh_web",
+      "state": "ok",
+      "started_utc": "2026-12-16T03:22:52+00:00",
+      "elapsed_s": 12.419
+    },
+    {
+      "name": "assemble",
+      "state": "ok",
+      "started_utc": "2026-12-16T03:23:05+00:00",
+      "elapsed_s": 0.038
+    },
+    {
+      "name": "archive",
+      "state": "ok",
+      "started_utc": "2026-12-16T03:23:05+00:00",
+      "elapsed_s": 3.924
+    },
+    {
+      "name": "verify_archive",
+      "state": "ok",
+      "started_utc": "2026-12-16T03:23:09+00:00",
+      "elapsed_s": 0.402
+    }
+  ],
+  "inputs": {
+    "host_sha256": "4b0b6e796327c30218a2f6b3af8b2394d22b5635a059c5c694b94c9aa725724c",
+    "nsh_cli_sha256": "88bbdf3b92e4a216c1b4ceb1a965e76c1e6eefd1fe20f56a1b0df4c632df53bf",
+    "runtime_override": true
+  },
+  "timeout_s": {
+    "nsh_windows": 60,
+    "nsh_web": 60
+  },
+  "archive_sha256": "bda33a4f758d8a8949711e5bc69fa1a360853d7b0828b98932c2a56f0efb42e1",
+  "archive_bytes": 31682052,
+  "provenance": {
+    "checkout_base": "5761177add6d4dc769b2e90596c4363995c207c5",
+    "packaging_commit": "a2cbe7f3672ff4c92fa535dc0277868d16ac887d",
+    "host_source": "GEWU 4c7769bf136e9a84011b31b0c6474a9239663709 Windows artifact 16958255643, static input only",
+    "machine": "Debian GNU/Linux 13 x86_64; no Windows runner used for this probe",
+    "nsh": "0.9.0 (24aaed6cad66d4456cbaae5145694dd9c1aafae0)",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "pinned_nsh_linux_input_sha256": "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200",
+    "pinned_nsh_windows_input_sha256": "2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4",
+    "pinned_nsh_web_input_sha256": "25b0b940799c221c70b54a1e4716808fce2d1c844f84216d46f3bdda8ecfb32f",
+    "kit_link": "Linked using Linux rust-lld in GNU flavor; 21 parts omitted",
+    "limitation": "Cross packaging did not embed Explorer icon or version; no Windows launch was tested",
+    "normalized_archive_twice": "Same SHA-256 after changing all extracted file timestamps and permissions"
+  }
+}

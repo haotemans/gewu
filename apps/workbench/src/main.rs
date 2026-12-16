@@ -51,7 +51,7 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
         return Ok(
             json!({"demo":app.demo,"model":app.model,"session":app.feed.session,
-            "research_publication":app.research_publication}),
+            "research_publication":app.research_publication,"learning_adjustment":true}),
         );
     }
     if op == "check" {
@@ -106,6 +106,7 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                     | Command::SetLearningGoal { .. }
                     | Command::ClearLearningGoal { .. }
                     | Command::RestoreLearningPlan { .. }
+                    | Command::ApplyLearningAdjustment { .. }
                     | Command::Submit { .. }
             ) {
                 return Err("operation unavailable".into());
@@ -148,8 +149,27 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
 type Reply = std::result::Result<Json<Value>, StatusCode>;
 async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
     authorize(&app, &h)?;
-    if matches!(op.as_str(), "layout" | "preview" | "ask") && !h.contains_key("x-gewu-session") {
-        return Err(StatusCode::PRECONDITION_FAILED);
+    if !h.contains_key("x-gewu-session") {
+        let requires_session = match op.as_str() {
+            "layout" | "preview" | "ask" => true,
+            // These two operations need a current Workbench session, but older
+            // local clients keep their existing access to other domain commands.
+            "query" => matches!(
+                serde_json::from_slice(&body),
+                Ok(Query::LearningAdjustmentPreview { .. })
+            ),
+            "run" => matches!(
+                serde_json::from_slice(&body),
+                Ok(Request {
+                    command: Command::ApplyLearningAdjustment { .. },
+                    ..
+                })
+            ),
+            _ => false,
+        };
+        if requires_session {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
     }
     if op == "changes" {
         return app.feed.wait(body).await;

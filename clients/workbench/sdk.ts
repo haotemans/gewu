@@ -21,6 +21,13 @@ export type LearningPath = {
   book: string; goal: string; ready: boolean; next: LearningNext | null;
   steps: { topic: string; blocked_by: string[]; reason: string; attempts: number }[];
 };
+export type LearningAdjustmentPreview = LearningGoal & {
+  status: "available" | "already_applied" | "unavailable";
+  adjustment: {
+    digest: string;
+    change: { before: LearningNext; after: LearningNext; reason: "repair_before_diagnose" };
+  } | null;
+};
 export type Progress = { attempts: number; earned: number; possible: number };
 export type ReviewContinuation = {
   book: string;
@@ -46,7 +53,10 @@ export type OutboundPreview = {
     };
   };
 };
-export type Config = { model: string | null; demo: boolean; session: string; research_publication?: boolean };
+export type Config = {
+  model: string | null; demo: boolean; session: string;
+  research_publication?: boolean; learning_adjustment?: boolean;
+};
 export type ReviewedChat = { chat: string; prompt: string };
 export type ResearchCursor = { book: string; created: number; chat: string };
 export type ReviewedChatPage = { items: ReviewedChat[]; next: ResearchCursor | null };
@@ -104,6 +114,7 @@ export type ReadingLayoutState = {
 export class SessionChanged extends Error {}
 export class ReadingLayoutConflict extends Error {}
 export class DraftPublishRejected extends Error {}
+export class LearningAdjustmentRejected extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
@@ -126,6 +137,9 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     throw new ReadingLayoutConflict("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
   if (op === "checkpoint" && res.status === 409 && (body as { op?: string }).op === "publish")
     throw new DraftPublishRejected("草稿未发布，请检查版本或重试。");
+  if (op === "run" && res.status === 409 &&
+      (body as { command?: { op?: string } }).command?.op === "apply_learning_adjustment")
+    throw new LearningAdjustmentRejected("调整未保存，请重新查看建议。");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -161,6 +175,9 @@ export const api = {
   restoreCourse: (book: string, expected: string, revision: string) =>
     run<{ book: string; revision: string }>({ op: "restore_learning_plan", book, expected, revision }),
   learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
+  learningAdjustment: (book: string) => query<LearningAdjustmentPreview>("learning_adjustment_preview", { book }),
+  applyLearningAdjustment: (book: string, expected: string, digest: string) =>
+    run<{ book: string; revision: string }>({ op: "apply_learning_adjustment", book, expected, digest }),
   readingLayout: (book?: string, window = "main") => layoutRequest(window, { op: "get", book }),
   saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null, window = "main") =>
     layoutRequest(window, { op: "save", book, expected, layout }),

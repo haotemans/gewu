@@ -251,3 +251,151 @@ test("an adjusted order offers one explicit same-goal restore", async () => {
   expect(writes).toEqual([{ op: "restore_learning_plan", book: "a", expected: "r3", revision: "r2" }]);
   expect(app.texts().includes("恢复原顺序")).toBe(false);
 });
+
+async function adjustmentApp(compatible = true) {
+  const book = { id: "b", book: "b", kind: "book", title: "数学", rev: 1 };
+  const note = { id: "note", book: "b", kind: "note", title: "补练笔记", rev: 1 };
+  const before = { activity: "a", topic: "极限", reason: "diagnose" };
+  const after = { activity: "b", topic: "函数", reason: "retry" };
+  const data = { revision: "r1", digest: "evidence-1", applied: false };
+  const writes: unknown[] = [];
+  let comparisons = 0;
+  const session = "only-this-workbench";
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: {
+        demo: true, model: null, session, ...(compatible ? { learning_adjustment: true } : {}),
+      } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: { body: {
+        books: [book], cursor: "0", items: [note], drafts: [], plan: [{
+          id: "g", book: "b", topic: "积分", kind: "fill", attempts: 0, streak: 0, step: "practice",
+        }], progress: { attempts: 1, earned: 0, possible: 1 },
+      } },
+      ["POST " + endpoint + "query"]: ({ body, headers }) => {
+        expect(headers["x-gewu-session"]).toBe(session);
+        const q = JSON.parse(body!);
+        if (q.op === "get" && q.id === note.id)
+          return { body: { ...note, content: { kind: "note", text: "原始正文" } } };
+        if (q.op === "links" && q.id === note.id) return { body: [] };
+        expect(q.book).toBe("b");
+        const goal = { book: "b", goal: "积分", revision: data.revision };
+        switch (q.op) {
+          case "learning_goal": return { body: goal };
+          case "learning_path": return { body: {
+            ...goal, steps: [], ready: false, next: data.applied ? after : before,
+          } };
+          case "learning_adjustment_preview":
+            comparisons++;
+            return { body: {
+              ...goal, status: data.applied ? "already_applied" : "available",
+              adjustment: data.applied ? null : { digest: data.digest, change: {
+                before, after, reason: "repair_before_diagnose",
+              } },
+            } };
+          case "learning_plan_history": return { body: { book: "b", before: null, items: [
+            ...(data.applied ? [{ revision: data.revision, goal: "积分", reason: "adjustment" }] : []),
+            { revision: "r1", goal: "积分", reason: "set" },
+          ] } };
+          default: throw Error("unexpected query " + q.op);
+        }
+      },
+      ["POST " + endpoint + "run"]: ({ body, headers }) => {
+        expect(headers["x-gewu-session"]).toBe(session);
+        const { command } = JSON.parse(body!);
+        writes.push(command);
+        if (command.expected !== data.revision) return { status: 409 };
+        if (command.op === "apply_learning_adjustment") {
+          if (command.digest !== data.digest || data.applied) return { status: 409 };
+          data.applied = true;
+          data.revision = "approved";
+        } else {
+          expect(command.op).toBe("restore_learning_plan");
+          expect(command.revision).toBe("r1");
+          data.applied = false;
+          data.revision = "restored";
+        }
+        return { body: { book: "b", revision: data.revision } };
+      },
+    },
+  });
+  await app.waitFor("学习计划");
+  await app.press("学习计划");
+  await app.waitFor("已保存：积分");
+  return { app, data, writes, comparisons: () => comparisons };
+}
+
+test("plan adjustment compares without writing, rejects stale evidence, and restores the prior order", async () => {
+  const { app, data, writes, comparisons } = await adjustmentApp();
+  await app.press("查看调整建议");
+  await app.waitFor("现在：极限 · 先做一次诊断");
+  await app.waitFor("建议：函数 · 重做错题");
+  await app.waitFor("有未解决的错题，先重做再做新主题诊断。");
+  expect(writes).toEqual([]);
+  await app.press("收起调整建议");
+  expect(app.texts().includes("采用新顺序")).toBe(false);
+  expect(writes).toEqual([]);
+  await app.press("查看调整建议");
+  data.digest = "evidence-2";
+  await app.press("采用新顺序");
+  await app.waitFor("建议或学习目标已变化，请重新查看后再确认");
+  expect(app.texts().includes("采用新顺序")).toBe(false);
+  expect(writes).toEqual([{ op: "apply_learning_adjustment", book: "b", expected: "r1", digest: "evidence-1" }]);
+  expect(comparisons()).toBe(3);
+  await app.press("查看调整建议");
+  await app.press("采用新顺序");
+  await app.waitFor("已采用新顺序，可在目标历史中恢复");
+  await app.waitFor("函数 · 重做错题");
+  await app.press("目标历史");
+  await app.press("恢复原顺序");
+  await app.waitFor("极限 · 先做一次诊断");
+  expect(writes).toEqual([
+    { op: "apply_learning_adjustment", book: "b", expected: "r1", digest: "evidence-1" },
+    { op: "apply_learning_adjustment", book: "b", expected: "r1", digest: "evidence-2" },
+    { op: "restore_learning_plan", book: "b", expected: "approved", revision: "r1" },
+  ]);
+});
+
+test("another Workbench can already have adopted the recommendation without confirming again", async () => {
+  const { app, data, writes } = await adjustmentApp();
+  await app.press("查看调整建议");
+  await app.waitFor("采用新顺序");
+  data.applied = true;
+  data.revision = "other-workbench";
+  await app.press("采用新顺序");
+  await app.waitFor("当前建议已采用");
+  await app.waitFor("函数 · 重做错题");
+  expect(app.texts().includes("采用新顺序")).toBe(false);
+  expect(writes).toEqual([{ op: "apply_learning_adjustment", book: "b", expected: "r1", digest: "evidence-1" }]);
+  await app.press("查看调整建议");
+  await app.waitFor("当前建议已采用");
+  expect(app.texts().includes("采用新顺序")).toBe(false);
+  expect(writes.length).toBe(1);
+});
+
+test("an older Workbench host keeps its plan without showing an unsupported adjustment", async () => {
+  const { app, writes, comparisons } = await adjustmentApp(false);
+  await app.waitFor("极限 · 先做一次诊断");
+  expect(app.texts().includes("查看调整建议")).toBe(false);
+  expect(writes.length).toBe(0);
+  expect(comparisons()).toBe(0);
+});
+
+test("confirming an adjustment never interleaves with a dirty reader draft or IME composition", async () => {
+  const { app, writes } = await adjustmentApp();
+  await app.press("补练笔记");
+  await app.waitFor("原始正文");
+  await app.press("查看调整建议");
+  await app.waitFor("采用新顺序");
+  await app.compose("id:note-editor", "pinyin");
+  await app.press("采用新顺序");
+  await app.waitFor("请先确认正在输入的文字");
+  expect(writes).toEqual([]);
+  await app.compose("id:note-editor", "");
+  await app.type("id:note-editor", "未保存的笔记");
+  await app.press("采用新顺序");
+  await app.waitFor("请先保存或放弃编辑");
+  expect(app.value("id:note-editor")).toBe("原始正文未保存的笔记");
+  expect(writes).toEqual([]);
+});

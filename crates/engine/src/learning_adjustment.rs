@@ -68,15 +68,26 @@ pub(super) fn has_adjustment(db: &Connection, book: Uuid, state: &LearningGoal) 
 
 pub(super) fn preview(db: &Connection, book: Uuid) -> Result<Value> {
     let state = library::learning_goal(db, book)?;
-    let adjustment = if let (Some(revision), Some(goal)) = (state.revision, state.goal.as_deref())
+    let (status, adjustment) = if let (Some(revision), Some(goal)) =
+        (state.revision, state.goal.as_deref())
         && let Some(change) = choice(&adaptive::learning_path(db, book, goal)?)?
-        && stored(db, book, revision)?.as_ref() != Some(&change)
     {
-        Some(json!({"digest":approval_digest(book, revision, goal, &change)?,"change":change}))
+        if stored(db, book, revision)?.as_ref() == Some(&change) {
+            ("already_applied", None)
+        } else {
+            (
+                "available",
+                Some(
+                    json!({"digest":approval_digest(book, revision, goal, &change)?,"change":change}),
+                ),
+            )
+        }
     } else {
-        None
+        ("unavailable", None)
     };
-    Ok(json!({"book":book,"revision":state.revision,"goal":state.goal,"adjustment":adjustment}))
+    Ok(
+        json!({"book":book,"revision":state.revision,"goal":state.goal,"status":status,"adjustment":adjustment}),
+    )
 }
 
 pub(super) fn apply(

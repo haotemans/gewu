@@ -65,6 +65,7 @@ jobs:
           "$RUNNER_TEMP/formats/bin/python" scripts/test_formats.py target/debug/gewu-engine
           "$RUNNER_TEMP/formats/bin/python" scripts/test_docx_flow.py target/debug/gewu-engine
           python3 scripts/test_writer_contention.py target/debug/gewu-engine
+          python3 scripts/test_windows_package.py
       - name: Migrate a real v1 database from a separate build
         run: |
           mkdir "$RUNNER_TEMP/v1"
@@ -156,11 +157,18 @@ jobs:
           python -m zipfile -e nsh.zip .
           tar xzf web.tgz
           cygpath -w "$PWD/nsh/bin" >> "$GITHUB_PATH"
-      - name: Package and test the extracted Windows host (not GUI)
+      - name: Package Windows and Web runtimes
+        timeout-minutes: 35
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           nsh --version
           output="target/GEWU-Windows-x64-$GITHUB_SHA"
-          python scripts/package-workbench.py target/release/gewu-workbench.exe "$output"
+          python scripts/package-workbench.py target/release/gewu-workbench.exe "$output" \
+            --timings target/windows-evidence/package.json
+      - name: Test the extracted Windows host (not GUI)
+        timeout-minutes: 5
+        run: |
+          output="target/GEWU-Windows-x64-$GITHUB_SHA"
           python -m zipfile -t "$output.zip"
           python -m zipfile -e "$output.zip" target/unpacked
           for file in GEWU.exe gewu-workbench.exe nsh/bundle.nshc web/index.html Demo.cmd Start.cmd StartWeb.cmd DemoWeb.cmd; do
@@ -169,6 +177,13 @@ jobs:
           cmp target/release/gewu-workbench.exe target/unpacked/GEWU/gewu-workbench.exe
           python scripts/test_workbench_recovery.py target/unpacked/GEWU/gewu-workbench.exe target/release/gewu-engine.exe
           sha256sum "$output.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-build-evidence-${{ github.sha }}
+          path: target/windows-evidence/
+          retention-days: 14
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           archive: false
