@@ -18,6 +18,7 @@ pub use gewu_backup as backup;
 pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
 pub mod layout;
+mod learning_adjustment;
 mod library;
 mod memory;
 mod recovery;
@@ -48,6 +49,11 @@ pub enum Command {
     },
     CreateActivity {
         activity: adaptive::Activity,
+    },
+    ApplyLearningAdjustment {
+        book: Uuid,
+        expected: Uuid,
+        digest: String,
     },
     SetLearningGoal {
         book: Uuid,

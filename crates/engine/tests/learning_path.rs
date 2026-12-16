@@ -551,3 +551,184 @@ fn learning_plan_history_is_paged_and_legacy_goals_are_not_invented() -> Result<
     assert_eq!(latest["items"][0]["restored_from"], json!(clear));
     Ok(())
 }
+
+#[test]
+fn adjustment_compares_evidence_then_reorders_once_and_can_revert() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("adaptive.sqlite");
+    let mut e = Engine::open(&db)?;
+    let (book, source) = notebook(&mut e)?;
+    let (other, _) = notebook(&mut e)?;
+    let a = question(&mut e, source, "A", None)?;
+    let b = question(&mut e, source, "B", None)?;
+    question(&mut e, source, "G", Some("A"))?;
+    question(&mut e, source, "G", Some("B"))?;
+    let base = Uuid::new_v4();
+    e.run(Request {
+        request: base,
+        command: Command::SetLearningGoal {
+            book,
+            goal: "G".into(),
+            expected: None,
+        },
+    })?;
+    let read = |e: &Engine| e.query(Query::LearningAdjustmentPreview { book });
+    assert!(read(&e)?["adjustment"].is_null());
+    assert!(e.query(Query::LearningAdjustmentPreview { book: other })?["adjustment"].is_null());
+    answer(&mut e, b, false)?;
+    let old = read(&e)?;
+    let missed = answer(&mut e, b, false)?;
+    assert_eq!(path(&e, book, "G")?["next"]["activity"], json!(a));
+    let suggest = read(&e)?;
+    assert_eq!(suggest["revision"], json!(base));
+    let change = &suggest["adjustment"]["change"];
+    assert_eq!(change["before"]["activity"], json!(a));
+    assert_eq!(
+        change["after"],
+        json!({"topic":"B","activity":b,"reason":"remediate"})
+    );
+    assert_eq!(change["unresolved_event"], json!(missed));
+    let digest = suggest["adjustment"]["digest"].as_str().unwrap().to_owned();
+    let snapshot = e.query(Query::Progress { book: Some(book) })?;
+    let request = |id, expected, stamp: String| Request {
+        request: id,
+        command: Command::ApplyLearningAdjustment {
+            book,
+            expected,
+            digest: stamp,
+        },
+    };
+    assert!(
+        e.run(request(
+            Uuid::new_v4(),
+            base,
+            old["adjustment"]["digest"].as_str().unwrap().into()
+        ))
+        .is_err()
+    );
+    assert!(
+        e.run(request(Uuid::new_v4(), base, "wrong".into()))
+            .is_err()
+    );
+
+    let (client1, client2) = (Engine::open(&db)?, Engine::open(&db)?);
+    let start = std::sync::Barrier::new(2);
+    let race = |mut client: Engine, id| -> Result<Value> {
+        start.wait();
+        client.run(request(id, base, digest.clone()))
+    };
+    let (left, right) = (Uuid::new_v4(), Uuid::new_v4());
+    let (winner, receipt) = std::thread::scope(|scope| -> Result<_> {
+        let launch_left = || race(client1, left);
+        let other_thread = scope.spawn(launch_left);
+        let right_result = race(client2, right);
+        let left_result = other_thread.join().unwrap();
+        match (left_result, right_result) {
+            (Ok(receipt), Err(_)) => Ok((left, receipt)),
+            (Err(_), Ok(receipt)) => Ok((right, receipt)),
+            _ => Err("exactly one concurrent adjustment is required".into()),
+        }
+    })?;
+    drop(e);
+    let mut e = Engine::open(&db)?;
+    assert_eq!(e.run(request(winner, base, digest.clone()))?, receipt);
+    assert!(e.run(request(Uuid::new_v4(), base, digest)).is_err());
+    assert_eq!(path(&e, book, "G")?["next"]["activity"], json!(b));
+    assert_eq!(path(&e, book, "A")?["next"]["activity"], json!(a));
+    assert!(read(&e)?["adjustment"].is_null());
+    assert_eq!(e.query(Query::Progress { book: Some(book) })?, snapshot);
+    let history = e.query(Query::LearningPlanHistory { book, before: None })?;
+    assert_eq!(history["items"].as_array().unwrap().len(), 2);
+    assert_eq!(history["items"][0]["reason"], "adjustment");
+    assert_eq!(history["items"][0]["basis"]["adjustment"], *change);
+
+    let restored = run(
+        &mut e,
+        Command::RestoreLearningPlan {
+            book,
+            expected: winner,
+            revision: base,
+        },
+    )?;
+    assert_eq!(path(&e, book, "G")?["next"]["activity"], json!(a));
+    assert_eq!(e.query(Query::Progress { book: Some(book) })?, snapshot);
+    let updated = read(&e)?;
+    let next_rev = Uuid::new_v4();
+    e.run(request(
+        next_rev,
+        serde_json::from_value(restored["revision"].clone())?,
+        updated["adjustment"]["digest"].as_str().unwrap().into(),
+    ))?;
+    answer(&mut e, b, true)?;
+    assert_eq!(path(&e, book, "G")?["next"]["activity"], json!(a));
+    assert!(read(&e)?["adjustment"].is_null());
+
+    answer(&mut e, b, false)?;
+    let fresh = read(&e)?;
+    assert!(fresh["adjustment"].is_object());
+    run(
+        &mut e,
+        Command::Apply {
+            change: Change::Edit {
+                id: source,
+                rev: 1,
+                text: "版本已变".into(),
+            },
+        },
+    )?;
+    assert!(
+        e.run(request(
+            Uuid::new_v4(),
+            next_rev,
+            fresh["adjustment"]["digest"].as_str().unwrap().into()
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        e.query(Query::LearningGoal { book })?["revision"],
+        json!(next_rev)
+    );
+    Ok(())
+}
+
+#[test]
+fn adjustment_never_suggests_blocked_even_when_branch_has_a_mistake() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("blocked.sqlite");
+    let mut e = Engine::open(&db)?;
+    let (book, source) = notebook(&mut e)?;
+    question(&mut e, source, "A", None)?;
+    let pre = question(&mut e, source, "P", None)?;
+    let b = question(&mut e, source, "B", Some("P"))?;
+    question(&mut e, source, "G", Some("A"))?;
+    question(&mut e, source, "G", Some("B"))?;
+    run(
+        &mut e,
+        Command::SetLearningGoal {
+            book,
+            goal: "G".into(),
+            expected: None,
+        },
+    )?;
+    answer(&mut e, pre, true)?;
+    answer(&mut e, pre, true)?;
+    answer(&mut e, b, false)?;
+    assert!(e.query(Query::LearningAdjustmentPreview { book })?["adjustment"].is_object());
+    // Advance the prerequisite's review deadline without changing old attempts.
+    rusqlite::Connection::open(&db)?.execute(
+        "UPDATE skills SET due=unixepoch()-1 WHERE book=? AND topic='P'",
+        [book.to_string()],
+    )?;
+    let view = path(&e, book, "G")?;
+    assert_eq!(
+        view["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["topic"] == "B")
+            .unwrap()["blocked_by"],
+        json!(["P"])
+    );
+    assert!(e.query(Query::LearningAdjustmentPreview { book })?["adjustment"].is_null());
+    Ok(())
+}

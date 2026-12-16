@@ -290,6 +290,11 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
         } => research_note::publish(db, key, book, chat, title, &approval_digest)?,
         ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
+        ApplyLearningAdjustment {
+            book,
+            expected,
+            digest,
+        } => learning_adjustment::apply(db, key, book, expected, &digest)?,
         SetLearningGoal {
             book,
             goal,

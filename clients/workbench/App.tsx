@@ -18,6 +18,7 @@ import {
   query,
   run,
   type Recovery,
+  type ResearchReceipt,
   type Doc,
   type NoteVersion,
   type Activity,
@@ -1046,13 +1047,24 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc, loc?: Location, render = false, beside?: Doc,
+  async function read(d: Doc & { exactRevision?: boolean }, loc?: Location, render = false, beside?: Doc,
     restore?: SavedPdf, intent = ++readingIntent) {
     const sourceBook = scope(), start = restore?.page;
-    const v = await api.get(d.id);
+    // The reviewed head is the last read before opening it. An unrelated
+    // citation lookup must not leave a window to display an obsolete receipt.
+    const reviewedLinks = d.exactRevision ? await reader.links(d.id) : undefined;
+    const v = await api.get(d.id).catch((e) => {
+      if (d.exactRevision && !(e instanceof SessionChanged))
+        throw Error("未能打开已保存笔记，请检查它是否仍在当前笔记本。");
+      throw e;
+    });
+    if (d.exactRevision && (v.id !== d.id || v.book !== d.book || v.rev !== d.rev ||
+      v.archived || v.content.kind !== d.kind)) {
+      throw Error("已保存笔记已更新、移动或归档，请从资料列表打开当前版本。");
+    }
     if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
-    const citations = await reader.links(d.id);
+    const citations = reviewedLinks ?? await reader.links(d.id);
     let pdf: Page | undefined;
     if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
       try {
@@ -1077,6 +1089,13 @@ function App() {
       text = parts.map((p) => p.text).join("\n\n") || "已保留原件，暂无可预览的文本。";
     }
     if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
+    if (d.exactRevision && beside) {
+      const live = reviewablePaper();
+      beside = live?.id === beside.id && live.rev === beside.rev ? live : undefined;
+      // The old note's citation jump is not an anchor for the new note.
+      // Keep the user's underlying scroll position in scrollOrigin.
+      citationOrigin = undefined;
+    }
     const currentPdf = page() ? pinned() ?? note() : undefined;
     if (pdf && restore) {
       restorePdfView(pdf, restore);
@@ -1087,6 +1106,7 @@ function App() {
     }
     resetDraft();
     closeHistory();
+    readerReview.set(undefined);
     note.set({ ...v, kind: v.content.kind });
     body.set(text ?? "");
     focusLink.set("");
@@ -1192,6 +1212,43 @@ function App() {
     else safe(async () => {
       await read(d);
       rememberReader();
+    });
+  }
+  const readerReview = signal<{ book: string; note: string } | undefined>(undefined);
+  const canReviewResearch = () => !!config().research_publication && !!scope() && !archived();
+  function reviewablePaper() {
+    const paper = page() && mode() === "阅读" ? pinned() ?? note() : undefined;
+    return paper?.kind === "file" && paper.book === scope() && docs().some(
+      (d) => d.id === paper.id && d.book === paper.book && d.rev === paper.rev,
+    ) ? paper : undefined;
+  }
+  const reviewingReader = () => {
+    const previous = readerReview();
+    return !!previous && canReviewResearch() && previous.book === scope() &&
+      previous.note === note()?.id && !!reviewablePaper();
+  };
+  const reviewingResearch = () => canReviewResearch() && (mode() === "审阅稿" || reviewingReader());
+  effect(() => {
+    if (readerReview() && !reviewingReader()) readerReview.set(undefined);
+  });
+  function openResearchReview() {
+    if (!canReviewResearch() || !leave()) return;
+    if (mode() === "阅读") {
+      if (reviewablePaper()) readerReview.set({ book: scope()!, note: note()!.id });
+    } else form("审阅稿");
+  }
+  function closeResearchReview() {
+    if (reviewingReader() && leave()) readerReview.set(undefined);
+  }
+  async function openResearchReceipt(receipt: ResearchReceipt) {
+    if (!leave() || !reviewingResearch()) return;
+    await safe(async () => {
+      if (scope() !== receipt.book || archived()) throw Error("请回到保存这篇笔记的笔记本。");
+      const beside = reviewingReader() ? reviewablePaper() : undefined;
+      // Open only the confirmed version's current head, never a same-title
+      // search hit or an old body loaded behind a newer edit.
+      if (await read({ ...receipt, title: "", kind: "note", exactRevision: true },
+        undefined, false, beside)) rememberReader();
     });
   }
   function create() {
@@ -1450,11 +1507,17 @@ function App() {
             </If>
             <Each of={shownHistory()?.items ?? []} key={(item) => item.revision}>
               {(item) => (
-                <If when={item().goal !== savedGoal()?.goal} else={
-                  <Text style={small}>{(item().goal ?? "未设定目标") + (item().revision === savedGoal()?.revision
-                    ? " · 当前" : item().reason === "restore" ? " · 已恢复" : "")}</Text>
+                <If when={item().goal !== savedGoal()?.goal || (
+                  shownHistory()?.items.find((v) => v.revision === savedGoal()?.revision)?.reason === "adjustment" &&
+                  item().revision === shownHistory()?.items.find((v) => v.goal === savedGoal()?.goal &&
+                    v.reason !== "adjustment")?.revision
+                )} else={
+                  <Text style={small}>{(item().goal ?? "未设定目标") +
+                    (item().reason === "adjustment" ? " · 已调整顺序" : "") +
+                    (item().revision === savedGoal()?.revision ? " · 当前" : item().reason === "restore" ? " · 已恢复" : "")}</Text>
                 }>
-                  <Button icon="rotate-ccw" label={"恢复：" + (item().goal ?? "未设定目标")} action={() => restoreCourse(item().revision)} />
+                  <Button icon="rotate-ccw" label={item().goal === savedGoal()?.goal ? "恢复原顺序" :
+                    "恢复：" + (item().goal ?? "未设定目标")} action={() => restoreCourse(item().revision)} />
                 </If>
               )}
             </Each>
@@ -1958,7 +2021,9 @@ function App() {
               <Icon name="book-open" color={violet} size={21} />
               <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
               <PdfZoomControls />
-              <Button icon="x" label="结束分屏" action={unpin} />
+              <If when={!reviewingReader()}>
+                <Button icon="x" label="结束分屏" action={unpin} />
+              </If>
             </View>
             <View style={{ flex: 1, paddingHorizontal: 9, paddingBottom: 6, gap: 4 }}>
               <Paper
@@ -1986,7 +2051,7 @@ function App() {
                         : "本页只读"
                     : ""}
                 </Text>
-                <If when={range().length > 0}>
+                <If when={!reviewingReader() && range().length > 0}>
                   <Button
                     primary
                     icon="pencil-line"
@@ -2167,12 +2232,12 @@ function App() {
           <View style={{ ...panel, flex: 1 }}>
             <View style={h}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
-              <Text style={title}>{paired() ? "笔记" : mode() || "对话"}</Text>
+              <Text style={title}>{reviewingReader() ? "审阅稿" : paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
-              <If when={singlePage() && mode() === "阅读"}>
+              <If when={!reviewingReader() && singlePage() && mode() === "阅读"}>
                 <PdfZoomControls />
               </If>
-              <If when={mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
+              <If when={!reviewingReader() && mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
                 <Button icon="clock" label="历史" action={openHistory} />
                 <Button
                   icon="book-open"
@@ -2191,9 +2256,9 @@ function App() {
               <If when={threads().length > 0 && !mode()}>
                 <Button icon="clock" action={() => form("对话历史")} />
               </If>
-              <If when={!!config().research_publication && !!scope() && !archived() &&
-                (!mode() || mode() === "对话历史")}>
-                <Button icon="file-text" label="审阅稿" action={() => form("审阅稿")} />
+              <If when={canReviewResearch() && !reviewingResearch() &&
+                (!mode() || mode() === "对话历史" || !!reviewablePaper())}>
+                <Button icon="file-text" label="审阅稿" action={openResearchReview} />
               </If>
               <If
                 when={!!mode()}
@@ -2210,12 +2275,16 @@ function App() {
                   />
                 }
               >
-                <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor}
-                  accessibleLabel={mode() === "工作空间设置" ? "关闭工作空间设置" : undefined} />
+                <If when={reviewingReader()} else={
+                  <Button icon="x" label={dirty() ? "放弃编辑" : ""} action={closeEditor}
+                    accessibleLabel={mode() === "工作空间设置" ? "关闭工作空间设置" : undefined} />
+                }>
+                  <Button icon="x" label="返回阅读" action={closeResearchReview} />
+                </If>
               </If>
             </View>
             <If
-              when={mode() === "阅读"}
+              when={mode() === "阅读" && !reviewingReader()}
               else={
                 <Scroll style={{ flex: 1 }}>
                   <View style={{ paddingHorizontal: 30, paddingBottom: 18, gap: 19 }}>
@@ -2297,8 +2366,9 @@ function App() {
                       />
                       <Button icon="plus" primary label="创建" action={create} />
                     </If>
-                    <If when={mode() === "审阅稿" && !!scope()}>
-                      <ResearchPublication book={scope()!} onSaved={() => void refresh().catch(() => {})} />
+                    <If when={reviewingResearch()}>
+                      <ResearchPublication book={scope()!} onOpen={openResearchReceipt}
+                        onSaved={() => void refresh().catch(() => {})} />
                     </If>
                     <If when={mode() === "对话历史"}>
                       <Each of={threads()} key={(d) => d.id}>

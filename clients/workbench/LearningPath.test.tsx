@@ -205,3 +205,49 @@ test("synced wrong questions request material checks without starting local grad
   expect(checks).toBe(2);
   expect(writes).toBe(0);
 });
+
+test("an adjusted order offers one explicit same-goal restore", async () => {
+  const book = { id: "a", book: "a", kind: "book", title: "数学", rev: 1 };
+  const saved = { book: "a", goal: "积分", revision: "r3" };
+  const writes: unknown[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, clock: {},
+    network: {
+      ["POST " + endpoint + "status"]: { body: { demo: true, model: null } },
+      ["POST " + endpoint + "list"]: { body: [book] },
+      ["POST " + endpoint + "snapshot"]: { body: {
+        books: [book], cursor: "0", items: [], drafts: [], plan: [],
+        progress: { attempts: 0, earned: 0, possible: 0 },
+      } },
+      ["POST " + endpoint + "query"]: ({ body }) => {
+        const q = JSON.parse(body!);
+        if (q.op === "learning_goal") return { body: { ...saved } };
+        if (q.op === "learning_plan_history") return { body: {
+          book: "a", before: null, items: [
+            ...(saved.revision === "r4" ? [{ revision: "r4", reason: "restore", goal: saved.goal }] : []),
+            { revision: "r3", reason: "adjustment", goal: saved.goal },
+            { revision: "r2", reason: "set", goal: saved.goal },
+            { revision: "r1", reason: "set", goal: saved.goal },
+          ],
+        } };
+        return { body: { book: "a", goal: saved.goal, steps: [], ready: true, next: null } };
+      },
+      ["POST " + endpoint + "run"]: ({ body }) => {
+        writes.push(JSON.parse(body!).command);
+        saved.revision = "r4";
+        return { body: { book: "a", revision: "r4" } };
+      },
+    },
+  });
+  await app.waitFor("学习计划");
+  await app.press("学习计划");
+  await app.waitFor("已保存：积分");
+  await app.press("目标历史");
+  await app.waitFor("积分 · 已调整顺序 · 当前");
+  expect(app.texts().filter((s) => s === "恢复原顺序")).toEqual(["恢复原顺序"]);
+  expect(writes).toEqual([]);
+  await app.press("恢复原顺序");
+  await app.waitFor("积分 · 当前");
+  expect(writes).toEqual([{ op: "restore_learning_plan", book: "a", expected: "r3", revision: "r2" }]);
+  expect(app.texts().includes("恢复原顺序")).toBe(false);
+});

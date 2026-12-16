@@ -152,7 +152,21 @@ def check_native_boundary(root, db, desktop, book, other, chat, stale_chat, chan
             requests = [first["token"], first["token"], second["token"]]
             replies = list(pool.map(lambda token: request(route, confirm(token), h), requests))
         assert sorted(status for status, _ in replies) == [200, 409, 409], replies
-        verify(first["note"]["id"], first["note"]["markdown"])
+        receipt = json.loads(next(data for status, data in replies if status == 200))
+        assert {k: receipt[k] for k in ("id", "book", "rev")} == {
+            "id": first["note"]["id"], "book": book, "rev": 1,
+        }
+        duplicate = key()
+        expect("run", dict(request=key(), command=dict(op="apply", change=dict(
+            op="create", id=duplicate, book=book, title="研究笔记",
+            content=dict(kind="note", text="旧同名笔记")))), h)
+        current = expect("query", dict(op="get", id=receipt["id"]), h)
+        older = expect("query", dict(op="get", id=duplicate), h)
+        assert current["id"] == receipt["id"] and current["rev"] == receipt["rev"]
+        assert current["book"] == receipt["book"] and current["title"] == older["title"]
+        assert current["content"]["text"] == first["note"]["markdown"]
+        assert current["content"] != older["content"]
+        verify(receipt["id"], first["note"]["markdown"])
         expect(route, select, h, 409)
     print("PASS packaged host: Web paths/default closed, localhost+session, discard/restart, stale source, one publication")
 

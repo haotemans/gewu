@@ -1,13 +1,14 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Icon } from "./Art";
-import { researchPublication, type ResearchCursor, type ResearchPreview, type ReviewedChat } from "./sdk";
+import { researchPublication, type ResearchCursor, type ResearchPreview, type ResearchReceipt, type ReviewedChat } from "./sdk";
 
 const ink = "#202437", dim = "#72788d", accent = "#655bdc", tint = "#f0efff";
 const subdued = { fontSize: 12, color: dim };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 
-function Action(p: { label: string; icon: string; primary?: boolean; action: () => void }) {
-  return <View role="button" onPress={p.action} style={{ ...row, alignSelf: "flex-start",
+function Action(p: { label: string; icon: string; primary?: boolean; disabled?: boolean; action: () => void }) {
+  return <View role="button" disabled={!!p.disabled} disabledStyle={{ opacity: 0.45 }}
+    onPress={p.action} style={{ ...row, alignSelf: "flex-start",
     height: 34, borderRadius: 8, paddingHorizontal: 10, backgroundColor: p.primary ? accent : tint }}
     hoverStyle={{ opacity: 0.86 }}>
     <Icon name={p.icon} size={15} color={p.primary ? "#fff" : accent} />
@@ -15,12 +16,16 @@ function Action(p: { label: string; icon: string; primary?: boolean; action: () 
   </View>;
 }
 
-export function ResearchPublication(p: { book: string; onSaved: () => void }) {
+export function ResearchPublication(p: {
+  book: string;
+  onSaved: () => void;
+  onOpen: (receipt: ResearchReceipt) => Promise<void>;
+}) {
   const book = p.book;
   const entries = signal<ReviewedChat[]>([]);
   const next = signal<ResearchCursor | null>(null), continued = signal(false);
   const preview = signal<ResearchPreview | undefined>(undefined);
-  const busy = signal(false), message = signal(""), saved = signal(false);
+  const busy = signal(false), message = signal(""), saved = signal<ResearchReceipt | undefined>(undefined);
   let closed = false;
   const discard = (token: string) => void researchPublication.discard(token).catch(() => undefined);
   cleanup(() => {
@@ -70,9 +75,11 @@ export function ResearchPublication(p: { book: string; onSaved: () => void }) {
     // must be checked in the notebook rather than automatically retried.
     preview.set(undefined);
     perform(async () => {
-      await researchPublication.confirm(draft.token);
-      if (closed) return;
-      saved.set(true);
+      const receipt = await researchPublication.confirm(draft.token);
+      if (closed || p.book !== book) return;
+      if (receipt.id !== draft.note.id || receipt.book !== book ||
+        !Number.isSafeInteger(receipt.rev) || receipt.rev <= 0) throw Error("确认回执不匹配");
+      saved.set(receipt);
       p.onSaved();
     }, "未能确认保存。请先检查笔记本，再重新预览。");
   }
@@ -84,10 +91,16 @@ export function ResearchPublication(p: { book: string; onSaved: () => void }) {
         <Icon name="circle-check" size={17} color="#2a836a" />
         <Text style={{ color: ink, fontSize: 15 }}>已保存到当前笔记本</Text>
       </View>
-      <Action label="查看其他审阅稿" icon="layers" action={() => perform(async () => {
-        await load();
-        if (!closed) saved.set(false);
-      }, "无法读取审阅稿")} />
+      <View style={row}>
+        <Action label="打开已保存笔记" icon="file-text" primary disabled={busy()} action={() => {
+          const receipt = saved();
+          if (receipt) perform(() => p.onOpen(receipt), "未能打开已保存笔记");
+        }} />
+        <Action label="查看其他审阅稿" icon="layers" disabled={busy()} action={() => perform(async () => {
+          await load();
+          if (!closed) saved.set(undefined);
+        }, "无法读取审阅稿")} />
+      </View>
     </If>
     <If when={!!preview()}>
       <Text style={{ fontSize: 17, fontWeight: 650, color: ink }}>{preview()?.note.title}</Text>

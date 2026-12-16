@@ -14,7 +14,7 @@ export type Activity = {
   attempts: number;
 };
 export type LearningGoal = { book: string; goal: string | null; revision: string | null };
-export type CoursePlanVersion = { revision: string; goal: string | null; reason: "set" | "clear" | "restore" };
+export type CoursePlanVersion = { revision: string; goal: string | null; reason: "set" | "clear" | "restore" | "adjustment" };
 export type CoursePlanHistory = { book: string; items: CoursePlanVersion[]; before: number | null };
 export type LearningNext = { topic: string; activity: string; reason: string };
 export type LearningPath = {
@@ -57,12 +57,13 @@ export type ResearchPreview = {
     sources: { id: string; rev: number; part: number; title: string; text: string }[];
   };
 };
+export type ResearchReceipt = { id: string; book: string; rev: number };
 export const researchPublication = {
   list: (book: string, after?: ResearchCursor) =>
     post<ReviewedChatPage>("research-publication", { op: "list", book, after }),
   preview: (book: string, chat: string, title: string) =>
     post<ResearchPreview>("research-publication", { op: "preview", book, chat, title }),
-  confirm: (token: string) => post<{ id: string }>("research-publication", { op: "confirm", token, approve: true }),
+  confirm: (token: string) => post<ResearchReceipt>("research-publication", { op: "confirm", token, approve: true }),
   discard: (token: string) => post("research-publication", { op: "discard", token }),
 };
 export type Recovery = {

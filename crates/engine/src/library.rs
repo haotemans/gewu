@@ -94,7 +94,10 @@ fn apply_course_plan(
     if current.revision != expected {
         return Err("stale learning goal".into());
     }
-    if restored_from.is_some() && current.goal == goal {
+    if restored_from.is_some()
+        && current.goal == goal
+        && !crate::learning_adjustment::has_adjustment(db, book, &current)?
+    {
         return Err("course plan already selected".into());
     }
     let evidence = if let Some(topic) = &goal {
@@ -120,10 +123,47 @@ fn apply_course_plan(
         }
         None
     };
-    // Retain the revision on clear: a stale first writer must not resurrect a deleted goal.
+    let reason = if restored_from.is_some() {
+        "restore"
+    } else if goal.is_some() {
+        "set"
+    } else {
+        "clear"
+    };
+    record_course_plan(
+        db,
+        key,
+        book,
+        current,
+        CourseRevision {
+            goal,
+            reason,
+            restored_from,
+            basis: evidence,
+        },
+    )
+}
+
+pub(super) struct CourseRevision {
+    pub(super) goal: Option<String>,
+    pub(super) reason: &'static str,
+    pub(super) restored_from: Option<Uuid>,
+    pub(super) basis: Option<Value>,
+}
+
+/// All callers use Engine::run's IMMEDIATE transaction and check the active
+/// revision before writing. The journal receipt never contains evidence.
+pub(super) fn record_course_plan(
+    db: &Connection,
+    key: Uuid,
+    book: Uuid,
+    current: LearningGoal,
+    change: CourseRevision,
+) -> Result<Value> {
+    // Retain the revision on clear: stale writers cannot resurrect it.
     let state = LearningGoal {
         revision: Some(key),
-        goal,
+        goal: change.goal,
     };
     let scope = format!("learning-goal:{book}");
     db.execute(
@@ -134,17 +174,10 @@ fn apply_course_plan(
         "INSERT INTO preference_changes(scope,name,request) VALUES(?,'',?)",
         params![scope, key.to_string()],
     )?;
-    let reason = if restored_from.is_some() {
-        "restore"
-    } else if state.goal.is_some() {
-        "set"
-    } else {
-        "clear"
-    };
     let version_scope = format!("learning-plan-version:{book}:{key}");
     let version = json!({
-        "previous":current, "goal":state.goal, "reason":reason,
-        "restored_from":restored_from, "basis":evidence,
+        "previous":current, "goal":state.goal, "reason":change.reason,
+        "restored_from":change.restored_from, "basis":change.basis,
     });
     db.execute(
         "INSERT INTO settings(scope,config) VALUES(?,?)",
@@ -203,6 +236,9 @@ pub(super) fn restore_plan(
     revision: Uuid,
 ) -> Result<Value> {
     active_book(db, book)?;
+    if expected == revision {
+        return Err("course plan already selected".into());
+    }
     // The history must belong to this notebook. A cleared selection is an
     // explicit JSON null, unlike an old receipt with no plan data.
     let state: String = db

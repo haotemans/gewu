@@ -55,6 +55,9 @@ pub enum Query {
         #[serde(default)]
         reveal: bool,
     },
+    LearningAdjustmentPreview {
+        book: Uuid,
+    },
     LearningGoal {
         book: Uuid,
     },
@@ -224,6 +227,12 @@ impl Engine {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
             Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            LearningAdjustmentPreview { book } => {
+                let tx = db.unchecked_transaction()?;
+                let result = learning_adjustment::preview(&tx, book)?;
+                tx.commit()?;
+                result
+            }
             LearningGoal { book } => {
                 let tx = db.unchecked_transaction()?;
                 let goal = library::learning_goal(&tx, book)?;
@@ -239,7 +248,7 @@ impl Engine {
             LearningPath { book, goal } => {
                 let tx = db.unchecked_transaction()?;
                 active_book(&tx, book)?;
-                let path = adaptive::learning_path(&tx, book, &goal)?;
+                let path = learning_adjustment::current_path(&tx, book, &goal)?;
                 tx.commit()?;
                 path
             }
