@@ -3,6 +3,10 @@ use gewu_document::{Content, Document};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use uuid::Uuid;
+
+mod integrity;
+pub use integrity::check_workspace;
+
 pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
     let path = path.as_ref();
     if path == Path::new(":memory:") || path.as_os_str().is_empty() {

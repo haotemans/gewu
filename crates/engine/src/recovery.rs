@@ -1,6 +1,5 @@
 //! Local, version-pinned editor recovery. Checkpoints are not published notes.
 use super::*;
-use rusqlite::OpenFlags;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -131,49 +130,7 @@ impl Engine {
 
     /// Read only, even for a malformed database. Never initialize or repair it here.
     pub fn check_workspace(path: &Path, full: bool) -> Result<Value> {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        let tx = db.unchecked_transaction()?;
-        let check = if full {
-            "PRAGMA integrity_check"
-        } else {
-            "PRAGMA quick_check"
-        };
-        let result: String = tx.query_row(check, [], |r| r.get(0))?;
-        if result != "ok" {
-            return Err(format!("SQLite integrity check failed: {result}").into());
-        }
-        gewu_storage::validate_version(&tx)?;
-        let missing: bool = tx.query_row(
-            "SELECT count(*) != 5 FROM sqlite_schema WHERE type='table' AND name IN ('heads','versions','jobs','events','blobs')",
-            [],
-            |r| r.get(0),
-        )?;
-        if missing {
-            return Err("not a workspace database".into());
-        }
-        if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
-            return Err("broken foreign key".into());
-        }
-        if full {
-            if tx.prepare("SELECT 1 FROM heads h JOIN versions v ON v.id=h.id AND v.rev=h.rev
-                WHERE h.id IS NOT json_extract(v.data,'$.id') OR h.rev IS NOT json_extract(v.data,'$.rev')
-                OR h.book IS NOT json_extract(v.data,'$.book') OR h.title IS NOT json_extract(v.data,'$.title')
-                OR h.archived IS NOT json_extract(v.data,'$.archived')
-                OR (json_extract(v.data,'$.content.kind')='note' AND h.body IS NOT json_extract(v.data,'$.content.text'))
-                LIMIT 1")?.exists([])? {return Err("head and document revision disagree".into())}
-            let mut stmt = tx.prepare("SELECT digest,bytes FROM blobs")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                if digest(row.get_ref(1)?.as_blob()?) != row.get::<_, String>(0)? {
-                    return Err("corrupted original file".into());
-                }
-            }
-            if tx.prepare("SELECT 1 FROM versions v LEFT JOIN blobs b ON b.digest=json_extract(v.data,'$.content.digest')
-                WHERE json_extract(v.data,'$.content.kind')='file' AND b.digest IS NULL LIMIT 1")?.exists([])? {
-                return Err("missing original file".into())
-            }
-        }
+        gewu_storage::check_workspace(path, full)?;
         Ok(json!({"ok":true,"full":full}))
     }
 

@@ -29,6 +29,20 @@ fn staging(target: &Path) -> Result<NamedTempFile> {
             .unwrap_or(Path::new(".")),
     )?)
 }
+// Redact the private snapshot only. Local drafts and AI checkpoints are not
+// portable; restoring work must never resume a provider call automatically.
+fn sanitize(copy: &Connection) -> Result<()> {
+    copy.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         PRAGMA secure_delete=ON;
+         DROP TABLE IF EXISTS editor_drafts;
+         DROP TABLE IF EXISTS agent_steps;
+         UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running','paused');
+         DELETE FROM vault_base;",
+    )?;
+    Ok(())
+}
+
 pub fn backup(db: &Connection, target: impl AsRef<Path>, password: &str) -> Result<()> {
     let target = target.as_ref();
     let snapshot = NamedTempFile::new()?;
@@ -37,13 +51,8 @@ pub fn backup(db: &Connection, target: impl AsRef<Path>, password: &str) -> Resu
     // be reauthorized before any provider call. Search can be rebuilt from heads.
     {
         let copy = Connection::open(snapshot.path())?;
-        copy.execute_batch(
-            "PRAGMA journal_mode=DELETE;
-              PRAGMA secure_delete=ON; DROP TABLE IF EXISTS editor_drafts;
-        UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running');
-              DELETE FROM search_index; DELETE FROM passages; DELETE FROM vault_base;
-              VACUUM;",
-        )?;
+        sanitize(&copy)?;
+        copy.execute_batch("DELETE FROM search_index; DELETE FROM passages; VACUUM;")?;
     }
     if snapshot.as_file().metadata()?.len() > MAX {
         return Err("snapshot exceeds 512 MiB".into());
@@ -83,15 +92,7 @@ pub fn restore(source: impl AsRef<Path>, target: impl AsRef<Path>, password: &st
         return Err("oversize snapshot".into());
     }
     stage.as_file().sync_all()?;
-    {
-        let db =
-            Connection::open_with_flags(stage.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-        if ok != "ok" {
-            return Err("integrity check failed".into());
-        }
-        db.prepare("SELECT seq FROM events LIMIT 1")?;
-    }
+    gewu_storage::check_workspace(stage.path(), true)?;
     {
         let mut copy = gewu_storage::open(stage.path())?;
 
