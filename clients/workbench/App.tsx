@@ -19,6 +19,7 @@ import {
   type Doc,
   type NoteVersion,
   type Activity,
+  type LearningPath,
   type Progress,
   type Answer,
   type Exercise,
@@ -1206,13 +1207,97 @@ function App() {
       await refresh();
     });
   }
+  const learning = signal<LearningPath | undefined>(undefined);
+  const path = () => learning()?.book === scope() ? learning() : undefined;
+  const goals = () => [...new Set(activities().filter((a) => a.book === scope()).map((a) => a.topic))];
+  const reasonLabels: Record<string, string> = {
+    diagnose: "先做一次诊断", retry: "重做错题", remediate: "补练薄弱知识点",
+    reinforce: "巩固练习", review: "到期复习", ready: "已就绪", check_source: "来源已变更",
+  };
+  let practiceOrigin: { book: string; goal: string } | undefined;
+  function chooseGoal(goal: string) {
+    const b = scope();
+    if (!b || !leave()) return;
+    safe(async () => {
+      learning.set(undefined);
+      learning.set(await api.learningPath(b, goal));
+    });
+  }
+  function startRecommended() {
+    const shown = path(), candidate = shown?.next;
+    if (!shown || !candidate || !leave()) return;
+    safe(async () => {
+      const fresh = await api.learningPath(shown.book, shown.goal);
+      learning.set(fresh);
+      if (!fresh.next || fresh.next.activity !== candidate.activity || fresh.next.reason !== candidate.reason)
+        throw Error("推荐已更新，请核对后再开始");
+      const exercise = await query<Exercise>("activity", { id: fresh.next.activity });
+      const a = activities().find((x) => x.id === candidate.activity && x.book === shown.book) ?? {
+        id: candidate.activity, topic: candidate.topic, book: shown.book,
+        kind: exercise.exercise.kind, step: candidate.reason, streak: 0, attempts: 0,
+      };
+      openExercise(a, exercise);
+      practiceOrigin = { book: shown.book, goal: shown.goal };
+    });
+  }
+  function learningPanel() {
+    return (
+      <View style={{ gap: 10 }}>
+        <If when={!scope()}>
+          <Text style={small}>打开笔记本后选择学习目标。</Text>
+        </If>
+        <If when={!!scope() && !goals().length}>
+          <Text style={small}>本笔记本还没有学习主题。</Text>
+        </If>
+        <Each of={goals()} key={(goal) => goal}>
+          {(goal) => <Button icon="graduation-cap" label={"目标：" + goal()} action={() => chooseGoal(goal())} />}
+        </Each>
+        <If when={!!path()}>
+          <View style={{ backgroundColor: pale, borderRadius: 12, padding: 12, gap: 8 }}>
+            <Text style={title}>{path()?.goal}</Text>
+            <If when={!!path()?.next} else={
+              <Text style={small}>{path()?.ready ? "目标已就绪，暂无推荐练习。" : "暂无可开始的练习，请检查关联资料。"}</Text>
+            }>
+              <Text style={small}>{path()?.next?.topic + " · " + reasonLabels[path()?.next?.reason ?? ""]}</Text>
+              <Button primary icon="arrow-up-right" label="开始推荐练习" action={startRecommended} />
+            </If>
+            <Each of={path()?.steps ?? []} key={(step) => step.topic}>
+              {(step) => <Text style={small}>{
+                step().topic + " · " + (step().blocked_by.length
+                  ? "先完成 " + step().blocked_by.join("、")
+                  : reasonLabels[step().reason] ?? step().reason)
+              }</Text>}
+            </Each>
+          </View>
+        </If>
+      </View>
+    );
+  }
   const practicing = () => mode() === "答题";
   const scratch = signal(""),
     hideActivities = signal(false);
   function finishPractice() {
     if (busy()) return;
+    const origin = practiceOrigin;
+    practiceOrigin = undefined;
     mode.set("");
+    if (origin?.book !== scope() || !origin) {
+      studio.set("");
+      return;
+    }
+    studio.set("学习计划");
+    chooseGoal(origin.goal);
+  }
+  function openExercise(a: Activity, exercise: Exercise) {
+    quiz.set(exercise);
+    current.set(a);
+    reply.set("");
+    checks.set([]);
+    result.set(undefined);
+    if (!practicing()) hideActivities.set(false);
+    scratch.set("");
     studio.set("");
+    mode.set("答题");
   }
   function start(a: Activity) {
     if (!leave()) return;
@@ -1221,15 +1306,9 @@ function App() {
       return;
     }
     safe(async () => {
-      quiz.set(await query<Exercise>("activity", { id: a.id }));
-      current.set(a);
-      reply.set("");
-      checks.set([]);
-      result.set(undefined);
-      if (!practicing()) hideActivities.set(false);
-      scratch.set("");
-      studio.set("");
-      mode.set("答题");
+      const exercise = await query<Exercise>("activity", { id: a.id });
+      practiceOrigin = undefined;
+      openExercise(a, exercise);
     });
   }
   function submit(value: unknown) {
@@ -2380,7 +2459,8 @@ function App() {
                   </View>
                   {activityList(activities)}
                 </If>
-                <If when={tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
+                <If when={studio() === "学习计划"}>{learningPanel()}</If>
+                <If when={studio() !== "学习计划" && tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
                 <If when={studio() === "制作卡片"}>
                   <Text style={small}>
                     {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}

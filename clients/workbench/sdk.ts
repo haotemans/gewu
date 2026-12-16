@@ -13,6 +13,11 @@ export type Activity = {
   streak: number;
   attempts: number;
 };
+export type LearningNext = { topic: string; activity: string; reason: string };
+export type LearningPath = {
+  book: string; goal: string; ready: boolean; next: LearningNext | null;
+  steps: { topic: string; blocked_by: string[]; reason: string; attempts: number }[];
+};
 export type Progress = { attempts: number; earned: number; possible: number };
 export type OutboundPreview = {
   request: string;
@@ -113,6 +118,7 @@ async function layoutRequest(body: object): Promise<ReadingLayoutState> {
   }
 }
 export const api = {
+  learningPath: (book: string, goal: string) => query<LearningPath>("learning_path", { book, goal }),
   readingLayout: (book?: string) => layoutRequest({ op: "get", book }),
   saveReadingLayout: (book: string, expected: number, layout: ReadingLayout | null) =>
     layoutRequest({ op: "save", book, expected, layout }),

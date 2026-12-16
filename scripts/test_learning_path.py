@@ -6,6 +6,8 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from test_workbench_layout import credentials, expect, profile, workbench
+
 
 def uid():
     return str(uuid4())
@@ -50,3 +52,24 @@ with tempfile.TemporaryDirectory() as root:
     assert path["next"]["activity"] == goal
     assert call("query", op="activity", id=goal)["topic"] == "进阶"
     print("PASS CLI: diagnose → retry → remediate → reinforce → next topic; replays counted once")
+
+    if len(sys.argv) > 2:
+        host = Path(sys.argv[2]).resolve()
+        workspace = db.resolve()
+        env = profile(Path(root) / "host-profile")
+        with workbench(host, workspace, env) as session:
+            headers = credentials(session)
+            request = dict(op="learning_path", book=book, goal="进阶")
+            first = expect("query", request, headers)
+            assert first["next"]["activity"] == goal
+            exercise = expect("query", dict(op="activity", id=goal), headers)
+            assert exercise["topic"] == "进阶"
+            answer = dict(request=uid(), command=dict(op="submit", activity=goal, reply="x"))
+            recorded = expect("run", answer, headers)
+            assert recorded["correct"]
+            assert expect("run", answer, headers) == recorded
+            continued = expect("query", request, headers)
+            assert continued["next"]["activity"] == goal
+            assert continued["next"]["reason"] == "reinforce"
+            assert continued["steps"][-1]["attempts"] == 1
+        print("PASS Workbench HTTP: recommend, open, grade once, and refresh next recommendation")
