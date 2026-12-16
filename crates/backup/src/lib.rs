@@ -44,6 +44,7 @@ fn sanitize(copy: &Connection) -> Result<()> {
              ELSE 0 END;
          DELETE FROM vault_base;",
     )?;
+    gewu_storage::strip_question_tips_from_snapshot(copy)?;
     Ok(())
 }
 

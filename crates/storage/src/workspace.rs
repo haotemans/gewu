@@ -16,6 +16,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     validate_version(&tx)?;
     tx.execute_batch(ATTEMPTS)?;
+    questions::init_tips(&tx, false)?;
     tx.execute_batch(include_str!("schema.sql"))?;
     let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
     if version == 0 {
@@ -35,6 +36,7 @@ pub fn reindex(db: &mut Connection) -> Result<()> {
             INSERT INTO search_index(rowid,id,title,body) SELECT rowid,id,title,body FROM heads; DELETE FROM passages; INSERT INTO passages(rowid,doc,part,body) SELECT rowid,doc,part,body FROM extracted;",
     )?;
     knowledge::rebuild(&tx)?;
+    questions::init_tips(&tx, true)?;
     tx.commit()?;
     Ok(())
 }

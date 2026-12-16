@@ -1,5 +1,7 @@
 //! SQLite setup shared by the progress-only client and the full workspace.
 mod questions;
+#[cfg(feature = "workspace")]
+pub use questions::strip_question_tips_from_snapshot;
 pub use questions::{MAX_PARENTS, review_status, track_question};
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
@@ -51,8 +53,13 @@ const ATTEMPTS: &str = "CREATE TABLE IF NOT EXISTS attempts(
           CREATE INDEX IF NOT EXISTS progress_children ON progress_edges(book,parent);";
 
 pub fn progress(path: impl AsRef<Path>) -> Result<Connection> {
-    let db = connect(path)?;
+    let mut db = connect(path)?;
     db.execute_batch(ATTEMPTS)?;
+    if !questions::tips_ready(&db)? {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        questions::init_tips(&tx, false)?;
+        tx.commit()?;
+    }
     Ok(db)
 }
 

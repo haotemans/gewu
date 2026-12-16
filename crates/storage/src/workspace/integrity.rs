@@ -32,6 +32,7 @@ pub fn check_workspace(path: &Path, full: bool) -> Result<()> {
         return Err("broken foreign key".into());
     }
     if full {
+        questions::check_tips(&tx)?;
         check_documents(&tx)?;
         // Stream each unique original once even when many revisions refer to
         // it. Incremental restores may contain attachments larger than 512 MiB.
