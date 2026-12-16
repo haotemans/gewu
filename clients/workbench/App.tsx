@@ -1,4 +1,4 @@
-import { type ScrollRef, type InputRef, cleanup, mount, View, Text, Scroll, signal, Picker } from "nsh";
+import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
 import { Paper } from "./Paper";
 import { Input, TextView } from "nsh/base";
 import {
@@ -596,6 +596,7 @@ function App() {
       .map((w, i, a) => (i ? (a[i - 1].line === w.line ? " " : "\n") : "") + w.text)
       .join("");
   let request = "";
+  const maxTabs = 12; // crates/engine/src/layout.rs, MAX_TABS
   const tabs = signal<string[]>([]);
   const pinned = signal<Doc | undefined>(undefined),
     ratio = signal(0.7),
@@ -704,7 +705,7 @@ function App() {
     // restores draft text or the previous citation selection.
     const available = (id: string | null, kind: string) =>
       docs().find((d) => d.id === id && d.book === target.id && d.kind === kind);
-    tabs.set((layout.tabs ?? []).filter((id) => !!available(id, "note")).slice(0, 6));
+    tabs.set((layout.tabs ?? []).filter((id) => !!available(id, "note")).slice(0, maxTabs));
     const memo = available(layout.note, "note") ?? available(tabs()[0] ?? null, "note");
     let openedNote = false;
     if (memo) {
@@ -972,7 +973,7 @@ function App() {
     rendered.set(render);
     pinned.set(beside);
     if (v.content.kind === "note" && v.book === scope() && !tabs().includes(d.id)) {
-      tabs.set([...tabs().slice(-5), d.id]);
+      tabs.set([...tabs().slice(1 - maxTabs), d.id]);
     }
     if (beside) {
       range.set([]);
@@ -999,12 +1000,29 @@ function App() {
       rememberReader();
     });
   }
+  function canMoveTab(delta: -1 | 1) {
+    const open = visibleTabs();
+    const current = open.findIndex((d) => d.id === note()?.id);
+    return !busy() && current >= 0 && !!open[current + delta];
+  }
+  function moveTab(delta: -1 | 1) {
+    if (busy() || noteComposing) return;
+    const ids = visibleTabs().map((d) => d.id);
+    const index = ids.findIndex((id) => id === note()?.id);
+    const next = index + delta;
+    if (index < 0 || next < 0 || next >= ids.length) return;
+    // Reordering is metadata-only. Never reload the open note or touch a draft.
+    [ids[index], ids[next]] = [ids[next], ids[index]];
+    tabs.set(ids);
+    rememberReader();
+  }
   function removeTab(d: Doc) {
     if (!leave()) return;
     const remaining = tabs().filter((id) => id !== d.id);
     if (d.id === note()?.id) {
-      const next = remaining.map((id) => docs().find((v) => v.id === id && v.book === scope() && v.kind === "note"))
-        .find((v) => v !== undefined);
+      const open = visibleTabs();
+      const index = open.findIndex((v) => v.id === d.id);
+      const next = open[index + 1] ?? open[index - 1];
       if (!next) return;
       safe(async () => {
         await read(next, undefined, false, paired() ? pinned() : undefined);
@@ -1020,6 +1038,32 @@ function App() {
     const d = docs().find((v) => v.id === id && v.book === scope() && v.kind === "note");
     return d ? [d] : [];
   });
+  const tabStripWidth = signal(0);
+  function NoteTab(props: { doc: Doc }) {
+    let tab: ViewRef | undefined;
+    const active = () => props.doc.id === note()?.id;
+    effect(() => {
+      // Loading the paired PDF or resizing a pane changes the viewport without
+      // moving individual tabs. Keep the focused note visible in both cases.
+      if (active() && tabStripWidth() > 0) tab?.reveal({ animated: false });
+    });
+    return (
+      <View ref={tab} style={{ ...row, flexShrink: 0, gap: 0, borderRadius: 10,
+        backgroundColor: active() ? pale : "#f5f6fa" }}
+        onLayout={() => { if (active()) tab?.reveal({ animated: false }); }}>
+        <View role="button" accessibilityLabel={"切换：" + props.doc.title} tooltip={props.doc.title}
+          style={{ ...chip, paddingHorizontal: 10 }}
+          onPress={() => switchTab(props.doc)}>
+          <Icon name="file-text" color={active() ? violet : muted} />
+          <Text style={{ numberOfLines: 1, maxWidth: 142, fontSize: 14, color: ink }}>{props.doc.title}</Text>
+        </View>
+        <View role="button" accessibilityLabel={"关闭标签：" + props.doc.title} tooltip="关闭标签"
+          onPress={() => removeTab(props.doc)} style={{ ...chip, paddingHorizontal: 8 }}>
+          <Icon name="x" color={muted} />
+        </View>
+      </View>
+    );
+  }
   function open(d: Doc) {
     if (!leave()) return;
     if (d.kind === "book") change(d);
@@ -1068,7 +1112,33 @@ function App() {
       await refresh(true);
     });
   }
-  let preview: { digest: string; context: object; prompt: string; topic?: string } | undefined;
+  let preview: { request: string; selection: string; practice: boolean } | undefined;
+  const selectionKey = () => JSON.stringify([scope(), parent(), selected().map((d) => [d.id, d.rev])]);
+  async function showPreview(context: object, q: string, practiceTopic?: string) {
+    const selection = selectionKey();
+    const v = await api.preview(scope()!, context, q, practiceTopic);
+    const { instruction, evidence, note, topic, progress } = v.payload;
+    const detail = evidence ? [
+      ...evidence.sources.map((s) => s.title + " · v" + s.rev + " · 分段 " + s.part + "\n" + s.text),
+      ...evidence.memory.map((m) => m.name + "\n" + m.body),
+      ...evidence.turns.map((t) => t.user + "\n" + t.assistant),
+      ...(evidence.truncated ? ["仅发送以上对话记录"] : []),
+    ] : [
+      "主题 · " + topic,
+      progress ? "作答 " + progress.attempts + " 次 · 得分 " + progress.earned +
+        " · 连对 " + progress.streak + " 次 · 复习时间 " + new Date(progress.due * 1000).toLocaleString() +
+        "\n笔记本 " + progress.book : "无历史练习记录",
+      note,
+    ];
+    preview = { request: v.request, selection, practice: !!topic };
+    prompt.set(instruction);
+    response.set([
+      v.provider + " · " + v.model + "\n" + v.endpoint,
+      "仅限本次发送 · " + new Date(v.expires * 1000).toLocaleTimeString() + " 前有效 · 费用未知",
+      ...detail,
+    ].join("\n\n"));
+    mode.set("发送预览");
+  }
   function review(d: Draft, approve: boolean) {
     safe(async () => {
       await run({ op: "review_activity", draft: d.draft, approve });
@@ -1085,18 +1155,8 @@ function App() {
     }
     safe(async () => {
       const context = { global: false, sources: [{ id: source.id, rev: source.rev, part: 0 }] };
-      const v = await query<{ digest: string }>("context", { book: scope(), context });
-      const t = source.title;
       const q = question().trim() || "根据笔记与该主题的学习进度，生成一道有解析的练习题。";
-      preview = { digest: v.digest, context, prompt: q, topic: t };
-      prompt.set(q);
-      response.set(
-        "主题  ·  " +
-          t +
-          "\n将发送以下笔记全文和该主题当前的练习次数、得分、连续答对次数、复习时间及笔记本编号。\n\n" +
-          (await api.get(source.id)).content.text,
-      );
-      mode.set("发送预览");
+      await showPreview(context, q, source.title);
     });
   }
   function send(q = question()) {
@@ -1112,21 +1172,7 @@ function App() {
           global: false,
           parent: parent(),
         };
-        const v = await query<{
-          digest: string;
-          evidence: {
-            turns: { user: string; assistant: string }[];
-            sources: { title: string; text: string }[];
-          };
-        }>("context", { book: scope(), context });
-        preview = { digest: v.digest, context, prompt: q };
-        response.set(
-          [
-            ...v.evidence.sources.map((s) => s.title + "\n" + s.text),
-            ...v.evidence.turns.map((t) => t.user + "\n" + t.assistant),
-          ].join("\n\n"),
-        );
-        mode.set("发送预览");
+        await showPreview(context, q);
       } else {
         const list = await api.list(scope(), q.trim());
         const found = scope()
@@ -1140,9 +1186,13 @@ function App() {
   }
   function confirm() {
     safe(async () => {
-      const p = preview!;
-      const v = await api.ask(scope()!, p.context, p.digest, p.prompt, p.topic);
-      if (p.topic) {
+      if (!preview) throw Error("请重新预览后再确认");
+      const p = preview;
+      preview = undefined;
+      mode.set("新建对话");
+      if (selectionKey() !== p.selection) throw Error("资料选择或版本已改变，请重新预览");
+      const v = await api.ask(p.request);
+      if (p.practice) {
         await refresh();
         mode.set("");
         question.set("");
@@ -2025,17 +2075,22 @@ function App() {
             >
               <View style={{ flex: 1, padding: paired() ? 16 : 24, gap: paired() ? 12 : 18 }}>
                 <If when={note()?.kind === "note" && visibleTabs().length > 1 && !historyOpen()}>
-                  <View style={{ ...row, flexWrap: "wrap", gap: 4 }}>
-                    <Each of={visibleTabs()} key={(d) => d.id}>
-                      {(d) => (
-                        <View style={{ ...row, gap: 0, borderRadius: 10,
-                          backgroundColor: d().id === note()?.id ? pale : "#f5f6fa" }}>
-                          <Button icon="file-text" label={d().title} accessibleLabel={"切换：" + d().title} action={() => switchTab(d())} />
-                          <View role="button" accessibilityLabel={"关闭标签：" + d().title} tooltip="关闭标签"
-                            onPress={() => removeTab(d())}
-                            style={{ ...chip, paddingHorizontal: 8 }}>
-                            <Icon name="x" color={muted} />
-                          </View>
+                  <View style={{ ...row, gap: 4 }}>
+                    <Scroll horizontal testID="note-tabs" style={{ flex: 1, height: 44 }}
+                      onLayout={(e) => tabStripWidth.set(e.bounds.size.width)}>
+                      <View style={{ ...row, gap: 4 }}>
+                        <Each of={visibleTabs()} key={(d) => d.id}>
+                          {(d) => <NoteTab doc={d()} />}
+                        </Each>
+                      </View>
+                    </Scroll>
+                    <Each of={[-1, 1] as const} key={(dir) => dir}>
+                      {(dir) => (
+                        <View role="button" accessibilityLabel={dir() < 0 ? "左移标签" : "右移标签"}
+                          disabled={!canMoveTab(dir())} disabledStyle={{ opacity: 0.35 }}
+                          tooltip={dir() < 0 ? "左移标签" : "右移标签"} onPress={() => moveTab(dir())}
+                          style={{ ...chip, width: 32, paddingHorizontal: 0 }} hoverStyle={{ backgroundColor: pale }}>
+                          <Text style={{ color: muted, fontSize: 18 }}>{dir() < 0 ? "←" : "→"}</Text>
                         </View>
                       )}
                     </Each>

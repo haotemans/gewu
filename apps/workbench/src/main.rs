@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::{env, path::PathBuf};
 use tower_http::services::ServeDir;
 mod changes;
+#[cfg(feature = "ai")]
+mod outbound;
 mod sample;
 const HOST: &str = "127.0.0.1:8792";
 
@@ -20,6 +22,8 @@ struct App {
     path: PathBuf,
     demo: bool,
     model: Option<String>,
+    #[cfg(feature = "ai")]
+    previews: outbound::Previews,
 }
 fn client(headers: &HeaderMap) -> bool {
     let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
@@ -118,62 +122,10 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
         _ => Err("unknown operation".into()),
     }
 }
-#[cfg(feature = "ai")]
-async fn ask(app: App, body: Bytes) -> Result<Value> {
-    let model = app.model.ok_or("model disabled")?;
-    let input: Value = serde_json::from_slice(&body)?;
-    if input["allow_cloud"] != true {
-        return Err("confirmation required".into());
-    }
-    let mut e = Engine::open(app.path)?;
-    let book = serde_json::from_value(input["book"].clone())?;
-    let ctx: gewu_engine::Context = serde_json::from_value(input["context"].clone())?;
-    if ctx.global || ctx.sources.is_empty() {
-        return Err("choose notebook sources".into());
-    }
-    let source = ctx
-        .sources
-        .iter()
-        .find_map(|s| e.find_note(s.id).ok().flatten())
-        .ok_or("select a Markdown note")?;
-    if source.book != book {
-        return Err("invalid notebook".into());
-    }
-    let preview = e.query(Query::Context {
-        book,
-        context: ctx.clone(),
-    })?;
-    if preview["digest"] != input["digest"] {
-        return Err("stale preview".into());
-    }
-    let task = if let Some(topic) = input.get("topic").and_then(Value::as_str) {
-        // Practice sends a whole note, never silently expand a preview of a quote.
-        let Content::Note { text } = &source.content else {
-            return Err("expected note".into());
-        };
-        if ctx.sources.len() != 1
-            || ctx.parent.is_some()
-            || !ctx.memories.is_empty()
-            || preview["evidence"]["sources"][0]["text"].as_str() != Some(text)
-            || topic.trim().is_empty()
-        {
-            return Err("preview one complete note".into());
-        }
-        json!({"role":"practice","topic":topic})
-    } else {
-        json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
-    };
-    let job = serde_json::from_value(json!({
-        "request":Uuid::new_v4(),"source":source.id,"revision":source.rev,
-        "model":model,"provider":env::var("GEWU_PROVIDER").unwrap_or_else(|_|"openai".into()),
-        "allow_cloud":true,"prompt":input["prompt"],"task":task
-    }))?;
-    e.ask(job).await
-}
 type Reply = std::result::Result<Json<Value>, StatusCode>;
 async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body: Bytes) -> Reply {
     authorize(&app, &h)?;
-    if op == "layout" && !h.contains_key("x-gewu-session") {
+    if matches!(op.as_str(), "layout" | "preview" | "ask") && !h.contains_key("x-gewu-session") {
         return Err(StatusCode::PRECONDITION_FAILED);
     }
     if op == "changes" {
@@ -192,8 +144,13 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(feature = "ai")]
+        if op == "preview" {
+            return outbound::preview(&app, body);
+        }
+        #[cfg(feature = "ai")]
         if op == "ask" {
-            return tokio::runtime::Handle::current().block_on(ask(app, body));
+            let job = app.previews.confirm(body)?;
+            return tokio::runtime::Handle::current().block_on(Engine::open(app.path)?.ask(job));
         }
         local(app, &op, body)
     })
@@ -258,6 +215,8 @@ async fn main() -> Result<()> {
             path,
             demo,
             model,
+            #[cfg(feature = "ai")]
+            previews: Default::default(),
             feed,
         });
     if let Some(i) = args.iter().position(|v| v == "--web") {
@@ -313,6 +272,8 @@ mod tests {
             path: path.clone(),
             demo: true,
             model: None,
+            #[cfg(feature = "ai")]
+            previews: Default::default(),
         };
         sample::seed(&mut Engine::open(&path)?)?;
         let call = |op, body: Value| local(app.clone(), op, body.to_string().into());

@@ -61,6 +61,10 @@ fn main() -> Result<()> {
             | "work"
             | "enqueue"
             | "jobs"
+            | "job-steps"
+            | "pause"
+            | "resume"
+            | "retry-review"
             | "recover-jobs"
             | "reset"
             | "vectorize"
@@ -224,6 +228,23 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "ai")]
         ("jobs", []) => engine.jobs()?,
+        #[cfg(feature = "ai")]
+        ("job-steps", [id]) => engine.job_steps(id.parse()?)?,
+        #[cfg(feature = "ai")]
+        ("pause", [id]) => {
+            engine.pause_job(id.parse()?)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ai")]
+        ("resume", [id]) => {
+            engine.resume_job(id.parse()?)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ai")]
+        ("retry-review", [id, ack]) if ack == "--accept-possible-charge" => {
+            engine.retry_interrupted_review(id.parse()?)?;
+            return Ok(());
+        }
         ("recover-jobs", []) => serde_json::json!({"failed":engine.recover_jobs()?}),
         #[cfg(feature = "ai")]
         ("cancel", [id]) => {

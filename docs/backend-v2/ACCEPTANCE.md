@@ -8,3 +8,16 @@
 证据要标注配置、提交、测试命令和运行边界，模拟上游、真实上游、Linux、Windows、Web 各自列出。未复核的代码或测试不得计为 PASS。
 
 A07 首批：`cargo test --locked --workspace --all-features` 46 项通过（Linux）；新用例覆盖真实加密快照恢复、坏库拒绝、目标不覆盖及运行检查点隔离。部分恢复、真实网盘和 Windows 尚未验收。
+
+| ID | 功能 | 优先级 | 实现位置 | 测试证据 | 审查 | 状态 |
+|---|---|---|---|---|---|---|
+| R2-01 | 12 标签按本恢复、调序不丢草稿 | P0 | Engine layout / Workbench | 真实回环与 NSH | A05/A08 | REVIEWED |
+| R2-02 | 基于离线题级证据的学习路径 | P0 | Studio / Engine | CLI + 9,000 次合成作答末态 | A04/A08 | REVIEWED |
+| R2-03 | 四角色审阅、租约与检查点 | P0 | Agent / Engine | Rust 模拟、CLI、备份禁重放 | A06、主代理 | REVIEWED |
+| R2-04 | 可选 v3 进度与因果重放 | P0 | Progress / Studio | 三设备回环、原文隔离 | A02、主代理 | TESTED |
+| R2-05 | 段落命中与失效检查 | P1 | Storage / Engine | Rust + CLI / Poppler | A01/A08 | REVIEWED |
+| R2-06 | 工作台一次性外发确认 | P0 | Workbench / Engine / Provider | Rust 模拟、NSH、回环拒绝 | A03、主代理 | REVIEWED |
+| R2-07 | 加密备份恢复前深度验证 | P1 | Backup / Storage | 坏库回归、正常原件校验 | A04/A08 | REVIEWED |
+| R2-08 | 按提交运行 CI 与混合检索 | P0 | Actions / scripts | push 与 PR 已触发，NSH 成功 | 主代理 | TESTED |
+
+首批集成 Linux：Rust 全功能 65 项、Native Shell 14 项、TypeScript 和全功能 Clippy 通过。各条测试可能重叠，不相加。真实供应商与 Windows/Web GUI 不在这些证据范围。

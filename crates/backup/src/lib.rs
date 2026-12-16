@@ -38,6 +38,10 @@ fn sanitize(copy: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS editor_drafts;
          DROP TABLE IF EXISTS agent_steps;
          UPDATE jobs SET state='failed',lease=NULL WHERE state IN ('queued','running','paused');
+         UPDATE jobs SET state='cancelled',lease=NULL
+           WHERE state='failed' AND CASE WHEN json_valid(body) THEN
+             json_extract(body,'$.task.role')='dialogue' AND json_extract(body,'$.task.review')=1
+             ELSE 0 END;
          DELETE FROM vault_base;",
     )?;
     Ok(())

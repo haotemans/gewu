@@ -87,8 +87,9 @@ fn valid_archived_file_round_trips_without_checkpoints_or_job_resumption() -> Re
     let db = fixture(&dir.join("original"))?;
     db.execute_batch(
         "INSERT INTO jobs(id,body,state,lease) VALUES('job','{}','paused','lease');
-        CREATE TABLE agent_steps(job TEXT REFERENCES jobs(id), private TEXT);
-        INSERT INTO agent_steps VALUES('job','private-step-sentinel');",
+        INSERT INTO jobs(id,body,state,lease) VALUES('review','{\"task\":{\"role\":\"dialogue\",\"review\":true}}','failed',NULL);
+        INSERT INTO agent_steps(job,attempt,step,input_hash,state,output)
+          VALUES('job',1,'synthetic','fixture','done','private-step-sentinel');",
     )?;
     let archive = dir.join("backup.gewu");
     backup(&db, &archive, PASSWORD)?;
@@ -112,14 +113,16 @@ fn valid_archived_file_round_trips_without_checkpoints_or_job_resumption() -> Re
         let mut data = Vec::new();
         files::export(&copy, &digest, &mut data)?;
         assert_eq!(data, ORIGINAL);
-        assert!(
-            !copy
-                .prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_steps'")?
-                .exists([])?
-        );
+        assert!(!copy.prepare("SELECT 1 FROM agent_steps")?.exists([])?);
         assert!(
             copy.prepare("SELECT 1 FROM jobs WHERE state='failed' AND lease IS NULL")?
                 .exists([])?
+        );
+        assert!(
+            copy.prepare(
+                "SELECT 1 FROM jobs WHERE id='review' AND state='cancelled' AND lease IS NULL"
+            )?
+            .exists([])?
         );
     }
     let existing = dir.join("existing");

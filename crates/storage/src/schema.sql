@@ -26,6 +26,14 @@ CREATE INDEX IF NOT EXISTS by_quiz ON answers(quiz);
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY,body TEXT NOT NULL,state TEXT NOT NULL,lease TEXT,created INTEGER DEFAULT(unixepoch())
 );
+-- Local review checkpoints. Snapshots omit this table, like editor_drafts.
+CREATE TABLE IF NOT EXISTS agent_steps(
+ job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+ attempt INTEGER NOT NULL, step TEXT NOT NULL, input_hash TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('running','done','uncertain')),
+ output TEXT, started INTEGER NOT NULL DEFAULT(unixepoch()), ended INTEGER,
+ PRIMARY KEY(job,attempt)
+) WITHOUT ROWID;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(id UNINDEXED,title,body,tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS index_new AFTER INSERT ON heads BEGIN

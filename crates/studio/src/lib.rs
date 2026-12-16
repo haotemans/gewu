@@ -71,9 +71,20 @@ pub fn progress(db: &Connection, book: Option<Uuid>) -> Result<Value> {
         WHERE position=1 AND correct=0
         ORDER BY format_order,recent_at DESC,tie DESC",
     )?;
-    let review = stmt
+    let mut review = stmt
         .query_map([&scope], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Preserve legacy local order. Only v3 metadata can resolve a synced
+    // question; a v1/v2 score alone never implies which exercise was answered.
+    let mut statuses = gewu_storage::review_status(db, scope.as_deref())?
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    review.retain(|question| statuses.remove(question).unwrap_or(true));
+    review.extend(
+        statuses
+            .into_iter()
+            .filter_map(|(id, wrong)| wrong.then_some(id)),
+    );
     Ok(json!({"attempts":count,"earned":earned,"possible":possible,"review":review}))
 }
 pub fn answer(
@@ -112,6 +123,7 @@ pub fn answer(
         "INSERT INTO attempts(book,id,earned,possible) VALUES(?,?,?,1)",
         params![d.book.to_string(), key.to_string(), correct],
     )?;
+    gewu_storage::track_question(db, &d.book.to_string(), &key.to_string(), &quiz.to_string())?;
     let latest = document(db, source, None)?;
     let stale = latest.archived || latest.book != d.book || latest.rev != source_rev;
     if !stale {

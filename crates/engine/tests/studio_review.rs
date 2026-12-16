@@ -164,3 +164,32 @@ fn progress_keeps_legacy_quiz_ids_alongside_studio_exercises() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn progress_only_sync_uses_studio_ids_without_question_or_answer_text() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("workspace.db");
+    let mut engine = Engine::open(&path)?;
+    let (book, source) = notebook(&mut engine, "私有资料")?;
+    let activity = exercise(&mut engine, source)?;
+    engine.run(submit(activity, Uuid::new_v4(), "我的私有回答"))?;
+    let mut history = gewu_progress::History::open(&path)?;
+    assert_eq!(history.review(book)?, [activity]);
+    let id = Uuid::new_v4();
+    history.record_question(book, activity, id, true)?;
+    history.record_question(book, activity, id, true)?;
+    assert_eq!(
+        engine.query(Query::Progress { book: Some(book) })?,
+        json!({"attempts":2,"earned":1,"possible":2,"review":[]})
+    );
+    let db = rusqlite::Connection::open(&path)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM responses", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM skills_log", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}

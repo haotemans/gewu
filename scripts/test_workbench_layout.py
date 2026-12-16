@@ -181,6 +181,10 @@ def verify(args, root):
     alternate = fresh()
     apply(op="create", id=alternate, book=book_a, title="A2",
           content={"kind": "note", "text": NOTE_TEXT})
+    more = [fresh() for _ in range(11)]
+    for i, identifier in enumerate(more, 3):
+        apply(op="create", id=identifier, book=book_a, title=f"A{i}",
+              content={"kind": "note", "text": NOTE_TEXT})
     source = root / "paper.pdf"
     make_pdf(source)
     doc = run("import", fresh(), pdf, book_a, source.name, source)
@@ -227,6 +231,25 @@ def verify(args, root):
         layout_save(session, book_a, tab_layout, window="older", expected=0)
         assert layout_get(session, window="tabs") == saved_tabs
 
+        # An existing six-tab profile needs no migration; use the same generation
+        # to expand and then reorder it. Invalid extensions must be atomic.
+        ids = [alternate, *more[:-1], note_a]
+        six = [*ids[:5], note_a]
+        legacy = layout_save(session, book_a, {**a, "tabs": six}, window="six", expected=0)
+        initial = layout_save(session, book_a, {**a, "tabs": six}, window="wide", expected=0)
+        full = layout_save(session, book_a, {**a, "tabs": ids}, window="wide",
+                           expected=initial["generation"])
+        moved = [*ids[:-2], note_a, ids[-2]]
+        wide = layout_save(session, book_a, {**a, "tabs": moved}, window="wide",
+                           expected=full["generation"])
+        for invalid in ([*moved, more[-1]], [*moved[:-1], note_b], [*moved[:-1], pdf],
+                        [*moved[:-1], note_a], [*moved[:-2], more[-1]]):
+            layout_save(session, book_a, {**a, "tabs": invalid}, window="wide",
+                        expected=wide["generation"], status=409)
+        layout_save(session, book_a, full["layout"], window="wide",
+                    expected=full["generation"], status=409)
+        assert layout_get(session, window="wide") == wide
+
         saved_a = layout_get(session, book=book_a)
         saved_b = layout_get(session, book=book_b)
         saved_secondary = layout_get(session, window="secondary")
@@ -262,7 +285,12 @@ def verify(args, root):
 
         assert layout_get(second_session, window="tabs") == saved_tabs
         assert layout_get(second_session, window="older")["layout"] == a
+        assert layout_get(second_session, window="six") == legacy
+        assert layout_get(second_session, window="wide") == wide
         apply(op="archive", id=note_a, rev=1, archived=True)
+        assert layout_get(second_session, window="wide")["layout"] == {
+            **a, "note": alternate, "tabs": [identifier for identifier in moved if identifier != note_a]
+        }
         assert layout_get(second_session, window="tabs")["layout"] == {**a, "note": alternate}
         apply(op="archive", id=note_a, rev=2, archived=False)
         apply(op="archive", id=pdf, rev=doc["rev"], archived=True)
@@ -279,7 +307,7 @@ def verify(args, root):
         assert isolated["layout"] is None, isolated
         assert layout_get(independent_session)["book"] is None
     print("PASS layout: session, stale write, notebook/window/profile isolation, restart, "
-          "active tab fallback, notebook isolation, old-host layout compatibility, unchanged document events", flush=True)
+          "six/twelve tabs, reorder, overflow rejection, active fallback, old-host compatibility, unchanged events", flush=True)
 
     if args.backup:
         run("backup", backup)

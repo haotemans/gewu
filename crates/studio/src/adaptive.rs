@@ -269,6 +269,7 @@ pub fn submit(db: &Connection, key: Uuid, id: Uuid, reply: Value) -> Result<Valu
         "INSERT INTO attempts VALUES(?,?,?,1)",
         params![book, key.to_string(), correct],
     )?;
+    gewu_storage::track_question(db, &book, &key.to_string(), &id.to_string())?;
     let progress = track(db, key, &book, &a.topic, correct)?;
     Ok(
         json!({"activity":id,"correct":correct,"answer":answer,"explanation":a.explanation,"progress":progress}),

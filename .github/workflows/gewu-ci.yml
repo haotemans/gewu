@@ -77,7 +77,7 @@ jobs:
               > "evidence/search-$count.json"
           done
           tar czf "GEWU-Linux-$GITHUB_SHA.tar.gz" LICENSE README.md -C target/release \
-            gewu-engine gewu-progress gewu-progress-server gewu-workbench gewu-citation
+            gewu-engine gewu-progress gewu-progress-server gewu-server gewu-workbench gewu-citation
           sha256sum GEWU-Linux-*.tar.gz target/release/gewu-engine > evidence/sha256.txt
       - name: Optional stress tests
         if: github.event_name == 'workflow_dispatch' && inputs.large

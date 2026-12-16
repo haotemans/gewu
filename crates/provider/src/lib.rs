@@ -43,6 +43,16 @@ pub enum Vendor {
     Deepseek,
 }
 
+impl Vendor {
+    /// The public destination used by both the local approval preview and the transport.
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Self::Openai => "https://api.openai.com/v1/chat/completions",
+            Self::Deepseek => "https://api.deepseek.com/chat/completions",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -88,6 +98,13 @@ pub enum ChatEvent {
     Incomplete,
 }
 
+impl Chat {
+    /// The exact JSON body, without authentication headers.
+    pub fn body(&self) -> Value {
+        json!({"model":self.model,"messages":self.messages,"stream":true})
+    }
+}
+
 impl ChatClient {
     /// Only provider credentials are read here. No listener or local API token is needed.
     pub fn from_env() -> Result<Self, reqwest::Error> {
@@ -114,8 +131,8 @@ impl ChatClient {
                 .read_timeout(Duration::from_secs(120))
                 .timeout(Duration::from_secs(600))
                 .build()?,
-            openai: Provider::new("https://api.openai.com/v1/chat/completions", openai),
-            deepseek: Provider::new("https://api.deepseek.com/chat/completions", deepseek),
+            openai: Provider::new(Vendor::Openai.endpoint(), openai),
+            deepseek: Provider::new(Vendor::Deepseek.endpoint(), deepseek),
         })
     }
 
@@ -149,7 +166,7 @@ impl ChatClient {
             .http
             .post(provider.url.as_str())
             .bearer_auth(key)
-            .json(&json!({"model":input.model,"messages":input.messages,"stream":true}))
+            .json(&input.body())
             .send()
             .await
             .map_err(|e| {

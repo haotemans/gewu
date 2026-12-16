@@ -4,7 +4,8 @@ use rusqlite::{OpenFlags, TransactionBehavior};
 use std::{fs, path::PathBuf, time::Duration};
 
 const APP_ID: i64 = 0x4745_574c; // GEWL, separate from the workspace database
-const MAX_TABS: usize = 6;
+// Only IDs are persisted. Keep in sync with the Workbench tab strip.
+const MAX_TABS: usize = 12;
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
 
 #[derive(Debug, Deserialize)]
@@ -175,10 +176,12 @@ fn is_book(db: &Connection, id: Uuid) -> Result<bool> {
 }
 
 fn is_note(db: &Connection, book: Uuid, id: Uuid) -> Result<bool> {
-    Ok(
-        active(db, id)?
-            .is_some_and(|d| d.book == book && matches!(d.content, Content::Note { .. })),
-    )
+    // A tab reorder must not read every Markdown body into the application.
+    let mut check = db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM heads h JOIN versions v ON v.id=h.id AND v.rev=h.rev
+         WHERE h.id=? AND h.book=? AND h.archived=0 AND json_extract(v.data,'$.content.kind')='note')",
+    )?;
+    Ok(check.query_row(params![id.to_string(), book.to_string()], |r| r.get(0))?)
 }
 
 fn usable(db: &Connection, book: Uuid, layout: &ReadingLayout) -> Result<(bool, bool)> {
@@ -244,7 +247,9 @@ impl Engine {
                         let (note, pdf) = usable(&domain, book, l)?;
                         let mut tabs = Vec::new();
                         for id in l.tabs.iter().take(MAX_TABS).copied() {
-                            if !tabs.contains(&id) && is_note(&domain, book, id)? {
+                            if !tabs.contains(&id)
+                                && ((note && l.note == Some(id)) || is_note(&domain, book, id)?)
+                            {
                                 tabs.push(id);
                             }
                         }
@@ -287,7 +292,9 @@ impl Engine {
                         }
                         let mut unique = std::collections::HashSet::new();
                         for id in &l.tabs {
-                            if !unique.insert(*id) || !is_note(&domain, *book, *id)? {
+                            if !unique.insert(*id)
+                                || (l.note != Some(*id) && !is_note(&domain, *book, *id)?)
+                            {
                                 return Err("unavailable or duplicate note tab".into());
                             }
                         }

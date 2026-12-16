@@ -14,6 +14,25 @@ export type Activity = {
   attempts: number;
 };
 export type Progress = { attempts: number; earned: number; possible: number };
+export type OutboundPreview = {
+  request: string;
+  provider: string;
+  model: string;
+  endpoint: string;
+  expires: number;
+  payload: {
+    instruction: string;
+    note?: string;
+    topic?: string;
+    progress?: { attempts: number; earned: number; streak: number; due: number; book: string } | null;
+    evidence?: {
+      turns: { user: string; assistant: string }[];
+      sources: { title: string; text: string; rev: number; part: number }[];
+      memory: { name: string; body: string }[];
+      truncated: boolean;
+    };
+  };
+};
 export type Config = { model: string | null; demo: boolean; session: string };
 export type Recovery = {
   slot: string;
@@ -137,8 +156,10 @@ export const api = {
   },
   import: (book: string, file: File) =>
     post<{ indexed: boolean }>("import/" + book + "/" + encodeURIComponent(file.name), {}, file),
-  ask: (book: string, context: object, digest: string, prompt: string, topic?: string) =>
-    post<{ id: string; draft?: string }>("ask", { allow_cloud: true, book, context, digest, prompt, topic }),
+  preview: (book: string, context: object, prompt: string, topic?: string) =>
+    post<OutboundPreview>("preview", { book, context, prompt, topic }),
+  ask: (request: string) =>
+    post<{ id: string; draft?: string }>("ask", { allow_cloud: true, request }),
 };
 
 export type Draft = {

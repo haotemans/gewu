@@ -23,6 +23,17 @@ pub enum Query {
     Graph {
         book: Uuid,
     },
+    PassageHits {
+        book: Uuid,
+        text: String,
+        after: Option<(Uuid, usize)>,
+    },
+    CheckPassage {
+        book: Uuid,
+        source: Selection,
+        start: usize,
+        part_sha256: String,
+    },
     Literature {
         book: Option<Uuid>,
         #[serde(default)]
@@ -146,6 +157,26 @@ impl Engine {
             Graph { book } => {
                 active_book(db, book)?;
                 gewu_storage::views::graph(db, book)?
+            }
+            PassageHits { book, text, after } => {
+                active_book(db, book)?;
+                gewu_storage::views::passage_hits(db, book, &text, after)?
+            }
+            CheckPassage {
+                book,
+                source,
+                start,
+                part_sha256,
+            } => {
+                active_book(db, book)?;
+                gewu_storage::views::check_passage(
+                    db,
+                    book,
+                    (source.id, source.rev, source.part),
+                    start,
+                    source.quote.as_deref().ok_or("missing quote")?,
+                    &part_sha256,
+                )?
             }
             Literature { book, text, offset } => {
                 gewu_storage::views::literature(db, book, text, offset)?

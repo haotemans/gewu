@@ -38,34 +38,85 @@ impl History {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for item in items {
-            if Uuid::parse_str(&item.id)?.to_string() != item.id
-                || item.possible == 0
-                || item.earned > item.possible
-            {
-                return Err("invalid attempt".into());
-            }
-            let prior = tx
-                .query_row(
-                    "SELECT earned,possible FROM attempts WHERE book=? AND id=?",
-                    params![book, item.id],
-                    |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
-                )
-                .optional()?;
-            match prior {
-                Some(pair) if pair != (item.earned, item.possible) => {
-                    return Err("conflicting scores for the same attempt".into());
-                }
-                Some(_) => {}
-                None => {
-                    tx.execute(
-                        "INSERT INTO attempts VALUES(?,?,?,?)",
-                        params![book, item.id, item.earned, item.possible],
-                    )?;
-                }
-            }
+            Self::insert_score(&tx, &book, item)?;
         }
         tx.commit()?;
         Ok(())
+    }
+    fn insert_score(tx: &Connection, book: &str, item: &Attempt) -> Result<bool> {
+        if Uuid::parse_str(&item.id)?.to_string() != item.id
+            || item.possible == 0
+            || item.earned > item.possible
+        {
+            return Err("invalid attempt".into());
+        }
+        let prior = tx
+            .query_row(
+                "SELECT earned,possible FROM attempts WHERE book=? AND id=?",
+                params![book, item.id],
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
+            )
+            .optional()?;
+        match prior {
+            Some(pair) if pair != (item.earned, item.possible) => {
+                return Err("conflicting scores for the same attempt".into());
+            }
+            Some(_) => return Ok(false),
+            None => {
+                tx.execute(
+                    "INSERT INTO attempts VALUES(?,?,?,?)",
+                    params![book, item.id, item.earned, item.possible],
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Score a locally graded question. Retry the same logical action with
+    /// the same request ID. Never infer an answer from the score.
+    pub fn record_question(
+        &mut self,
+        book: Uuid,
+        question: Uuid,
+        request: Uuid,
+        correct: bool,
+    ) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let book = book.to_string();
+        let question = question.to_string();
+        let id = request.to_string();
+        let inserted = Self::insert_score(
+            &tx,
+            &book,
+            &Attempt {
+                id: id.clone(),
+                earned: correct.into(),
+                possible: 1,
+            },
+        )?;
+        if inserted {
+            gewu_storage::track_question(&tx, &book, &id, &question)?;
+        } else if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM progress_questions WHERE book=? AND id=? AND question=?)",
+            params![book, id, question],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err("event already used for a different attempt".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Review IDs only. The device must already have the corresponding
+    /// questions or ask the user for separate permission to acquire them.
+    pub fn review(&self, book: Uuid) -> Result<Vec<Uuid>> {
+        gewu_storage::review_status(&self.0, Some(&book.to_string()))?
+            .into_iter()
+            .filter(|(_, wrong)| *wrong)
+            .map(|(id, _)| Ok(id.parse()?))
+            .collect()
     }
 
     pub fn summary(&self, book: Option<Uuid>) -> Result<Summary> {
@@ -84,6 +135,8 @@ impl History {
     }
 }
 
+#[cfg(any(feature = "sync", feature = "server"))]
+pub mod v3;
 #[cfg(any(feature = "sync", feature = "server"))]
 pub mod transfer {
     use super::*;
@@ -172,6 +225,9 @@ pub mod transfer {
                 .timeout(std::time::Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?;
+            if endpoint.path().ends_with("/v3/progress") {
+                return self.sync_questions(book, client, endpoint, token).await;
+            }
             let buckets = if endpoint.path().ends_with("/v2/progress") {
                 let mut manifest = endpoint.clone();
                 manifest.set_path(&format!("{}/manifest", endpoint.path()));
@@ -293,6 +349,48 @@ mod tests {
         assert!(h.merge(b, &[attempt(2), a]).is_err());
         assert!(h.merge(b, &[attempt(11)]).is_err());
         assert_eq!(h.summary(None)?.earned, 4);
+        Ok(())
+    }
+    #[test]
+    fn legacy_scores_survive_reopen_and_replay() -> Result<()> {
+        let book = Uuid::new_v4();
+        let path = std::env::temp_dir().join(format!("gewu-legacy-{book}.sqlite"));
+        let original = attempt(2);
+        {
+            let db = Connection::open(&path)?;
+            db.execute_batch("CREATE TABLE attempts(
+                book TEXT NOT NULL,id TEXT NOT NULL,earned INTEGER NOT NULL,possible INTEGER NOT NULL,
+                PRIMARY KEY(book,id)) WITHOUT ROWID; PRAGMA user_version=2;")?;
+            db.execute(
+                "INSERT INTO attempts VALUES(?,?,2,10)",
+                params![book.to_string(), original.id],
+            )?;
+        }
+        let question = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        {
+            let mut h = History::open(&path)?;
+            h.merge(book, &[original])?;
+            assert_eq!(h.summary(None)?.earned, 2);
+            assert!(h.review(book)?.is_empty());
+            h.record_question(book, question, request, false)?;
+        }
+        {
+            let mut h = History::open(&path)?;
+            h.record_question(book, question, request, false)?;
+            assert!(h.record_question(book, question, request, true).is_err());
+            assert!(
+                h.record_question(book, Uuid::new_v4(), request, false)
+                    .is_err()
+            );
+            assert_eq!(h.summary(None)?.attempts, 2);
+            assert_eq!(h.review(book)?, [question]);
+            assert_eq!(
+                h.0.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                2
+            );
+        }
+        std::fs::remove_file(path)?;
         Ok(())
     }
 }

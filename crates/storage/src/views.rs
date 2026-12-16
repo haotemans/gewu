@@ -122,3 +122,6 @@ pub fn headers(db: &Connection, book: Option<Uuid>, archived: bool) -> Result<Va
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
+
+mod passages;
+pub use passages::{check_passage, passage_hits};
