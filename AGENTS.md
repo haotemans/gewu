@@ -34,7 +34,7 @@ gh run watch <RUN_ID> --exit-status
 
 ### 第三步：下载 Windows 产物（含单文件 `GEWU.exe`）回 `dist/`
 `windows` job 成功后，会上传与当前提交 SHA 绑定的两份 Windows Artifact（均保留 7 天，同时上传 `windows-build-evidence-<FULL_SHA>` 日志，保留 14 天）：
-- **单文件完整版**：`GEWU-Windows-x64-<FULL_SHA>.exe`（无控制台黑框、内嵌格物图标、Rust 后端与 NSH 前端一体，任意位置直接双击运行）
+- **单文件完整版**：Artifact 名 `GEWU-Windows-x64-standalone-<FULL_SHA>`，内含 `GEWU-Windows-x64-<FULL_SHA>.exe`（无控制台黑框、内嵌格物图标、Rust 后端与 NSH 前端一体，任意位置直接双击运行）
 - **便携 ZIP 版**（含 Web 入口）：`GEWU-Windows-x64-<FULL_SHA>.zip`
 
 使用 `gh` 将对应本次提交的单文件 `GEWU.exe` 拉回本地 `dist/`：
@@ -44,7 +44,7 @@ $sha = git rev-parse HEAD
 $runId = (gh run list --workflow gewu-ci.yml --commit $sha --json databaseId,status,conclusion --jq '.[0].databaseId')
 
 New-Item -ItemType Directory -Force dist | Out-Null
-gh run download $runId -n "GEWU-Windows-x64-$sha.exe" -D dist
+gh run download $runId -n "GEWU-Windows-x64-standalone-$sha" -D dist
 Move-Item -Force "dist\GEWU-Windows-x64-$sha.exe" "dist\GEWU.exe"
 
 # 核对单文件可执行程序已就位

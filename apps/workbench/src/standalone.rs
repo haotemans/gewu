@@ -60,11 +60,7 @@ fn extract_bundle_to(payload: &[u8], digest: &[u8; 32], cache_root: &Path) -> Re
     }
 
     fs::create_dir_all(cache_root)?;
-    let staging = cache_root.join(format!(
-        "{}.tmp-{}",
-        hex_prefix(digest),
-        std::process::id()
-    ));
+    let staging = cache_root.join(format!("{}.tmp-{}", hex_prefix(digest), std::process::id()));
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -133,9 +129,18 @@ fn data_dir() -> PathBuf {
 fn show_error_dialog(message: &str) {
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, flags: u32) -> i32;
+        fn MessageBoxW(
+            hwnd: *mut core::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            flags: u32,
+        ) -> i32;
     }
-    let to_wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let to_wide = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
     let text = to_wide(message);
     let title = to_wide("格物 GEWU");
     // SAFETY: `text` and `title` are valid NUL-terminated UTF-16 buffers alive for the duration of the call.
@@ -153,7 +158,10 @@ async fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
     let extract_only = args.iter().any(|a| a == "--extract-only");
-    let custom_db = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+    let custom_db = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(PathBuf::from);
 
     let exe_path = env::current_exe()?;
     let (payload, digest) = read_verified_bundle(&exe_path)?;

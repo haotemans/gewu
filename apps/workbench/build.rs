@@ -56,6 +56,9 @@ fn main() {
         && ok.success()
         && res_path.is_file()
     {
-        println!("cargo:rustc-link-arg-bin=gewu-standalone={}", res_path.display());
+        println!(
+            "cargo:rustc-link-arg-bin=gewu-standalone={}",
+            res_path.display()
+        );
     }
 }
