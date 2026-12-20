@@ -738,6 +738,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tower-http",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

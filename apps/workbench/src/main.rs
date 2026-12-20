@@ -2,8 +2,7 @@ use gewu_engine::Result;
 use gewu_workbench::{ServeOptions, serve_workbench};
 use std::{env, path::PathBuf};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let path = PathBuf::from(
         args.first()
@@ -22,11 +21,11 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    serve_workbench(ServeOptions {
+    let options = ServeOptions {
         path,
         demo,
         desktop_ui,
         web_dir,
-    })
-    .await
+    };
+    gewu_workbench::launch(desktop, serve_workbench(options))
 }

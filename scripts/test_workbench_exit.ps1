@@ -3,6 +3,17 @@
 param([string]$Exe = "$PSScriptRoot\..\dist\GEWU.exe")
 $ErrorActionPreference = 'Stop'
 
+if (!('GewuWindowTest' -as [type])) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class GewuWindowTest {
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+}
+'@
+}
+
 function Test-WorkbenchListener {
     [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
         Where-Object { $_.Port -eq 8792 }
@@ -26,6 +37,26 @@ try {
             if (!$ui -or $ui.MainWindowHandle -eq 0) { throw 'No visible workbench window.' }
             Start-Sleep -Seconds 1
             if (!(Test-WorkbenchListener)) { throw 'Missing workbench listener.' }
+            $window = $ui.MainWindowHandle
+            if ($cycle -eq 2) {
+                $null = [GewuWindowTest]::ShowWindowAsync($window, 6) # SW_MINIMIZE
+                Start-Sleep -Milliseconds 300
+                if (![GewuWindowTest]::IsIconic($window)) { throw 'Window did not minimize.' }
+            }
+            $unused = Join-Path $sandbox.FullName 'second.sqlite'
+            $second = Start-Process -FilePath $Exe -ArgumentList "`"$unused`"" -PassThru -Environment @{ LOCALAPPDATA = $sandbox.FullName }
+            try {
+                if (!$second.WaitForExit(5000) -or $second.ExitCode -ne 0) { throw 'Second launch did not forward.' }
+            } finally {
+                if (!$second.HasExited) { $second.Kill($true); $second.WaitForExit() }
+            }
+            Start-Sleep -Milliseconds 300
+            $ui.Refresh()
+            if ($app.HasExited -or $ui.HasExited -or $ui.MainWindowHandle -ne $window -or [GewuWindowTest]::IsIconic($window)) {
+                throw 'Original UI was replaced or left minimized.'
+            }
+            if (Test-Path -LiteralPath $unused) { throw 'Second launch opened another workspace.' }
+            Write-Output "Original window $window reused by second launch."
             $timer = [Diagnostics.Stopwatch]::StartNew()
             if (!$ui.CloseMainWindow()) { throw 'Could not send WM_CLOSE.' }
             if (!$ui.WaitForExit(5000)) { throw 'UI still running after WM_CLOSE.' }

@@ -154,10 +154,8 @@ fn show_error_dialog(message: &str) {
     eprintln!("GEWU: {message}");
 }
 
-async fn run() -> Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+async fn run(args: Vec<String>, extract_only: bool) -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
-    let extract_only = args.iter().any(|a| a == "--extract-only");
     let custom_db = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -197,12 +195,13 @@ async fn run() -> Result<()> {
     .await
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(err) = run().await {
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let extract_only = args.iter().any(|a| a == "--extract-only");
+    if let Err(err) = gewu_workbench::launch(!extract_only, run(args, extract_only)) {
         let raw = err.to_string();
         let friendly = if raw.contains("10048") || raw.contains("Address already in use") {
-            "格物已在运行中（本机 8792 端口已被占用）。\n请切换到已打开的格物窗口，或先关闭旧窗口再重新启动。".to_string()
+            "本机 8792 端口已被占用，请先关闭占用该端口的服务。".to_string()
         } else {
             format!("格物启动失败：\n{raw}")
         };

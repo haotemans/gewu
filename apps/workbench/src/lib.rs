@@ -14,12 +14,31 @@ use std::path::PathBuf;
 use tower_http::services::ServeDir;
 
 mod changes;
+#[cfg(windows)]
+mod instance;
 #[cfg(feature = "ai")]
 mod outbound;
 mod research_publication;
 mod sample;
 
 pub const HOST: &str = "127.0.0.1:8792";
+
+/// Decide whether to start a desktop host before creating worker threads,
+/// extracting the bundle or accessing a workspace.
+pub fn launch(desktop: bool, run: impl Future<Output = Result<()>>) -> Result<()> {
+    #[cfg(windows)]
+    let _instance = if desktop {
+        let Some(handle) = instance::claim_or_activate()? else {
+            return Ok(());
+        };
+        Some(handle)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let _ = desktop;
+    tokio::runtime::Runtime::new()?.block_on(run)
+}
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {

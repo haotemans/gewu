@@ -2,6 +2,7 @@
   "name": "GEWU",
   "id": "io.github.haotemans.gewu",
   "version": "0.1.0",
+  "singleInstance": true,
   "build": 1,
   "icon": "./assets/gewu.png",
   "appearance": "light",
