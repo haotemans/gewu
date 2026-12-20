@@ -3,7 +3,8 @@
   "id": "io.github.haotemans.gewu",
   "version": "0.1.0",
   "build": 1,
+  "icon": "./assets/gewu.png",
   "appearance": "light",
-  "window": { "title": "工作空间" },
+  "window": { "title": "格物 · 工作空间" },
   "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true }
 }

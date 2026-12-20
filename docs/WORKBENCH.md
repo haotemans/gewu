@@ -65,7 +65,7 @@ Web 入口启动后，保持终端打开，用浏览器访问 http://127.0.0.1:8
 
 ## 源码构建
 
-使用 Rust 2024、Python 3 和 Longbridge Native Shell 0.9.0，安装对应的 web、windows 目标组件。在仓库根目录执行以下命令可测试和运行本地 Web 版。
+使用 Rust 2024、Python 3 和 Longbridge Native Shell 0.10.1，安装对应的 web、windows 目标组件。在仓库根目录执行以下命令可测试和运行本地 Web 版。
 
 ```sh
 cargo test --locked -p gewu-workbench --all-features

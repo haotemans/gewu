@@ -2,18 +2,23 @@ import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Icon } from "./Art";
 import { researchPublication, SessionChanged, type PublishedResearchSources, type ResearchCursor,
   type ResearchPreview, type ResearchReceipt, type ResearchSourcePin, type ReviewedChat } from "./sdk";
+import { tokens } from "./theme";
 
-const ink = "#202437", dim = "#72788d", accent = "#655bdc", tint = "#f0efff";
+const ink = tokens.ink, dim = tokens.secondary, accent = tokens.mistBlueText, tint = tokens.mistBlueSoft;
 const subdued = { fontSize: 12, color: dim };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 
 function Action(p: { label: string; icon: string; primary?: boolean; disabled?: boolean; action: () => void }) {
   return <View role="button" disabled={!!p.disabled} disabledStyle={{ opacity: 0.45 }}
     onPress={p.action} style={{ ...row, alignSelf: "flex-start",
-    height: 34, borderRadius: 8, paddingHorizontal: 10, backgroundColor: p.primary ? accent : tint }}
-    hoverStyle={{ opacity: 0.86 }}>
+    height: 34, borderRadius: 999, paddingHorizontal: 12,
+    backgroundColor: p.primary ? tokens.mistBlue : tint,
+    backgroundImage: p.primary ? tokens.brandGradient : undefined,
+    borderWidth: p.primary ? 0 : 1,
+    borderColor: tokens.mistBlueBorder }}
+    hoverStyle={{ opacity: 0.88 }}>
     <Icon name={p.icon} size={15} color={p.primary ? "#fff" : accent} />
-    <Text style={{ fontSize: 13, color: p.primary ? "#fff" : ink }}>{p.label}</Text>
+    <Text style={{ fontSize: 13, fontWeight: 550, color: p.primary ? "#fff" : accent }}>{p.label}</Text>
   </View>;
 }
 
@@ -186,7 +191,7 @@ export function ResearchPublication(p: {
     </If>
     <If when={!!preview()}>
       <Text style={{ fontSize: 17, fontWeight: 650, color: ink }}>{preview()?.note.title}</Text>
-      <View style={{ padding: 12, borderRadius: 8, backgroundColor: "#f7f7fb" }}>
+      <View style={{ padding: 14, borderRadius: 12, borderCurve: "continuous", backgroundColor: tokens.paperSubtle, borderWidth: 1, borderColor: tokens.borderSubtle }}>
         {/* Raw approval content: never use TextView Markdown/HTML rendering or remote media. */}
         <Text testID="research-markdown" style={{ fontSize: 14, lineHeight: 21, color: ink }}>
           {preview()?.note.markdown ?? ""}

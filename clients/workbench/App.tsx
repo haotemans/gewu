@@ -1,6 +1,20 @@
-import { type ViewRef, type ScrollRef, type InputRef, cleanup, effect, mount, View, Text, Scroll, signal, Picker } from "nsh";
+import {
+  type ViewRef,
+  type ScrollRef,
+  type InputRef,
+  cleanup,
+  effect,
+  mount,
+  View,
+  Text,
+  Scroll,
+  Overlay,
+  signal,
+  Picker,
+} from "nsh";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
+import { StudioVisualLab, defaultVisualExperiments } from "./StudioVisuals";
 import { Input, TextView } from "nsh/base";
 import {
   api,
@@ -39,34 +53,57 @@ import {
   type Draft,
 } from "./sdk";
 import { Logo, Icon, Landscape } from "./Art";
-const ink = "#202437",
-  muted = "#72788d",
-  violet = "#655bdc",
-  line = "#e6e8ef",
-  pale = "#f0efff";
-const row = { flexDirection: "row", alignItems: "center", gap: 10 } as const;
-const panel = {
-  backgroundColor: "#ffffff",
-  borderWidth: 1,
-  borderColor: line,
-  borderRadius: 18,
-  overflow: "hidden",
-} as const;
-const h = { ...row, height: 56, paddingHorizontal: 18 };
-const title = { fontSize: 18, fontWeight: 650, color: ink };
-const small = { fontSize: 13, color: muted };
-const field = { fontSize: 15, color: ink, flex: 1 };
+import {
+  citePillStyle,
+  glassPanelStyle,
+  glassStrongStyle,
+  notebookAccents,
+  notebookSoftTints,
+  paperCardStyle,
+  segmentedActiveStyle,
+  segmentedTrackStyle,
+  tabularNums,
+  tokens,
+} from "./theme";
+const ink = tokens.ink,
+  muted = tokens.secondary,
+  violet = tokens.mistBlueText,
+  line = tokens.borderSubtle,
+  pale = tokens.mistBlueSoft;
+const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
+const panel = paperCardStyle;
+const glassPanel = glassPanelStyle;
+const h = { ...row, height: 50, paddingHorizontal: 15, borderBottomWidth: 1, borderColor: tokens.divider };
+const title = { fontSize: 15.5, fontWeight: 650, color: ink };
+const small = { fontSize: 12.5, color: muted };
+const field = { fontSize: 14.5, color: ink, flex: 1 };
 const chip = {
   ...row,
-  borderRadius: 11,
-  paddingHorizontal: 13,
-  height: 40,
+  borderRadius: 10,
+  borderCurve: "continuous",
+  paddingHorizontal: 12,
+  height: 34,
   justifyContent: "center",
 } as const;
-const colors = ["#7161d8", "#3784d3", "#20987f", "#cb7841", "#b9588d", "#5572d9"];
-const tints = ["#efebff", "#e4f1ff", "#def6ee", "#fff0e1", "#fce8f1", "#e9edff"];
+const colors = notebookAccents;
+const tints = notebookSoftTints;
 const tools = ["练习测试", "学习卡片", "学习计划", "错题复习", "新建笔记", "制作卡片"];
 const glyphs = ["list-checks", "layers", "graduation-cap", "rotate-ccw", "square-pen", "sparkles"];
+function tip(text: string) {
+  return (
+    <View
+      style={{
+        backgroundColor: tokens.ink,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderCurve: "continuous",
+      }}
+    >
+      <Text style={{ color: "#ffffff", fontSize: 12 }}>{text}</Text>
+    </View>
+  );
+}
 function Button(p: { icon: string; label?: string; action: () => void; primary?: boolean; accessibleLabel?: string }) {
   return (
     <View
@@ -75,24 +112,35 @@ function Button(p: { icon: string; label?: string; action: () => void; primary?:
       onPress={p.action}
       style={{
         ...chip,
-        paddingHorizontal: p.label ? 13 : 8,
-        backgroundColor: p.primary ? violet : "#ffffff00",
+        borderRadius: p.primary ? 999 : 10,
+        paddingHorizontal: p.label ? 12 : 8,
+        backgroundColor: p.primary ? tokens.mistBlue : "#ffffff00",
+        backgroundImage: p.primary ? tokens.brandGradient : undefined,
+        boxShadow: p.primary ? "0 2px 8px rgba(94, 140, 242, 0.24)" : undefined,
       }}
-      hoverStyle={{ backgroundColor: p.primary ? "#584ccb" : pale }}
+      hoverStyle={{ backgroundColor: p.primary ? undefined : pale, opacity: p.primary ? 0.92 : 1 }}
     >
-      <Icon name={p.icon} color={p.primary ? "#ffffff" : muted} />
+      <Icon name={p.icon} size={15} color={p.primary ? "#ffffff" : muted} />
       <If when={!!p.label}>
-        <Text style={{ fontSize: 14, color: p.primary ? "#ffffff" : ink }}>{p.label}</Text>
+        <Text style={{ fontSize: 13, fontWeight: p.primary ? 600 : 500, color: p.primary ? "#ffffff" : ink }}>
+          {p.label}
+        </Text>
       </If>
     </View>
   );
 }
 function App() {
   const width = signal(1440),
-    left = signal(304),
-    right = signal(338),
+    left = signal(256),
+    right = signal(340),
     showL = signal(true),
     showR = signal(true);
+  const progressOpen = signal(false),
+    globalSearch = signal(""),
+    rightTab = signal<"chat" | "studio">("studio"),
+    studioFilter = signal<"all" | "visual" | "flashcard" | "choice" | "input">("all"),
+    visualUnderstood = signal<Record<string, boolean>>({}),
+    attachedQuote = signal("");
   const config = signal<Config>({ model: null, demo: false, session: "" }),
     books = signal<Doc[]>([]),
     book = signal<Doc | undefined>(undefined),
@@ -944,11 +992,17 @@ function App() {
         publishing.set(false);
       }
     });
-    // Citation writes append to the note. Restore UTF-16 offsets only if the
-    // whole original prefix survived and the same editor is still mounted.
+    // Citation writes append to the note. Restore UTF-16 offsets when the caret
+    // was inside the original text; if it was collapsed at the end, keep it at
+    // the new end so typing continues naturally after the appended citation.
     if (appended && editor && editor === noteEditor && note()?.id === doc && body().startsWith(before)) {
       editor.focus();
-      if (selection) editor.setSelection(selection.start, selection.end);
+      if (selection && !(selection.start === before.length && selection.end === before.length)) {
+        editor.setSelection(selection.start, selection.end);
+      } else {
+        const end = body().length;
+        editor.setSelection(end, end);
+      }
     }
   }
   function pick(i: number) {
@@ -1211,18 +1265,49 @@ function App() {
       if (active() && tabStripWidth() > 0) tab?.reveal({ animated: false });
     });
     return (
-      <View ref={tab} style={{ ...row, flexShrink: 0, gap: 0, borderRadius: 10,
-        backgroundColor: active() ? pale : "#f5f6fa" }}
-        onLayout={() => { if (active()) tab?.reveal({ animated: false }); }}>
-        <View role="button" accessibilityLabel={"切换：" + props.doc.title} tooltip={props.doc.title}
-          style={{ ...chip, paddingHorizontal: 10 }}
-          onPress={() => switchTab(props.doc)}>
-          <Icon name="file-text" color={active() ? violet : muted} />
-          <Text style={{ numberOfLines: 1, maxWidth: 142, fontSize: 14, color: ink }}>{props.doc.title}</Text>
+      <View
+        ref={tab}
+        style={{
+          ...row,
+          flexShrink: 0,
+          gap: 0,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: active() ? tokens.mistBlueBorder : tokens.borderSubtle,
+          backgroundColor: active() ? pale : tokens.paperSubtle,
+        }}
+        onLayout={() => {
+          if (active()) tab?.reveal({ animated: false });
+        }}
+      >
+        <View
+          role="button"
+          accessibilityLabel={"切换：" + props.doc.title}
+          tooltip={tip(props.doc.title)}
+          style={{ ...chip, height: 32, paddingHorizontal: 10 }}
+          onPress={() => switchTab(props.doc)}
+        >
+          <Icon name="file-text" size={14} color={active() ? violet : muted} />
+          <Text
+            style={{
+              numberOfLines: 1,
+              maxWidth: 142,
+              fontSize: 13,
+              fontWeight: active() ? 600 : 500,
+              color: active() ? violet : ink,
+            }}
+          >
+            {props.doc.title}
+          </Text>
         </View>
-        <View role="button" accessibilityLabel={"关闭标签：" + props.doc.title} tooltip="关闭标签"
-          onPress={() => removeTab(props.doc)} style={{ ...chip, paddingHorizontal: 8 }}>
-          <Icon name="x" color={muted} />
+        <View
+          role="button"
+          accessibilityLabel={"关闭标签：" + props.doc.title}
+          tooltip={tip("关闭标签")}
+          onPress={() => removeTab(props.doc)}
+          style={{ ...chip, height: 32, paddingHorizontal: 7 }}
+        >
+          <Icon name="x" size={13} color={muted} />
         </View>
       </View>
     );
@@ -1836,15 +1921,15 @@ function App() {
     const size = p.right ? right : left;
     return (
       <View
-        style={{ width: 14 }}
-        hoverStyle={{ backgroundColor: "#e8e8f8" }}
+        style={{ width: 10, borderRadius: 999 }}
+        hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}
         onStartShouldSetResponder={() => true}
         onResponderGrant={(e) => {
           x = e.pageX;
           initial = size();
         }}
         onResponderMove={(e) =>
-          size.set(Math.min(width() * 0.34, Math.max(246, initial + (e.pageX - x) * (p.right ? -1 : 1))))
+          size.set(Math.min(width() * 0.34, Math.max(232, initial + (e.pageX - x) * (p.right ? -1 : 1))))
         }
       />
     );
@@ -1871,9 +1956,39 @@ function App() {
       : docs()
           .filter((x) => chosen().includes(x.id))
           .slice(0, 3);
+  const doneActivities = () => activities().filter((a) => a.attempts > 0).length;
+  const pendingActivities = () => activities().filter((a) => a.attempts === 0).length;
+  const visualDoneCount = () =>
+    defaultVisualExperiments.filter((ex) => !!visualUnderstood()[ex.id]).length;
+  const masteryPct = () => {
+    const total = activities().length + defaultVisualExperiments.length;
+    if (!total) return 0;
+    const done = doneActivities() + visualDoneCount();
+    const scoreBoost = progress().possible > 0 ? progress().earned / progress().possible : 0;
+    const raw = activities().length
+      ? (doneActivities() / activities().length) * 0.65 + scoreBoost * 0.35
+      : visualDoneCount() / defaultVisualExperiments.length;
+    return Math.min(100, Math.round(raw * 100));
+  };
+  const studioFilteredActivities = () => {
+    const f = studioFilter();
+    if (f === "all") return activities();
+    if (f === "flashcard") return activities().filter((a) => a.kind === "flashcard");
+    if (f === "choice") return activities().filter((a) => a.kind === "multiple");
+    if (f === "input") return activities().filter((a) => a.kind !== "flashcard" && a.kind !== "multiple");
+    return [];
+  };
+  function askFromSelection() {
+    const quote = excerpt().trim();
+    if (!quote) return;
+    attachedQuote.set(quote);
+    question.set(`结合这段原文解释关键要点：“${quote.slice(0, 120)}”`);
+    rightTab.set("chat");
+    if (!paired() && !narrow()) showR.set(true);
+  }
   function activityList(list: () => Activity[]) {
     return (
-      <View style={{ gap: 6 }}>
+      <View style={{ gap: 7 }}>
         <Each of={list()} key={(a) => a.id}>
           {(a, i) => (
             <View
@@ -1883,30 +1998,36 @@ function App() {
               }}
               style={{
                 ...row,
-                paddingHorizontal: practicing() ? 8 : 0,
-                backgroundColor: practicing() && current()?.id === a().id ? pale : "#ffffff",
-                paddingVertical: 12,
-                borderRadius: 12,
-                gap: 13,
+                paddingHorizontal: 10,
+                backgroundColor:
+                  practicing() && current()?.id === a().id ? pale : "rgba(255, 255, 255, 0.88)",
+                borderWidth: 1,
+                borderColor:
+                  practicing() && current()?.id === a().id ? tokens.mistBlueBorder : tokens.borderSubtle,
+                paddingVertical: 10,
+                borderRadius: 13,
+                borderCurve: "continuous",
+                gap: 11,
               }}
-              hoverStyle={{ backgroundColor: "#f8f8ff" }}
+              hoverStyle={{ backgroundColor: "#FFFFFF", borderColor: tokens.mistBlueBorder }}
             >
               <View
                 style={{
                   ...chip,
-                  width: 41,
-                  height: 42,
+                  width: 36,
+                  height: 36,
                   paddingHorizontal: 0,
+                  borderRadius: 10,
                   backgroundColor: tints[i() % 3],
                 }}
               >
-                <Icon name={glyphs[i() % 3]} color={colors[i() % 3]} size={21} />
+                <Icon name={glyphs[i() % 3]} color={colors[i() % 3]} size={18} />
               </View>
-              <View style={{ flex: 1, gap: 5 }}>
-                <Text style={{ numberOfLines: 1, fontSize: 15, fontWeight: 550, color: ink }}>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ numberOfLines: 1, fontSize: 13.5, fontWeight: 600, color: ink }}>
                   {a().topic}
                 </Text>
-                <Text style={{ ...small, fontSize: 12 }}>
+                <Text style={{ ...small, fontSize: 11.5, ...tabularNums }}>
                   {a().step === "check_source"
                     ? "需核对来源"
                     : a().step === "locked"
@@ -1918,7 +2039,7 @@ function App() {
                           : "未开始  ·  " + (books().find((b) => b.id === a().book)?.title || "练习")}
                 </Text>
               </View>
-              <Icon name="chevron-right" size={16} color="#989eb0" />
+              <Icon name="chevron-right" size={15} color={tokens.tertiary} />
             </View>
           )}
         </Each>
@@ -1929,128 +2050,341 @@ function App() {
     );
   }
   return (
-    <View style={{ flex: 1, backgroundColor: "#f5f6fa" }} onLayout={(e) => width.set(e.bounds.size.width)}>
-      <View style={{ ...row, height: 54, paddingHorizontal: 16, gap: 6 }}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: tokens.canvas,
+        backgroundImage: tokens.ambientAura,
+      }}
+      onLayout={(e) => width.set(e.bounds.size.width)}
+    >
+      <View
+        style={{
+          ...row,
+          height: 48,
+          paddingHorizontal: 14,
+          gap: 8,
+          backgroundColor: tokens.glassHeader,
+          glassEffect: "regular",
+          glassTintColor: tokens.glassTint,
+          backdropFilter: "blur(22px) saturate(165%)",
+          borderBottomWidth: 1,
+          borderColor: tokens.borderSubtle,
+          boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.90)",
+        }}
+      >
         <View
           role="button"
           testID="library-home"
           accessibilityLabel="格物，返回全部笔记本"
-          tooltip={
-            <View
-              style={{ backgroundColor: ink, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 }}
-            >
-              <Text style={{ color: "#ffffff", fontSize: 13 }}>格物 · 返回全部笔记本</Text>
-            </View>
-          }
+          tooltip={tip("格物 · 返回全部笔记本")}
           onPress={() => change()}
-          style={{ ...chip, width: 40, height: 40, paddingHorizontal: 0 }}
-          hoverStyle={{ backgroundColor: pale }}
+          style={{ ...row, height: 34, paddingHorizontal: 8, borderRadius: 10, gap: 7 }}
+          hoverStyle={{ backgroundColor: "rgba(28, 33, 48, 0.05)" }}
         >
-          <Logo />
+          <Logo size={24} />
+          <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink }}>格物</Text>
         </View>
-        <View style={{ width: 1, height: 18, backgroundColor: "#d9dce7", marginHorizontal: 4 }} />
+        <Text style={{ fontSize: 14, color: tokens.tertiary }}>/</Text>
         <View
           role="button"
           onPress={() => form("切换笔记本")}
-          style={{ ...row, padding: 6, gap: 6, borderRadius: 9 }}
-          hoverStyle={{ backgroundColor: "#ebeaf6" }}
+          style={{ ...row, height: 32, paddingHorizontal: 9, gap: 6, borderRadius: 10 }}
+          hoverStyle={{ backgroundColor: "rgba(28, 33, 48, 0.05)" }}
         >
-          <Icon name="book-open" size={16} color={violet} />
-          <Text style={{ numberOfLines: 1, fontSize: 14, fontWeight: 500, maxWidth: 200, color: ink }}>
+          <View
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 999,
+              backgroundColor: scope() ? tokens.mistBlue : tokens.lavender,
+            }}
+          />
+          <Text style={{ numberOfLines: 1, fontSize: 13, fontWeight: 550, maxWidth: 196, color: ink }}>
             {heading()}
           </Text>
-          <Icon name="chevron-down" size={16} />
+          <Icon name="chevron-down" size={14} color={tokens.tertiary} />
         </View>
-        <View style={{ flex: 1 }} />
+        <If when={width() > 860 && !practicing()}>
+          <View style={{ flex: 1, alignItems: "center", paddingHorizontal: 12 }}>
+            <View
+              style={{
+                ...row,
+                width: "100%",
+                maxWidth: 340,
+                height: 32,
+                paddingHorizontal: 11,
+                borderRadius: 999,
+                backgroundColor: "rgba(255, 255, 255, 0.78)",
+                borderWidth: 1,
+                borderColor: tokens.borderSubtle,
+                gap: 6,
+              }}
+            >
+              <Icon name="search" size={14} color={tokens.tertiary} />
+              <Input
+                style={{ flex: 1, fontSize: 12.5, color: ink }}
+                placeholder="搜索文献、笔记或概念…"
+                value={globalSearch()}
+                onChange={(e) => {
+                  globalSearch.set(e.value);
+                  filter.set(e.value);
+                }}
+                onSubmit={(e) => {
+                  const q = e.text.trim();
+                  if (q) send(q);
+                }}
+              />
+              <View
+                style={{
+                  paddingHorizontal: 5,
+                  paddingVertical: 1,
+                  borderRadius: 5,
+                  backgroundColor: "rgba(118, 134, 174, 0.10)",
+                  borderWidth: 1,
+                  borderColor: tokens.borderSubtle,
+                }}
+              >
+                <Text style={{ fontSize: 10, color: tokens.tertiary }}>⌘K</Text>
+              </View>
+            </View>
+          </View>
+        </If>
+        <If when={width() <= 860 || practicing()}>
+          <View style={{ flex: 1 }} />
+        </If>
         <If when={width() > 740}>
-          <Icon name="circle-check" size={16} color="#618f83" />
-          <Text style={small}>
-            {busy() ? "处理中…" : dirty() ? draftState() : config().demo ? "本地示例库" : "本地工作库"}
+          <View style={{ ...row, gap: 5 }}>
+            <View
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: 999,
+                backgroundColor: busy() ? tokens.lavender : tokens.emerald,
+              }}
+            />
+            <Text style={{ fontSize: 12, color: muted }}>
+              {busy() ? "处理中…" : dirty() ? draftState() : config().demo ? "本地示例库" : "本地工作库"}
+            </Text>
+          </View>
+        </If>
+        <View
+          role="button"
+          accessibilityLabel="查看学习进度"
+          tooltip={tip("查看学习进度明细")}
+          onPress={() => progressOpen.set(!progressOpen())}
+          style={{
+            ...row,
+            height: 30,
+            paddingHorizontal: 10,
+            borderRadius: 999,
+            backgroundColor: "rgba(255, 255, 255, 0.84)",
+            borderWidth: 1,
+            borderColor: progressOpen() ? tokens.lavenderBorder : tokens.borderSubtle,
+            gap: 7,
+          }}
+          hoverStyle={{ borderColor: tokens.lavenderBorder }}
+        >
+          <View style={{ width: 48, height: 5, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.18)", overflow: "hidden" }}>
+            <View
+              style={{
+                height: 5,
+                borderRadius: 999,
+                backgroundImage: tokens.brandGradient,
+                width: (masteryPct() + "%") as `${number}%`,
+              }}
+            />
+          </View>
+          <Text style={{ fontSize: 11.5, fontWeight: 650, color: ink, ...tabularNums }}>
+            {masteryPct() + "%"}
           </Text>
-          <View style={{ width: 8 }} />
-        </If>
-        <If when={!practicing() && !paired() && !leftOn()}>
-          <Button
-            icon="panel-left"
-            action={() => {
-              showL.set(true);
-              if (narrow()) showR.set(false);
-            }}
-          />
-        </If>
-        <If when={!paired() && !rightOn() && (!practicing() || !narrow())}>
-          <Button
-            icon="panel-right"
-            action={() => {
-              if (practicing()) {
-                hideActivities.set(false);
-                return;
-              }
-              showR.set(true);
-              if (narrow()) showL.set(false);
-            }}
-          />
-        </If>
+        </View>
         <If when={recovery().length > 0}>
           <Button icon="clock" label={"待恢复 " + recovery().length} action={listRecovery} />
         </If>
-        <Button icon="settings" accessibleLabel="工作空间设置" action={() => {
-          if (!leave()) return;
-          if (pendingReader !== undefined) rememberReader();
-          windowInput.set("");
-          form("工作空间设置");
-        }} />
+        <View style={{ ...row, gap: 3, paddingLeft: 6, borderLeftWidth: 1, borderColor: tokens.divider }}>
+          <If when={!practicing() && !paired()}>
+            <View
+              role="button"
+              accessibilityLabel="切换左栏"
+              tooltip={tip("显示 / 收起左栏（资料与笔记）")}
+              onPress={() => {
+                const next = !showL();
+                showL.set(next);
+                if (next && narrow()) showR.set(false);
+              }}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: leftOn() ? pale : "#ffffff00",
+                borderWidth: 1,
+                borderColor: leftOn() ? tokens.mistBlueBorder : "transparent",
+              }}
+              hoverStyle={{ backgroundColor: pale }}
+            >
+              <Icon name="panel-left" size={16} color={leftOn() ? violet : muted} />
+            </View>
+          </If>
+          <If when={!paired() && (!practicing() || !narrow())}>
+            <View
+              role="button"
+              accessibilityLabel="切换右栏"
+              tooltip={tip("显示 / 收起右栏（对话与 Studio）")}
+              onPress={() => {
+                if (practicing()) {
+                  hideActivities.set(!hideActivities());
+                  return;
+                }
+                const next = !showR();
+                showR.set(next);
+                if (next && narrow()) showL.set(false);
+              }}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: rightOn() ? pale : "#ffffff00",
+                borderWidth: 1,
+                borderColor: rightOn() ? tokens.mistBlueBorder : "transparent",
+              }}
+              hoverStyle={{ backgroundColor: pale }}
+            >
+              <Icon name="panel-right" size={16} color={rightOn() ? violet : muted} />
+            </View>
+          </If>
+          <Button
+            icon="settings"
+            accessibleLabel="工作空间设置"
+            action={() => {
+              if (!leave()) return;
+              if (pendingReader !== undefined) rememberReader();
+              windowInput.set("");
+              form("工作空间设置");
+            }}
+          />
+        </View>
       </View>
+      <If when={progressOpen()}>
+        <Overlay
+          style={{
+            position: "fixed",
+            top: 54,
+            right: 14,
+            width: 272,
+          }}
+        >
+          <View style={{ ...glassStrongStyle, padding: 14, gap: 10 }}>
+            <View style={{ ...row, justifyContent: "space-between" }}>
+              <Text style={{ fontSize: 13, fontWeight: 650, color: ink }}>学习进度概览</Text>
+              <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: tokens.lavenderSoft }}>
+                <Text style={{ fontSize: 10.5, fontWeight: 600, color: tokens.lavenderText }}>
+                  {scope() ? "当前笔记本" : "全局汇总"}
+                </Text>
+              </View>
+            </View>
+            <View style={{ gap: 7 }}>
+              <View style={{ ...row, justifyContent: "space-between" }}>
+                <Text style={small}>{scope() ? "资料与笔记" : "笔记本数量"}</Text>
+                <Text style={{ fontSize: 12.5, fontWeight: 600, color: ink, ...tabularNums }}>
+                  {docs().length + (scope() ? " 份" : " 本")}
+                </Text>
+              </View>
+              <View style={{ ...row, justifyContent: "space-between" }}>
+                <Text style={small}>Studio 练习完成</Text>
+                <Text style={{ fontSize: 12.5, fontWeight: 600, color: ink, ...tabularNums }}>
+                  {doneActivities() + " / " + activities().length}
+                </Text>
+              </View>
+              <View style={{ ...row, justifyContent: "space-between" }}>
+                <Text style={small}>交互图解已理解</Text>
+                <Text style={{ fontSize: 12.5, fontWeight: 600, color: tokens.lavenderText, ...tabularNums }}>
+                  {visualDoneCount() + " / " + defaultVisualExperiments.length}
+                </Text>
+              </View>
+              <View style={{ ...row, justifyContent: "space-between" }}>
+                <Text style={small}>累计得分</Text>
+                <Text style={{ fontSize: 12.5, fontWeight: 600, color: violet, ...tabularNums }}>
+                  {progress().earned + " / " + progress().possible}
+                </Text>
+              </View>
+            </View>
+            <View style={{ alignItems: "flex-end" }}>
+              <Button icon="x" label="关闭" action={() => progressOpen.set(false)} />
+            </View>
+          </View>
+        </Overlay>
+      </If>
       <If when={!!connection()}>
-        <Text style={{ padding: 10, color: "#a34c41" }}>{connection()}</Text>
+        <Text style={{ padding: 10, color: tokens.dangerText }}>{connection()}</Text>
       </If>
       <If when={!!error()}>
         <View
           style={{
             ...row,
-            marginHorizontal: 18,
-            paddingHorizontal: 15,
-            backgroundColor: "#ffebe8",
+            marginHorizontal: 14,
+            marginTop: 8,
+            paddingHorizontal: 14,
+            paddingVertical: 6,
+            backgroundColor: tokens.dangerBg,
+            borderWidth: 1,
+            borderColor: "rgba(243, 166, 192, 0.45)",
             borderRadius: 12,
+            borderCurve: "continuous",
           }}
         >
-          <Text style={{ ...field, color: "#a34c41" }}>{error()}</Text>
+          <Text style={{ ...field, fontSize: 13.5, color: tokens.dangerText }}>{error()}</Text>
           <Button icon="x" action={() => error.set("")} />
         </View>
       </If>
-      <View style={{ flex: 1, flexDirection: "row", paddingHorizontal: 16, paddingBottom: 16 }}>
+      <View style={{ flex: 1, flexDirection: "row", padding: 10, gap: 0 }}>
         <If when={leftOn()}>
-          <View style={{ ...panel, width: solo() ? width() - 32 : Math.min(left(), width() * 0.32) }}>
+          <View style={{ ...glassPanel, width: solo() ? width() - 20 : Math.min(left(), width() * 0.32) }}>
             <View style={h}>
               <Text style={title}>{scope() ? "资料" : "笔记本"}</Text>
-              <Text style={{ ...small, color: violet, fontWeight: 600 }}>{docs().length}</Text>
+              <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: pale }}>
+                <Text style={{ fontSize: 11.5, color: violet, fontWeight: 650, ...tabularNums }}>{docs().length}</Text>
+              </View>
               <View style={{ flex: 1 }} />
               <Button icon="panel-left" action={() => showL.set(false)} />
             </View>
-            <View style={{ paddingHorizontal: 18, gap: 13 }}>
+            <View style={{ paddingHorizontal: 12, paddingTop: 11, gap: 9 }}>
               <View
                 role="button"
                 onPress={() => (book() ? upload() : form("新建笔记本"))}
-                style={{ ...chip, backgroundColor: pale, height: 44 }}
-                hoverStyle={{ backgroundColor: "#e3e1ff" }}
+                style={{
+                  ...chip,
+                  backgroundColor: pale,
+                  borderWidth: 1,
+                  borderColor: tokens.mistBlueBorder,
+                  height: 38,
+                  borderRadius: 12,
+                }}
+                hoverStyle={{ backgroundColor: tokens.mistBlueHover }}
               >
-                <Icon name="plus" color={violet} />
-                <Text style={{ fontSize: 15, color: violet, fontWeight: 600 }}>
+                <Icon name="plus" size={16} color={violet} />
+                <Text style={{ fontSize: 13.5, color: violet, fontWeight: 600 }}>
                   {scope() ? "添加资料" : "新建笔记本"}
                 </Text>
               </View>
               <View
                 style={{
                   ...row,
-                  borderRadius: 10,
-                  height: 40,
-                  backgroundColor: "#f6f7fa",
-                  paddingHorizontal: 12,
+                  borderRadius: 999,
+                  height: 34,
+                  backgroundColor: "rgba(255, 255, 255, 0.80)",
+                  borderWidth: 1,
+                  borderColor: tokens.borderSubtle,
+                  paddingHorizontal: 11,
                 }}
               >
-                <Icon name="search" size={17} color="#9197aa" />
+                <Icon name="search" size={14} color={tokens.tertiary} />
                 <Input
-                  style={{ ...field, fontSize: 14 }}
+                  style={{ ...field, fontSize: 13 }}
                   placeholder={scope() ? "搜索资料" : "搜索笔记本"}
                   value={filter()}
                   onChange={(e) => filter.set(e.value)}
@@ -2059,16 +2393,16 @@ function App() {
             </View>
             <View
               role="button"
-              style={{ ...row, paddingHorizontal: 24, height: 56 }}
+              style={{ ...row, paddingHorizontal: 16, height: 42 }}
               onPress={() => chosen.set(chosen().length === docs().length ? [] : docs().map((d) => d.id))}
             >
-              <Text style={{ ...small, flex: 1 }}>
+              <Text style={{ ...small, fontSize: 12, flex: 1 }}>
                 {archived() ? "点击恢复归档" : scope() ? "选择全部资料" : "选择全部笔记本"}
               </Text>
               <Box on={!!docs().length && chosen().length === docs().length} />
             </View>
             <Scroll style={{ flex: 1 }}>
-              <View style={{ paddingHorizontal: 13, gap: 3 }}>
+              <View style={{ paddingHorizontal: 10, gap: 4, paddingBottom: 8 }}>
                 <Each
                   of={docs().filter((d) => d.title.toLowerCase().includes(filter().toLowerCase()))}
                   key={(d) => d.id}
@@ -2077,39 +2411,64 @@ function App() {
                     <View
                       style={{
                         ...row,
-                        borderRadius: 11,
-                        paddingLeft: 10,
-                        height: 55,
+                        borderRadius: 12,
+                        borderCurve: "continuous",
+                        paddingLeft: 8,
+                        height: 48,
                         gap: 0,
-                        backgroundColor: mode() === "阅读" && note()?.id === d().id ? pale : "#ffffff",
+                        borderWidth: 1,
+                        borderColor:
+                          mode() === "阅读" && note()?.id === d().id ? tokens.mistBlueBorder : "transparent",
+                        backgroundColor:
+                          mode() === "阅读" && note()?.id === d().id ? "rgba(255, 255, 255, 0.94)" : "transparent",
+                        boxShadow:
+                          mode() === "阅读" && note()?.id === d().id
+                            ? "0 2px 8px rgba(42, 58, 102, 0.06)"
+                            : undefined,
                       }}
-                      hoverStyle={{ backgroundColor: "#f7f7fd" }}
+                      hoverStyle={{ backgroundColor: "rgba(255, 255, 255, 0.62)" }}
                     >
                       <View
                         role="button"
                         onPress={() => entry(d())}
-                        style={{ ...row, flex: 1, height: 54, gap: 12 }}
+                        style={{ ...row, flex: 1, height: 46, gap: 10 }}
                       >
                         <View
                           style={{
                             ...chip,
-                            width: 34,
-                            height: 36,
+                            width: 30,
+                            height: 30,
+                            borderRadius: 9,
                             paddingHorizontal: 0,
                             backgroundColor: tints[i() % 6],
                           }}
                         >
                           <Icon
-                            name={scope() ? "file-text" : "notebook-text"}
+                            name={
+                              scope()
+                                ? d().kind === "file"
+                                  ? "book-open"
+                                  : "file-text"
+                                : "notebook-text"
+                            }
                             color={colors[i() % 6]}
-                            size={19}
+                            size={16}
                           />
                         </View>
-                        <Text style={{ ...field, numberOfLines: 1 }}>{d().title}</Text>
+                        <Text
+                          style={{
+                            ...field,
+                            fontSize: 13.5,
+                            fontWeight: mode() === "阅读" && note()?.id === d().id ? 600 : 500,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {d().title}
+                        </Text>
                       </View>
                       <View
                         role="button"
-                        style={{ padding: 11 }}
+                        style={{ padding: 10 }}
                         onPress={() => chosen.set(toggle(chosen(), d().id))}
                       >
                         <Box on={chosen().includes(d().id)} />
@@ -2119,7 +2478,62 @@ function App() {
                 </Each>
               </View>
             </Scroll>
-            <View style={{ ...row, borderTopWidth: 1, borderColor: line, padding: 11 }}>
+            <If when={!scope()}>
+              <View
+                style={{
+                  marginHorizontal: 10,
+                  marginBottom: 8,
+                  padding: 11,
+                  borderRadius: 12,
+                  borderCurve: "continuous",
+                  backgroundColor: "rgba(255, 255, 255, 0.74)",
+                  borderWidth: 1,
+                  borderColor: tokens.borderSubtle,
+                  gap: 4,
+                }}
+              >
+                <View style={{ ...row, gap: 6 }}>
+                  <View style={{ width: 7, height: 7, borderRadius: 999, backgroundColor: tokens.emerald }} />
+                  <Text style={{ fontSize: 12, fontWeight: 600, color: ink }}>本地优先模式已就绪</Text>
+                </View>
+                <Text style={{ fontSize: 11, lineHeight: 16, color: muted }}>
+                  无需配置模型也可阅读文献、写 Markdown 笔记并双向回跳原文。
+                </Text>
+              </View>
+            </If>
+            <If when={!!scope()}>
+              <View
+                style={{
+                  marginHorizontal: 10,
+                  marginBottom: 8,
+                  padding: 10,
+                  borderRadius: 12,
+                  borderCurve: "continuous",
+                  backgroundColor: "rgba(255, 255, 255, 0.76)",
+                  borderWidth: 1,
+                  borderColor: tokens.borderSubtle,
+                  gap: 6,
+                }}
+              >
+                <View style={{ ...row, justifyContent: "space-between" }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: 550, color: muted }}>本笔记本进度</Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: 650, color: tokens.mistBlue, ...tabularNums }}>
+                    {masteryPct() + "%"}
+                  </Text>
+                </View>
+                <View style={{ height: 5, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.18)", overflow: "hidden" }}>
+                  <View
+                    style={{
+                      height: 5,
+                      borderRadius: 999,
+                      backgroundImage: tokens.brandGradient,
+                      width: (masteryPct() + "%") as `${number}%`,
+                    }}
+                  />
+                </View>
+              </View>
+            </If>
+            <View style={{ ...row, borderTopWidth: 1, borderColor: tokens.divider, padding: 9 }}>
               <Button
                 icon="archive"
                 label={archived() ? "返回列表" : "归档"}
@@ -2161,9 +2575,22 @@ function App() {
                 highlights={highlights()}
                 pick={pick}
               />
-              <View style={row}>
+              <View style={{ ...row, paddingTop: 4 }}>
                 <Button icon="minus" action={() => navigate(-1)} />
-                <Text style={small}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
+                <View
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    backgroundColor: tokens.paperSubtle,
+                    borderWidth: 1,
+                    borderColor: tokens.borderSubtle,
+                  }}
+                >
+                  <Text style={{ ...small, fontWeight: 600, ...tabularNums }}>
+                    {(page()?.index ?? 0) + 1 + " / " + page()?.pages}
+                  </Text>
+                </View>
                 <Button icon="plus" action={() => navigate(1)} />
                 <Text style={{ ...small, flex: 1 }}>
                   {paperWidth() > 640
@@ -2175,12 +2602,27 @@ function App() {
                     : ""}
                 </Text>
                 <If when={!reviewingReader() && range().length > 0}>
-                  <Button
-                    primary
-                    icon="pencil-line"
-                    label={dirty() ? "保存并引用" : "引用到笔记"}
-                    action={appendSelection}
-                  />
+                  <View
+                    style={{
+                      ...row,
+                      gap: 4,
+                      paddingHorizontal: 6,
+                      paddingVertical: 3,
+                      borderRadius: 999,
+                      backgroundColor: tokens.glassStrong,
+                      borderWidth: 1,
+                      borderColor: tokens.mistBlueBorder,
+                      boxShadow: "0 6px 18px rgba(34, 48, 86, 0.10)",
+                    }}
+                  >
+                    <Button
+                      primary
+                      icon="pencil-line"
+                      label={dirty() ? "保存并引用" : "引用到笔记"}
+                      action={appendSelection}
+                    />
+                    <Button icon="sparkles" label="问 AI" action={askFromSelection} />
+                  </View>
                 </If>
               </View>
             </View>
@@ -2331,14 +2773,24 @@ function App() {
                   </If>
                   <View
                     style={{
-                      gap: 14,
-                      padding: 24,
-                      borderRadius: 13,
-                      backgroundColor: result()?.correct ? tints[2] : tints[3],
+                      gap: 12,
+                      padding: 20,
+                      borderRadius: 16,
+                      borderCurve: "continuous",
+                      borderWidth: 1,
+                      borderColor: result()?.correct ? tokens.mistBlueBorder : "rgba(243, 166, 192, 0.45)",
+                      backgroundColor: result()?.correct ? tokens.mistBlueSoft : tokens.blushSoft,
                     }}
                   >
-                    <Text style={title}>{result()?.correct ? "回答正确" : "加入复习"}</Text>
-                    <Text style={{ fontSize: 18, lineHeight: 30, color: ink }}>{result()?.explanation}</Text>
+                    <Text
+                      style={{
+                        ...title,
+                        color: result()?.correct ? tokens.mistBlueText : tokens.blushText,
+                      }}
+                    >
+                      {result()?.correct ? "回答正确" : "加入复习"}
+                    </Text>
+                    <Text style={{ fontSize: 16.5, lineHeight: 28, color: ink }}>{result()?.explanation}</Text>
                   </View>
                   <If when={!!scratch().trim()}>
                     <Text style={small}>演算草稿</Text>
@@ -2412,12 +2864,36 @@ function App() {
                 <Scroll style={{ flex: 1 }}>
                   <View style={{ paddingHorizontal: 30, paddingBottom: 18, gap: 19 }}>
                     <If when={!mode()}>
-                      <View style={{ borderRadius: 17, overflow: "hidden" }}>
+                      <View
+                        style={{
+                          borderRadius: 16,
+                          borderCurve: "continuous",
+                          overflow: "hidden",
+                          borderWidth: 1,
+                          borderColor: tokens.borderSubtle,
+                        }}
+                      >
                         <Landscape />
                       </View>
-                      <View style={{ gap: 6, marginTop: 0 }}>
+                      <View style={{ gap: 8 }}>
+                        <View
+                          style={{
+                            ...row,
+                            alignSelf: "flex-start",
+                            paddingHorizontal: 10,
+                            paddingVertical: 3,
+                            borderRadius: 999,
+                            backgroundColor: tokens.lavenderSoft,
+                            gap: 5,
+                          }}
+                        >
+                          <Icon name="sparkles" size={12} color={tokens.lavenderText} />
+                          <Text style={{ fontSize: 11, fontWeight: 600, color: tokens.lavenderText }}>
+                            探究万物，知其所以然
+                          </Text>
+                        </View>
                         <Text style={{ fontSize: 21, fontWeight: 650, color: ink }}>{heading()}</Text>
-                        <Text style={{ ...small, fontSize: 14 }}>
+                        <Text style={{ ...small, fontSize: 13.5, ...tabularNums }}>
                           {docs().length +
                             (scope() ? " 份资料" : " 个笔记本") +
                             "    ·    " +
@@ -2425,13 +2901,111 @@ function App() {
                             " 个学习活动"}
                         </Text>
                       </View>
-                      <Text style={{ fontSize: 16, lineHeight: 26, color: "#50576d" }}>
+                      <Text style={{ fontSize: 14.5, lineHeight: 24, color: tokens.secondary }}>
                         {scope()?.endsWith("000000000064") && config().demo
                           ? "从函数与极限出发，理解导数、微分与积分之间的联系，探索微积分如何描述变化与累积。"
                           : scope()
-                            ? "选择左侧资料，在这里查找内容，或前往 Studio 创建学习卡片。"
-                            : "在全部笔记本中查找知识，或打开一个笔记本专注学习。"}
+                            ? "选择左侧资料，在这里查找内容，或前往 Studio 进行交互式练习与图解实验。"
+                            : "各笔记本的阅读、笔记与 Studio 练习记录会自动汇总到这里。"}
                       </Text>
+                      <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap" }}>
+                        <View
+                          style={{
+                            ...row,
+                            flex: 1,
+                            minWidth: 150,
+                            padding: 11,
+                            borderRadius: 13,
+                            borderCurve: "continuous",
+                            backgroundColor: "#F7F9FE",
+                            borderWidth: 1,
+                            borderColor: tokens.borderSubtle,
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 9,
+                              backgroundColor: tokens.mistBlueSoft,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Icon name="file-text" size={16} color={tokens.mistBlueText} />
+                          </View>
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink, ...tabularNums }}>
+                              {docs().length + (scope() ? " 份资料" : " 个笔记本")}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: muted }}>双向引用本地索引</Text>
+                          </View>
+                        </View>
+                        <View
+                          style={{
+                            ...row,
+                            flex: 1,
+                            minWidth: 150,
+                            padding: 11,
+                            borderRadius: 13,
+                            borderCurve: "continuous",
+                            backgroundColor: "#F8F7FE",
+                            borderWidth: 1,
+                            borderColor: tokens.borderSubtle,
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 9,
+                              backgroundColor: tokens.lavenderSoft,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Icon name="graduation-cap" size={16} color={tokens.lavenderText} />
+                          </View>
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink, ...tabularNums }}>
+                              {"已练 " + doneActivities() + " / " + activities().length}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: muted }}>Studio 动态调整练习</Text>
+                          </View>
+                        </View>
+                        <View
+                          style={{
+                            ...row,
+                            flex: 1,
+                            minWidth: 150,
+                            padding: 11,
+                            borderRadius: 13,
+                            borderCurve: "continuous",
+                            backgroundColor: "#FFFDF5",
+                            borderWidth: 1,
+                            borderColor: "rgba(246, 214, 115, 0.35)",
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 9,
+                              backgroundColor: tokens.creamSoft,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Icon name="bookmark" size={16} color={tokens.creamText} />
+                          </View>
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink, ...tabularNums }}>
+                              {"得分 " + progress().earned + " / " + progress().possible}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: muted }}>掌握度实时汇总</Text>
+                          </View>
+                        </View>
+                      </View>
                       <If when={docs().length === 0 && !archived()}>
                         <Button
                           primary
@@ -2441,33 +3015,51 @@ function App() {
                         />
                       </If>
                       <If when={suggestions().length > 0}>
-                        <View style={{ ...row, marginTop: 7 }}>
-                          <Icon name="sparkles" color={violet} size={18} />
-                          <Text style={{ ...small, fontSize: 14, fontWeight: 550, color: "#515970" }}>
+                        <View style={{ ...row, marginTop: 4 }}>
+                          <Icon name="sparkles" color={tokens.lavenderText} size={16} />
+                          <Text style={{ ...small, fontSize: 13.5, fontWeight: 600, color: ink }}>
                             {scope() ? "从这里开始" : "继续学习"}
                           </Text>
                         </View>
                       </If>
                       <View style={{ gap: 9 }}>
                         <Each of={suggestions()} key={(d) => d.id}>
-                          {(d) => (
+                          {(d, i) => (
                             <View
                               role="button"
                               onPress={() => entry(d())}
                               style={{
                                 ...row,
                                 borderWidth: 1,
-                                borderColor: line,
-                                borderRadius: 12,
-                                height: 45,
-                                paddingHorizontal: 15,
+                                borderColor: tokens.borderSubtle,
+                                borderRadius: 14,
+                                borderCurve: "continuous",
+                                backgroundColor: tokens.paperSubtle,
+                                height: 48,
+                                paddingHorizontal: 14,
                               }}
-                              hoverStyle={{ backgroundColor: "#f7f7ff" }}
+                              hoverStyle={{ backgroundColor: "#FFFFFF", borderColor: tokens.mistBlueBorder }}
                             >
-                              <Text style={{ ...field, color: "#494e64" }}>
+                              <View
+                                style={{
+                                  width: 26,
+                                  height: 26,
+                                  borderRadius: 8,
+                                  backgroundColor: tints[i() % 6],
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                <Icon
+                                  name={scope() ? "file-text" : "book-open"}
+                                  size={14}
+                                  color={colors[i() % 6]}
+                                />
+                              </View>
+                              <Text style={{ ...field, fontSize: 14, fontWeight: 500, color: ink }}>
                                 {(scope() ? "阅读  ·  " : "打开  ·  ") + d().title}
                               </Text>
-                              <Icon name="arrow-up-right" size={16} />
+                              <Icon name="arrow-up-right" size={15} color={tokens.mistBlueText} />
                             </View>
                           )}
                         </Each>
@@ -2594,8 +3186,8 @@ function App() {
                         icon="panel-left"
                         label="还原布局"
                         action={() => {
-                          left.set(304);
-                          right.set(338);
+                          left.set(256);
+                          right.set(340);
                           showL.set(true);
                           showR.set(true);
                           mode.set("");
@@ -2644,9 +3236,9 @@ function App() {
                       {(dir) => (
                         <View role="button" accessibilityLabel={dir() < 0 ? "左移标签" : "右移标签"}
                           disabled={!canMoveTab(dir())} disabledStyle={{ opacity: 0.35 }}
-                          tooltip={dir() < 0 ? "左移标签" : "右移标签"} onPress={() => moveTab(dir())}
+                          tooltip={tip(dir() < 0 ? "左移标签" : "右移标签")} onPress={() => moveTab(dir())}
                           style={{ ...chip, width: 32, paddingHorizontal: 0 }} hoverStyle={{ backgroundColor: pale }}>
-                          <Text style={{ color: muted, fontSize: 18 }}>{dir() < 0 ? "←" : "→"}</Text>
+                          <Text style={{ color: muted, fontSize: 16 }}>{dir() < 0 ? "←" : "→"}</Text>
                         </View>
                       )}
                     </Each>
@@ -2691,8 +3283,9 @@ function App() {
                                       testID={section().focus ? "focused-note-citation" : undefined}
                                       style={{
                                         padding: section().focus ? 12 : 0,
-                                        backgroundColor: section().focus ? "#fff5d8" : "#ffffff",
-                                        borderRadius: 10,
+                                        backgroundColor: section().focus ? tokens.creamSoft : "#ffffff",
+                                        borderRadius: 12,
+                                        borderCurve: "continuous",
                                       }}
                                       onLayout={(e) => {
                                         if (section().focus)
@@ -2768,25 +3361,31 @@ function App() {
             <If when={!archived() && ["", "新建对话", "本地检索", "对话"].includes(mode())}>
               <View
                 style={{
-                  ...panel,
-                  borderColor: "#d8d9ef",
-                  marginHorizontal: 23,
-                  marginBottom: 22,
-                  paddingHorizontal: 17,
-                  paddingVertical: 13,
-                  gap: 7,
+                  borderRadius: 16,
+                  borderCurve: "continuous",
+                  backgroundColor: "rgba(248, 250, 254, 0.92)",
+                  borderWidth: 1,
+                  borderColor: tokens.mistBlueBorder,
+                  boxShadow: "0 4px 16px rgba(42, 58, 102, 0.05)",
+                  marginHorizontal: 20,
+                  marginBottom: 16,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  gap: 6,
                 }}
               >
                 <Input
-                  style={{ fontSize: 16, height: 36, color: ink }}
+                  style={{ fontSize: 14.5, height: 34, color: ink }}
                   placeholder={cloud() ? "基于已选资料提问…" : "输入关键词，搜索已选内容…"}
                   value={question()}
                   onChange={(e) => question.set(e.value)}
                   onSubmit={(e) => send(e.text)}
                 />
                 <View style={row}>
-                  <Icon name="layers" color={violet} size={17} />
-                  <Text style={{ ...small, color: violet }}>{"已选 " + chosen().length + " 项"}</Text>
+                  <Icon name="layers" color={violet} size={15} />
+                  <Text style={{ ...small, fontWeight: 550, color: violet, ...tabularNums }}>
+                    {"已选 " + chosen().length + " 项"}
+                  </Text>
                   <View style={{ flex: 1 }} />
                   <Text style={small}>{cloud() ? config().model : "本地检索"}</Text>
                   <View
@@ -2794,14 +3393,17 @@ function App() {
                     onPress={() => send()}
                     style={{
                       ...chip,
-                      width: 38,
-                      height: 38,
-                      borderRadius: 20,
+                      width: 34,
+                      height: 34,
+                      borderRadius: 999,
                       paddingHorizontal: 0,
-                      backgroundColor: violet,
+                      backgroundColor: tokens.mistBlue,
+                      backgroundImage: tokens.brandGradient,
+                      boxShadow: "0 2px 8px rgba(94, 140, 242, 0.30)",
                     }}
+                    hoverStyle={{ opacity: 0.92 }}
                   >
-                    <Icon name="arrow-up" color="#ffffff" size={23} />
+                    <Icon name="arrow-up" color="#ffffff" size={18} />
                   </View>
                 </View>
               </View>
@@ -2810,20 +3412,93 @@ function App() {
         </If>
         <If when={rightOn()}>
           <Grip right={true} />
-          <View style={{ ...panel, width: solo() ? width() - 46 : Math.min(right(), width() * 0.32) }}>
+          <View style={{ ...glassPanel, width: solo() ? width() - 20 : Math.min(right(), width() * 0.32) }}>
             <View style={h}>
-              <Text style={{ ...title, flex: 1, fontSize: 17 }}>
-                {practicing() ? "学习活动" : studio() || "Studio"}
-              </Text>
-              <Button
-                icon={studio() ? "x" : "panel-right"}
-                action={() =>
-                  practicing() ? hideActivities.set(true) : studio() ? studio.set("") : showR.set(false)
+              <If
+                when={!practicing() && !studio()}
+                else={
+                  <>
+                    <Text style={{ ...title, flex: 1 }}>
+                      {practicing() ? "学习活动" : studio() || "Studio"}
+                    </Text>
+                    <Button
+                      icon={studio() ? "x" : "panel-right"}
+                      action={() =>
+                        practicing() ? hideActivities.set(true) : studio() ? studio.set("") : showR.set(false)
+                      }
+                    />
+                  </>
                 }
-              />
+              >
+                <View style={{ ...segmentedTrackStyle, flex: 1 }}>
+                  <View
+                    role="button"
+                    onPress={() => rightTab.set("chat")}
+                    style={{
+                      ...row,
+                      flex: 1,
+                      justifyContent: "center",
+                      height: 28,
+                      borderRadius: 999,
+                      gap: 5,
+                      ...(rightTab() === "chat" ? segmentedActiveStyle : {}),
+                    }}
+                  >
+                    <Icon name="message-circle" size={13.5} color={tokens.mistBlue} />
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: rightTab() === "chat" ? 600 : 500,
+                        color: rightTab() === "chat" ? ink : muted,
+                      }}
+                    >
+                      对话
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    onPress={() => rightTab.set("studio")}
+                    style={{
+                      ...row,
+                      flex: 1,
+                      justifyContent: "center",
+                      height: 28,
+                      borderRadius: 999,
+                      gap: 5,
+                      ...(rightTab() === "studio" ? segmentedActiveStyle : {}),
+                    }}
+                  >
+                    <Icon name="sparkles" size={13.5} color={tokens.lavender} />
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: rightTab() === "studio" ? 600 : 500,
+                        color: rightTab() === "studio" ? ink : muted,
+                      }}
+                    >
+                      Studio
+                    </Text>
+                    <If when={pendingActivities() > 0}>
+                      <View
+                        style={{
+                          paddingHorizontal: 6,
+                          paddingVertical: 1,
+                          borderRadius: 999,
+                          backgroundColor: tokens.blushSoft,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10, fontWeight: 650, color: tokens.blushText, ...tabularNums }}>
+                          {pendingActivities()}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
+                </View>
+                <Button icon="panel-right" action={() => showR.set(false)} />
+              </If>
             </View>
             <Scroll style={{ flex: 1 }}>
-              <View style={{ paddingHorizontal: 18, gap: 13, paddingBottom: 16 }}>
+              <View style={{ paddingHorizontal: 14, paddingTop: 12, gap: 11, paddingBottom: 14 }}>
                 <If when={studio() === "文档引用" && mode() === "阅读"}>
                   <If when={singlePage()}>
                     <Text style={small}>
@@ -2834,8 +3509,17 @@ function App() {
                           : "依次点击首词和末词，点击空白取消选区"}
                     </Text>
                     <If when={!!excerpt()}>
-                      <View style={{ padding: 14, backgroundColor: "#fff5d8", borderRadius: 12 }}>
-                        <Text style={{ fontSize: 15, lineHeight: 23, color: ink }}>{excerpt()}</Text>
+                      <View
+                        style={{
+                          padding: 12,
+                          backgroundColor: tokens.creamSoft,
+                          borderRadius: 12,
+                          borderCurve: "continuous",
+                          gap: 8,
+                        }}
+                      >
+                        <Text style={{ fontSize: 14, lineHeight: 22, color: ink }}>{excerpt()}</Text>
+                        <Button icon="sparkles" label="问 AI" action={askFromSelection} />
                       </View>
                     </If>
                     <If when={range().length > 0}>
@@ -2857,7 +3541,7 @@ function App() {
                       of={docs().filter((d) => d.kind === "note" && d.book === note()?.book)}
                       key={(d) => d.id}
                     >
-                      {(d) => <Button icon="panel-right" label={d().title} action={() => pair(d())} />}
+                      {(d) => <Button icon="columns-2" label={d().title} action={() => pair(d())} />}
                     </Each>
                   </If>
                   <Text style={title}>{singlePage() ? "引用此文的笔记" : "原文定位"}</Text>
@@ -2869,16 +3553,27 @@ function App() {
                       <View
                         role="button"
                         onPress={() => jump(c())}
-                        style={{ padding: 15, gap: 9, borderRadius: 12, backgroundColor: pale }}
-                        hoverStyle={{ backgroundColor: "#e4e1ff" }}
+                        style={{
+                          padding: 12,
+                          gap: 7,
+                          borderRadius: 13,
+                          borderCurve: "continuous",
+                          backgroundColor: "rgba(255, 255, 255, 0.90)",
+                          borderWidth: 1,
+                          borderColor: tokens.mistBlueBorder,
+                        }}
+                        hoverStyle={{ backgroundColor: "#FFFFFF" }}
                       >
-                        <Text style={{ ...small, color: violet }}>
-                          {(singlePage() ? c().noteTitle : c().sourceTitle) +
-                            " · 第 " +
-                            (c().page + 1) +
-                            " 页"}
-                        </Text>
-                        <Text style={{ fontSize: 14, color: ink, lineHeight: 22 }}>
+                        <View style={citePillStyle}>
+                          <Icon name="corner-up-left" size={12} color={violet} />
+                          <Text style={{ fontSize: 11.5, fontWeight: 600, color: violet, ...tabularNums }}>
+                            {(singlePage() ? c().noteTitle : c().sourceTitle) +
+                              " · 第 " +
+                              (c().page + 1) +
+                              " 页"}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 13.5, color: ink, lineHeight: 20 }}>
                           {c().active ? c().quote : "来源已失效"}
                         </Text>
                       </View>
@@ -2888,19 +3583,191 @@ function App() {
                 <If when={studio() === "待审核练习"}>
                   <Each of={drafts()} key={(d) => d.draft}>
                     {(d) => (
-                      <View style={{ gap: 13 }}>
+                      <View
+                        style={{
+                          gap: 10,
+                          padding: 13,
+                          borderRadius: 14,
+                          borderCurve: "continuous",
+                          backgroundColor: "rgba(255, 255, 255, 0.92)",
+                          borderWidth: 1,
+                          borderColor: tokens.borderSubtle,
+                        }}
+                      >
                         <Text style={title}>{d().activity.topic}</Text>
-                        <Text style={{ fontSize: 16, color: ink }}>{d().activity.prompt}</Text>
+                        <Text style={{ fontSize: 14.5, color: ink }}>{d().activity.prompt}</Text>
                         <Text style={small}>{JSON.stringify(d().activity.exercise)}</Text>
                         <Text style={small}>{d().activity.explanation}</Text>
-                        <Button primary icon="check" label="加入学习活动" action={() => review(d(), true)} />
-                        <Button icon="x" label="驳回" action={() => review(d(), false)} />
+                        <View style={row}>
+                          <Button primary icon="check" label="加入学习活动" action={() => review(d(), true)} />
+                          <Button icon="x" label="驳回" action={() => review(d(), false)} />
+                        </View>
                       </View>
                     )}
                   </Each>
                 </If>
                 <If when={practicing()}>{activityList(activities)}</If>
-                <If when={!practicing() && !studio()}>
+                <If when={!practicing() && !studio() && rightTab() === "chat"}>
+                  <View style={{ gap: 10 }}>
+                    <View
+                      style={{
+                        padding: 12,
+                        borderRadius: 14,
+                        borderCurve: "continuous",
+                        backgroundColor: "rgba(255, 255, 255, 0.90)",
+                        borderWidth: 1,
+                        borderColor: tokens.borderSubtle,
+                        gap: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, lineHeight: 20, color: ink }}>
+                        {cloud()
+                          ? "已连接模型 " + config().model + "。勾选左侧资料后可直接提问，或在 PDF 划选段落点击「问 AI」。"
+                          : "当前为本地优先模式，输入关键词即可在已选资料中快速检索；配置模型后可开启流式问答。"}
+                      </Text>
+                    </View>
+                    <If when={!!prompt() && !!response()}>
+                      <View style={{ alignItems: "flex-end" }}>
+                        <View
+                          style={{
+                            maxWidth: "88%",
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                            borderRadius: 14,
+                            backgroundImage: tokens.brandGradient,
+                          }}
+                        >
+                          <Text style={{ fontSize: 13, lineHeight: 19, color: "#FFFFFF" }}>{prompt()}</Text>
+                        </View>
+                      </View>
+                      <View
+                        style={{
+                          padding: 12,
+                          borderRadius: 14,
+                          backgroundColor: "rgba(255, 255, 255, 0.92)",
+                          borderWidth: 1,
+                          borderColor: tokens.borderSubtle,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, lineHeight: 20, color: ink }}>{response()}</Text>
+                      </View>
+                    </If>
+                    <If when={!!attachedQuote()}>
+                      <View
+                        style={{
+                          padding: 10,
+                          borderRadius: 12,
+                          backgroundColor: tokens.mistBlueSoft,
+                          borderWidth: 1,
+                          borderColor: tokens.mistBlueBorder,
+                          gap: 4,
+                        }}
+                      >
+                        <View style={{ ...row, justifyContent: "space-between" }}>
+                          <Text style={{ fontSize: 11, fontWeight: 600, color: violet }}>已附带划选原文</Text>
+                          <Button icon="x" action={() => attachedQuote.set("")} />
+                        </View>
+                        <Text style={{ fontSize: 12, color: muted, numberOfLines: 2 }}>{attachedQuote()}</Text>
+                      </View>
+                    </If>
+                    <View
+                      style={{
+                        ...row,
+                        padding: 6,
+                        paddingLeft: 12,
+                        borderRadius: 14,
+                        backgroundColor: "rgba(255, 255, 255, 0.92)",
+                        borderWidth: 1,
+                        borderColor: tokens.lavenderBorder,
+                      }}
+                    >
+                      <Input
+                        style={{ flex: 1, fontSize: 13, color: ink, height: 32 }}
+                        placeholder={cloud() ? "结合本笔记本资料提问…" : "搜索本笔记本内容…"}
+                        value={question()}
+                        onChange={(e) => question.set(e.value)}
+                        onSubmit={(e) => send(e.text)}
+                      />
+                      <View
+                        role="button"
+                        onPress={() => send()}
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 10,
+                          backgroundImage: tokens.brandGradient,
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Icon name="arrow-up" size={16} color="#FFFFFF" />
+                      </View>
+                    </View>
+                    <If when={threads().length > 0}>
+                      <Button icon="clock" label={"历史对话 · " + threads().length} action={() => form("对话历史")} />
+                    </If>
+                  </View>
+                </If>
+                <If when={!practicing() && !studio() && rightTab() === "studio"}>
+                  <View
+                    style={{
+                      padding: 12,
+                      borderRadius: 15,
+                      borderCurve: "continuous",
+                      backgroundColor: "rgba(255, 255, 255, 0.90)",
+                      borderWidth: 1,
+                      borderColor: tokens.borderSubtle,
+                      gap: 9,
+                    }}
+                  >
+                    <View style={{ ...row, justifyContent: "space-between" }}>
+                      <View style={{ ...row, gap: 6 }}>
+                        <Icon name="graduation-cap" size={16} color={tokens.lavender} />
+                        <Text style={{ fontSize: 13, fontWeight: 650, color: ink }}>交互式学习 Studio</Text>
+                      </View>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: pale }}>
+                        <Text style={{ fontSize: 11, fontWeight: 600, color: violet, ...tabularNums }}>
+                          {"已完成 " + doneActivities() + " / " + activities().length}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                      {(
+                        [
+                          ["all", "全部"],
+                          ["visual", "交互图解"],
+                          ["flashcard", "卡片"],
+                          ["choice", "选项"],
+                          ["input", "输入"],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <View
+                          role="button"
+                          onPress={() => studioFilter.set(id)}
+                          style={{
+                            paddingHorizontal: 9,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                            backgroundColor:
+                              studioFilter() === id ? tokens.mistBlueSoft : "rgba(118, 134, 174, 0.10)",
+                            borderWidth: 1,
+                            borderColor: studioFilter() === id ? tokens.mistBlueBorder : "transparent",
+                          }}
+                          hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: studioFilter() === id ? 650 : 500,
+                              color: studioFilter() === id ? violet : muted,
+                            }}
+                          >
+                            {label}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
                   <If when={drafts().length > 0}>
                     <Button
                       icon="list-checks"
@@ -2911,43 +3778,68 @@ function App() {
                   <If when={cloud() && !archived()}>
                     <Button primary icon="sparkles" label="基于首篇已选笔记出题" action={practice} />
                   </If>
-                  {[0, 2, 4].map((n) => (
-                    <View style={row}>
-                      {[n, n + 1].map((i) => (
-                        <View
-                          role="button"
-                          onPress={() => tool(i)}
-                          style={{
-                            flex: 1,
-                            height: 87,
-                            padding: 14,
-                            borderRadius: 14,
-                            backgroundColor: tints[i],
-                            justifyContent: "space-between",
-                          }}
-                          hoverStyle={{ opacity: 0.76 }}
-                        >
-                          <View style={{ ...row, justifyContent: "space-between" }}>
-                            <Icon name={glyphs[i]} color={colors[i]} size={23} />
-                            <Icon name="arrow-up-right" color={colors[i]} size={15} />
+                  <If when={studioFilter() === "visual"}>
+                    <StudioVisualLab
+                      understood={visualUnderstood}
+                      toggleUnderstood={(id) =>
+                        visualUnderstood.set({
+                          ...visualUnderstood(),
+                          [id]: !visualUnderstood()[id],
+                        })
+                      }
+                    />
+                  </If>
+                  <If when={studioFilter() !== "visual"}>
+                    {[0, 2, 4].map((n) => (
+                      <View style={row}>
+                        {[n, n + 1].map((i) => (
+                          <View
+                            role="button"
+                            onPress={() => tool(i)}
+                            style={{
+                              flex: 1,
+                              height: 76,
+                              padding: 12,
+                              borderRadius: 14,
+                              borderCurve: "continuous",
+                              borderWidth: 1,
+                              borderColor: tokens.borderSubtle,
+                              backgroundColor: tints[i],
+                              justifyContent: "space-between",
+                            }}
+                            hoverStyle={{ opacity: 0.85 }}
+                          >
+                            <View style={{ ...row, justifyContent: "space-between" }}>
+                              <Icon name={glyphs[i]} color={colors[i]} size={20} />
+                              <Icon name="arrow-up-right" color={colors[i]} size={14} />
+                            </View>
+                            <Text style={{ fontSize: 13.5, fontWeight: 600, color: ink }}>{tools[i]}</Text>
                           </View>
-                          <Text style={{ fontSize: 15, fontWeight: 580, color: ink }}>{tools[i]}</Text>
-                        </View>
-                      ))}
+                        ))}
+                      </View>
+                    ))}
+                    <View
+                      style={{ ...row, marginTop: 8, borderTopWidth: 1, borderColor: tokens.divider, paddingTop: 14 }}
+                    >
+                      <Text style={{ ...title, fontSize: 14.5, flex: 1 }}>学习活动</Text>
+                      <Text style={{ ...small, ...tabularNums }}>{studioFilteredActivities().length + " 项"}</Text>
                     </View>
-                  ))}
-                  <View
-                    style={{ ...row, marginTop: 14, borderTopWidth: 1, borderColor: line, paddingTop: 23 }}
-                  >
-                    <Text style={{ ...title, fontSize: 16, flex: 1 }}>学习活动</Text>
-                    <Text style={small}>{activities().length + " 项"}</Text>
-                  </View>
-                  {activityList(activities)}
+                    {activityList(studioFilteredActivities)}
+                  </If>
                 </If>
                 <If when={studio() === "学习计划"}>{learningPanel()}</If>
                 <If when={studio() === "错题复习"}>
                   <If when={needsMaterial().length > 0}>
-                    <View style={{ gap: 6, backgroundColor: pale, borderRadius: 12, padding: 10 }}>
+                    <View
+                      style={{
+                        gap: 6,
+                        backgroundColor: tokens.blushSoft,
+                        borderWidth: 1,
+                        borderColor: "rgba(243, 166, 192, 0.40)",
+                        borderRadius: 12,
+                        padding: 11,
+                      }}
+                    >
                       <Text style={title}>{"核对资料 · " + needsMaterial().length + " 题"}</Text>
                       <Text style={small}>成绩已同步。请先核对来源，必要时从可信备份合入题目和原作答。</Text>
                       <Button icon="rotate-ccw" label="重新核对" action={() => checkHandoff()} />
@@ -2963,13 +3855,27 @@ function App() {
                     {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}
                   </Text>
                   <Input
-                    style={{ height: 60, backgroundColor: pale, padding: 10 }}
+                    style={{
+                      height: 54,
+                      backgroundColor: "rgba(255, 255, 255, 0.90)",
+                      borderWidth: 1,
+                      borderColor: tokens.borderSubtle,
+                      borderRadius: 12,
+                      padding: 10,
+                    }}
                     value={cardQ()}
                     onChange={(e) => cardQ.set(e.value)}
                     placeholder="卡片正面"
                   />
                   <Input
-                    style={{ height: 90, backgroundColor: pale, padding: 10 }}
+                    style={{
+                      height: 84,
+                      backgroundColor: "rgba(255, 255, 255, 0.90)",
+                      borderWidth: 1,
+                      borderColor: tokens.borderSubtle,
+                      borderRadius: 12,
+                      padding: 10,
+                    }}
                     multiline
                     value={cardA()}
                     onChange={(e) => cardA.set(e.value)}
@@ -2979,27 +3885,36 @@ function App() {
                 </If>
               </View>
             </Scroll>
-            <View style={{ backgroundColor: "#f7f8fc", borderRadius: 13, padding: 16, margin: 17, gap: 11 }}>
+            <View
+              style={{
+                backgroundColor: "rgba(255, 255, 255, 0.84)",
+                borderWidth: 1,
+                borderColor: tokens.borderSubtle,
+                borderRadius: 14,
+                borderCurve: "continuous",
+                padding: 13,
+                margin: 12,
+                gap: 9,
+              }}
+            >
               <View style={row}>
-                <Icon name="chart-no-axes-column" color={violet} />
-                <Text style={{ ...field, fontWeight: 550 }}>{scope() ? "学习进度" : "全局进度"}</Text>
-                <Text style={{ ...small, color: violet }}>
-                  {activities().filter((a) => a.attempts).length + " / " + activities().length}
+                <Icon name="chart-no-axes-column" size={16} color={violet} />
+                <Text style={{ ...field, fontSize: 13.5, fontWeight: 600 }}>{scope() ? "学习进度" : "全局进度"}</Text>
+                <Text style={{ ...small, fontWeight: 650, color: violet, ...tabularNums }}>
+                  {doneActivities() + " / " + activities().length}
                 </Text>
               </View>
-              <View style={{ height: 6, borderRadius: 4, backgroundColor: "#e4e6f0" }}>
+              <View style={{ height: 6, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.18)", overflow: "hidden" }}>
                 <View
                   style={{
                     height: 6,
-                    borderRadius: 4,
-                    backgroundColor: violet,
-                    width: ((100 * activities().filter((a) => a.attempts).length) /
-                      Math.max(1, activities().length) +
-                      "%") as `${number}%`,
+                    borderRadius: 999,
+                    backgroundImage: tokens.brandGradient,
+                    width: ((100 * doneActivities()) / Math.max(1, activities().length) + "%") as `${number}%`,
                   }}
                 />
               </View>
-              <Text style={small}>
+              <Text style={{ ...small, fontSize: 11.5, ...tabularNums }}>
                 {"累计练习 " +
                   progress().attempts +
                   " 次    ·    得分 " +
@@ -3022,14 +3937,14 @@ function Box(p: { on: boolean }) {
         height: 17,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: p.on ? violet : "#ffffff",
+        backgroundColor: p.on ? tokens.mistBlue : "#ffffff",
         borderWidth: 1,
         borderRadius: 5,
-        borderColor: p.on ? violet : "#c2c7d6",
+        borderColor: p.on ? tokens.mistBlue : "rgba(118, 134, 174, 0.36)",
       }}
     >
       <If when={p.on}>
-        <Icon name="check" color="#ffffff" size={13} />
+        <Icon name="check" color="#ffffff" size={12} />
       </If>
     </View>
   );

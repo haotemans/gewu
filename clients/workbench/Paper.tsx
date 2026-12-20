@@ -1,6 +1,7 @@
 import { effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
 import type { Box, Page, PdfScrollPosition } from "./sdk";
 import { capturePdfPosition, revealPdf } from "./pdfReveal";
+import { tokens } from "./theme";
 
 export type PdfCitationFocus = { page: Page };
 
@@ -52,10 +53,13 @@ export function Paper(props: {
     <View
       style={{
         flex: 1,
-        backgroundColor: "#f1f2f7",
+        backgroundColor: tokens.canvas,
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: 10,
+        borderRadius: 14,
+        borderCurve: "continuous",
+        borderWidth: 1,
+        borderColor: tokens.borderSubtle,
         overflow: "hidden",
       }}
       onLayout={(e) => {
@@ -92,7 +96,8 @@ export function Paper(props: {
           style={{
             width: props.page.width * scale(),
             height: props.page.height * scale(),
-            backgroundColor: "#ffffff",
+            backgroundColor: tokens.paper,
+            boxShadow: "0 4px 18px rgba(34, 48, 86, 0.08)",
           }}
           onPress={(e) => {
             if (e.clickCount === 2) {
@@ -112,8 +117,12 @@ export function Paper(props: {
             style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, pointerEvents: "none" }}
             draw={(c) => {
               c.scale(scale(), scale());
-              c.fillStyle = "#ffc62966";
-              for (const b of props.highlights) c.fillRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+              for (const b of props.highlights) {
+                c.fillStyle = "rgba(246, 214, 115, 0.40)";
+                c.fillRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+                c.fillStyle = "rgba(94, 140, 242, 0.55)";
+                c.fillRect(b.left, b.bottom - 1.5, b.right - b.left, 1.5);
+              }
             }}
           />
         </View>

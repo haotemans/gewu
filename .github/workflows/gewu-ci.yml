@@ -115,12 +115,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify Native Shell 0.9.0 and TypeScript 5.9.3
+      - name: Verify Native Shell 0.10.1 and TypeScript 5.9.3
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --retry 3 https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz -o nsh.tgz
+          curl -fsSL --retry 3 https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-linux-x86_64.tar.gz -o nsh.tgz
           curl -fsSL --retry 3 https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o tsc.tgz
-          echo 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  nsh.tgz' | sha256sum -c -
+          echo '2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6  nsh.tgz' | sha256sum -c -
           echo '10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3  tsc.tgz' | sha256sum -c -
           tar xzf nsh.tgz
           tar xzf tsc.tgz
@@ -149,11 +149,11 @@ jobs:
       - name: Prepare verified NSH Windows and Web runtimes
         working-directory: ${{ runner.temp }}
         run: |
-          base=https://github.com/longbridge/nsh/releases/download/v0.9.0
+          base=https://github.com/longbridge/nsh/releases/download/v0.10.1
           curl -fsSL --retry 3 "$base/nsh-windows-x86_64.zip" -o nsh.zip
           curl -fsSL --retry 3 "$base/nsh-web.tar.gz" -o web.tgz
-          echo '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4  nsh.zip' | sha256sum -c -
-          echo '25b0b940799c221c70b54a1e4716808fce2d1c844f84216d46f3bdda8ecfb32f  web.tgz' | sha256sum -c -
+          echo '85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896  nsh.zip' | sha256sum -c -
+          echo 'e116f1238110b28cc9418fbd09a467998222819ac1ed259925b755b9c8b9c79f  web.tgz' | sha256sum -c -
           python -m zipfile -e nsh.zip .
           tar xzf web.tgz
           cygpath -w "$PWD/nsh/bin" >> "$GITHUB_PATH"
