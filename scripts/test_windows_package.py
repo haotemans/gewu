@@ -161,6 +161,31 @@ class PortableArchive(unittest.TestCase):
                 self.assertEqual(self.host.read_bytes(), fake_pe(0x8664))
                 self.assertEqual(seal.read_bytes(), b"previous verified ZIP")
 
+    def test_standalone_single_exe_bundle(self):
+        stub = self.root / "gewu-standalone.exe"
+        stub.write_bytes(fake_pe(0x8664) + b"standalone-stub")
+        standalone_out = self.root / "GEWU-single.exe"
+        archive = self.root / "portable.zip"
+        report = self.root / "timings.json"
+        executable = self.root / "fixture-nsh"
+        executable.touch()
+        args = [
+            "package-workbench.py", str(self.host), str(archive.with_suffix("")),
+            "--standalone", str(stub), "--standalone-out", str(standalone_out),
+            "--timings", str(report),
+        ]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(package_workbench, "run_nsh", side_effect=self.pretend_nsh),
+            patch.object(package_workbench.shutil, "which", return_value=str(executable)),
+        ):
+            package_workbench.package()
+        self.assertTrue(standalone_out.is_file())
+        package_workbench.verify_standalone_exe(standalone_out)
+        data = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(data["standalone_sha256"], package_workbench.sha256(standalone_out))
+        self.assertGreater(data["standalone_bytes"], stub.stat().st_size)
+
     @unittest.skipIf(os.name == "nt", "POSIX subprocess timeout smoke; Windows CI exercises real NSH")
     def test_deadline_on_actual_child(self):
         with self.assertRaises(subprocess.TimeoutExpired):

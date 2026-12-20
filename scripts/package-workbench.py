@@ -52,6 +52,8 @@ REQUIRED = (
     "web/index.html", "web/manifest.webmanifest", "Demo.cmd", "DemoWeb.cmd",
     "Start.cmd", "StartWeb.cmd", "LICENSE", "LUCIDE-LICENSE", "NSH-LICENSE", "WORKBENCH.md",
 )
+STANDALONE_MAGIC = b"GEWUBDL1"
+STANDALONE_REQUIRED = ("gewu-ui.exe", "nsh/app.json", "nsh/bundle.nshc")
 
 
 class Progress:
@@ -191,6 +193,87 @@ def verify_archive(output, expected_host_sha256):
                 raise ValueError("packaged host differs from the supplied executable")
 
 
+def build_standalone_exe(stub, ui_app, output):
+    with tempfile.NamedTemporaryFile(delete=False, dir=output.parent, suffix=".payload.zip") as tmp_zip:
+        payload_path = Path(tmp_zip.name)
+    with tempfile.NamedTemporaryFile(delete=False, dir=output.parent, suffix=".exe.tmp") as staged:
+        staged_path = Path(staged.name)
+    try:
+        with ZipFile(payload_path, "w", compression=ZIP_DEFLATED) as archive:
+            for path in sorted(ui_app.rglob("*"), key=lambda p: p.relative_to(ui_app).as_posix()):
+                if path.is_symlink():
+                    raise ValueError(f"unexpected package symlink: {path.relative_to(ui_app)}")
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(ui_app).as_posix()
+                if rel == "GEWU.exe":
+                    name = "gewu-ui.exe"
+                elif rel.startswith("nsh/"):
+                    name = rel
+                else:
+                    continue
+                info = ZipInfo(name)
+                info.compress_type = ZIP_DEFLATED
+                info.create_system = 3
+                info.external_attr = (0o100755 if path.suffix.lower() == ".exe" else 0o100644) << 16
+                info.file_size = path.stat().st_size
+                with path.open("rb") as src, archive.open(info, "w") as dst:
+                    shutil.copyfileobj(src, dst)
+
+        payload_hash = hashlib.sha256()
+        payload_len = 0
+        with staged_path.open("wb") as dst:
+            with stub.open("rb") as src:
+                shutil.copyfileobj(src, dst)
+            with payload_path.open("rb") as src:
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    payload_hash.update(chunk)
+                    payload_len += len(chunk)
+                    dst.write(chunk)
+            dst.write(struct.pack("<Q", payload_len))
+            dst.write(payload_hash.digest())
+            dst.write(STANDALONE_MAGIC)
+
+        verify_standalone_exe(staged_path)
+        staged_path.replace(output)
+    finally:
+        payload_path.unlink(missing_ok=True)
+        staged_path.unlink(missing_ok=True)
+
+
+def verify_standalone_exe(path):
+    with path.open("rb") as exe:
+        require_x64_pe(exe)
+        exe.seek(0, os.SEEK_END)
+        total = exe.tell()
+        trailer_len = 8 + 32 + 8
+        if total < trailer_len:
+            raise ValueError("truncated standalone executable")
+        exe.seek(total - trailer_len)
+        trailer = exe.read(trailer_len)
+        if trailer[40:48] != STANDALONE_MAGIC:
+            raise ValueError("missing standalone bundle magic")
+        payload_len, = struct.unpack("<Q", trailer[0:8])
+        expected_hash = trailer[8:40]
+        if payload_len == 0 or payload_len + trailer_len > total:
+            raise ValueError("invalid standalone payload length")
+        exe.seek(total - trailer_len - payload_len)
+        payload = exe.read(payload_len)
+    if hashlib.sha256(payload).digest() != expected_hash:
+        raise ValueError("standalone payload checksum mismatch")
+    with tempfile.TemporaryFile() as buf:
+        buf.write(payload)
+        buf.seek(0)
+        with ZipFile(buf) as archive:
+            if bad := archive.testzip():
+                raise ValueError(f"invalid standalone ZIP CRC: {bad}")
+            for filename in STANDALONE_REQUIRED:
+                if archive.getinfo(filename).file_size == 0:
+                    raise ValueError(f"empty standalone member: {filename}")
+            with archive.open("gewu-ui.exe") as ui_exe:
+                require_x64_pe(ui_exe)
+
+
 def assemble(app, web, host):
     shutil.copytree(web, app / "web", ignore=shutil.ignore_patterns("*.gz", "*.br"))
     set_web_title(app / "web")
@@ -221,18 +304,35 @@ def package():
     parser.add_argument("host", type=Path)
     parser.add_argument("output", type=Path, help="archive path without .zip")
     parser.add_argument("--timings", type=Path, help="write incremental stage telemetry")
+    parser.add_argument("--standalone", type=Path, help="gewu-standalone.exe stub for single-file output")
+    parser.add_argument("--standalone-out", type=Path, help="output path for single-file GEWU.exe")
     parser.add_argument("--windows-timeout", type=int, default=1500, metavar="SECONDS")
     parser.add_argument("--web-timeout", type=int, default=300, metavar="SECONDS")
     args = parser.parse_args()
     if not args.host.is_file():
         parser.error("missing gewu-workbench.exe")
+    if bool(args.standalone) != bool(args.standalone_out):
+        parser.error("--standalone and --standalone-out must be supplied together")
+    if args.standalone and not args.standalone.is_file():
+        parser.error("missing gewu-standalone.exe")
     if not 1 <= args.windows_timeout <= 3600 or not 1 <= args.web_timeout <= 3600:
         parser.error("target timeouts must be in 1..3600 seconds")
     output = Path(str(args.output) + ".zip")
     try:
         if paths_overlap(output, args.host):
             parser.error("the ZIP output must not overwrite the input Windows host")
-        if args.timings and (paths_overlap(args.timings, args.host) or paths_overlap(args.timings, output)):
+        if args.standalone_out and (
+            paths_overlap(args.standalone_out, args.host)
+            or paths_overlap(args.standalone_out, args.standalone)
+            or paths_overlap(args.standalone_out, output)
+        ):
+            parser.error("--standalone-out must not overwrite inputs or the ZIP output")
+        if args.timings and (
+            paths_overlap(args.timings, args.host)
+            or paths_overlap(args.timings, output)
+            or (args.standalone and paths_overlap(args.timings, args.standalone))
+            or (args.standalone_out and paths_overlap(args.timings, args.standalone_out))
+        ):
             parser.error("--timings must not overwrite the host or a ZIP")
     except (OSError, RuntimeError) as error:
         parser.error(f"cannot validate package paths: {error}")
@@ -257,6 +357,12 @@ def package():
                 run_nsh(nsh, ["package", "--target", target, *extra, "-o", str(base / folder)], timeout)
         with progress.stage("assemble"):
             assemble(app, base / "web/GEWU", args.host)
+        if args.standalone and args.standalone_out:
+            with progress.stage("standalone_exe"):
+                args.standalone_out.parent.mkdir(parents=True, exist_ok=True)
+                build_standalone_exe(args.standalone, app, args.standalone_out)
+                progress.data["standalone_sha256"] = sha256(args.standalone_out)
+                progress.data["standalone_bytes"] = args.standalone_out.stat().st_size
         # Validate before replacing any existing archive.
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(delete=False, dir=output.parent, suffix=".zip.tmp") as staged:

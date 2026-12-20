@@ -164,6 +164,8 @@ jobs:
           nsh --version
           output="target/GEWU-Windows-x64-$GITHUB_SHA"
           python scripts/package-workbench.py target/release/gewu-workbench.exe "$output" \
+            --standalone target/release/gewu-standalone.exe \
+            --standalone-out "$output.exe" \
             --timings target/windows-evidence/package.json
       - name: Test the extracted Windows host (not GUI)
         timeout-minutes: 5
@@ -176,7 +178,10 @@ jobs:
           done
           cmp target/release/gewu-workbench.exe target/unpacked/GEWU/gewu-workbench.exe
           python scripts/test_workbench_recovery.py target/unpacked/GEWU/gewu-workbench.exe target/release/gewu-engine.exe
-          sha256sum "$output.zip"
+          LOCALAPPDATA="$(cygpath -w "$PWD/target/standalone-smoke")" "$output.exe" --extract-only
+          test -s target/standalone-smoke/GEWU/runtime/*/gewu-ui.exe
+          test -s target/standalone-smoke/GEWU/runtime/*/nsh/bundle.nshc
+          sha256sum "$output.zip" "$output.exe"
       - name: Test the extracted Windows host without PDF tools (not GUI)
         timeout-minutes: 3
         run: |
@@ -195,5 +200,11 @@ jobs:
         with:
           archive: false
           path: target/GEWU-Windows-x64-*.zip
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: target/GEWU-Windows-x64-*.exe
           retention-days: 7
           if-no-files-found: error

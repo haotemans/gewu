@@ -735,8 +735,10 @@ dependencies = [
  "axum",
  "gewu-engine",
  "serde_json",
+ "sha2",
  "tokio",
  "tower-http",
+ "zip",
 ]
 
 [[package]]

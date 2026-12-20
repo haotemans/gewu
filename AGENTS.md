@@ -32,42 +32,28 @@ gh run watch <RUN_ID> --exit-status
   ```
 - CI 覆盖三项检查：`backend`（Ubuntu 后端测试、clippy、依赖边界与迁移检查）、`native-shell`（NSH 0.10.1 与 TypeScript 5.9.3 构建/测试）、`windows`（构建 `gewu-workbench.exe` / `gewu-engine.exe`，并通过 `scripts/package-workbench.py` 打包 Windows 便携包并执行无 GUI 宿主冒烟测试）。
 
-### 第三步：下载 Windows 产物（含 `.exe`）回 `dist/`
-`windows` job 成功后，会上传与当前提交 SHA 绑定的便携包 Artifact：`GEWU-Windows-x64-<FULL_SHA>.zip`（保留 7 天，同时上传 `windows-build-evidence-<FULL_SHA>` 日志，保留 14 天）。
+### 第三步：下载 Windows 产物（含单文件 `GEWU.exe`）回 `dist/`
+`windows` job 成功后，会上传与当前提交 SHA 绑定的两份 Windows Artifact（均保留 7 天，同时上传 `windows-build-evidence-<FULL_SHA>` 日志，保留 14 天）：
+- **单文件完整版**：`GEWU-Windows-x64-<FULL_SHA>.exe`（无控制台黑框、内嵌格物图标、Rust 后端与 NSH 前端一体，任意位置直接双击运行）
+- **便携 ZIP 版**（含 Web 入口）：`GEWU-Windows-x64-<FULL_SHA>.zip`
 
-使用 `gh` 将对应本次提交的 Windows 产物拉回本地 `dist/`：
+使用 `gh` 将对应本次提交的单文件 `GEWU.exe` 拉回本地 `dist/`：
 
 ```powershell
 $sha = git rev-parse HEAD
 $runId = (gh run list --workflow gewu-ci.yml --commit $sha --json databaseId,status,conclusion --jq '.[0].databaseId')
 
-if (Test-Path dist\GEWU) { Remove-Item -Recurse -Force dist\GEWU }
 New-Item -ItemType Directory -Force dist | Out-Null
+gh run download $runId -n "GEWU-Windows-x64-$sha.exe" -D dist
+Move-Item -Force "dist\GEWU-Windows-x64-$sha.exe" "dist\GEWU.exe"
 
-gh run download $runId -n "GEWU-Windows-x64-$sha.zip" -D dist
-
-# 若下载结果保留为 zip 文件则自动解压
-$zip = Get-ChildItem dist -Filter "GEWU-Windows-x64-*.zip" | Select-Object -First 1
-if ($zip -and -not (Test-Path dist\GEWU\GEWU.exe)) {
-    Expand-Archive -Path $zip.FullName -DestinationPath dist -Force
-}
-
-# 核对关键可执行文件已就位
-Get-Item dist\GEWU\GEWU.exe, dist\GEWU\gewu-workbench.exe, dist\GEWU\Start.cmd, dist\GEWU\Demo.cmd
+# 核对单文件可执行程序已就位
+Get-Item dist\GEWU.exe
 ```
 
-下载解压后的 `dist/GEWU/` 目录结构：
-- `GEWU.exe`：Native Shell 桌面窗口外壳
-- `gewu-workbench.exe`：Rust 本地后端宿主（默认带 `--features ai`）
-- `Start.cmd` / `Demo.cmd`：桌面个人库 / 桌面示例库启动入口
-- `StartWeb.cmd` / `DemoWeb.cmd`：本机浏览器个人库 / 示例库入口（`http://127.0.0.1:8792/`）
-- `nsh/`、`web/`、`WORKBENCH.md` 及许可证文件
-
 ### 第四步：本地运行与验证
-- **不要单独双击 `dist\GEWU\GEWU.exe`**（缺少后端宿主）。请保留完整 `dist\GEWU\` 目录并通过以下脚本启动：
-  - `dist\GEWU\Demo.cmd`：使用示例库（`%LOCALAPPDATA%\GEWU\example.sqlite`）快速验证
-  - `dist\GEWU\Start.cmd`：使用个人库（`%LOCALAPPDATA%\GEWU\workspace.sqlite`）
-  - `dist\GEWU\DemoWeb.cmd` / `dist\GEWU\StartWeb.cmd`：本机 Web 预览
+- **直接双击 `dist\GEWU.exe`** 即可启动完整桌面工作台（无黑框，默认使用 `%LOCALAPPDATA%\GEWU\workspace.sqlite`）；如需示例库，可运行 `dist\GEWU.exe --demo`。
+- 如需本机 Web 预览（`http://127.0.0.1:8792/`），可另下载便携包 `GEWU-Windows-x64-<FULL_SHA>.zip` 解压至 `dist\GEWU\` 后运行 `DemoWeb.cmd` / `StartWeb.cmd`。
 - 便携包不附带 Poppler；如需在本地测试 PDF 页面渲染与精确引用，需确保本机 `PATH` 可调用 `pdfinfo`、`pdftotext`、`pdftoppm`。
 - 记录验证结论时，明确区分 **CI 构建通过**、**下载到 `dist/` 后冒烟验证**、**Windows 实机界面验证**，并核对产物对应的 `git rev-parse HEAD` SHA，避免拿旧产物充当新构建结果。
 
