@@ -52,6 +52,7 @@ import {
   type Part,
   type Config,
   type Draft,
+  type AiConfig,
 } from "./sdk";
 import { Logo, Icon, Landscape } from "./Art";
 import {
@@ -142,6 +143,58 @@ function App() {
     studioFilter = signal<"all" | "visual" | "flashcard" | "choice" | "input">("all"),
     visualUnderstood = signal<Record<string, boolean>>({}),
     attachedQuote = signal("");
+  const aiProvider = signal<"deepseek" | "openai">("deepseek"),
+    aiModel = signal(""),
+    aiBaseUrl = signal(""),
+    aiKeyInput = signal(""),
+    aiHasKey = signal(false),
+    aiKeySource = signal<"credential" | "env" | "none">("none"),
+    aiEndpoint = signal(""),
+    aiNotice = signal(""),
+    aiLoaded = signal(false),
+    aiSaving = signal(false);
+  function applyAiStatus(s: AiConfig) {
+    aiProvider.set(s.provider);
+    aiModel.set(s.model);
+    aiBaseUrl.set(s.base_url);
+    aiEndpoint.set(s.endpoint);
+    aiHasKey.set(s.has_key);
+    aiKeySource.set(s.key_source);
+    aiLoaded.set(true);
+    config.set({ ...config(), model: s.model.trim() || null });
+  }
+  async function loadAiSettings() {
+    if (!config().ai_config) return;
+    aiNotice.set("");
+    aiKeyInput.set("");
+    try {
+      applyAiStatus(await api.aiConfig.get());
+    } catch (e) {
+      aiNotice.set(String(e));
+    }
+  }
+  async function saveAiSettings(clearKey = false) {
+    if (aiSaving() || !config().ai_config) return;
+    aiSaving.set(true);
+    aiNotice.set("");
+    try {
+      const key = aiKeyInput().trim();
+      const saved = await api.aiConfig.save({
+        provider: aiProvider(),
+        model: aiModel().trim(),
+        base_url: aiBaseUrl().trim(),
+        ...(key && !clearKey ? { api_key: key } : {}),
+        clear_key: clearKey,
+      });
+      aiKeyInput.set("");
+      applyAiStatus(saved);
+      aiNotice.set(clearKey ? "已清除保存的密钥" : "模型配置已保存，立即生效");
+    } catch (e) {
+      aiNotice.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      aiSaving.set(false);
+    }
+  }
   const config = signal<Config>({ model: null, demo: false, session: "" }),
     books = signal<Doc[]>([]),
     book = signal<Doc | undefined>(undefined),
@@ -2268,6 +2321,7 @@ function App() {
               if (pendingReader !== undefined) rememberReader();
               windowInput.set("");
               form("工作空间设置");
+              if (config().ai_config) void loadAiSettings();
             }}
           />
         </View>
@@ -3179,12 +3233,211 @@ function App() {
                       <If when={!!checking()}>
                         <Text style={small}>{checking()}</Text>
                       </If>
-                      <Text style={title}>{config().model || "模型未配置"}</Text>
-                      <Text style={field}>
-                        {
-                          "单机模式 · 127.0.0.1\n在启动前设置 GEWU_MODEL、GEWU_PROVIDER 和对应的 API 密钥即可在笔记本内启用云端对话。"
+                      <If
+                        when={!!config().ai_config}
+                        else={
+                          <>
+                            <Text style={title}>{config().model || "模型未配置"}</Text>
+                            <Text style={field}>
+                              {
+                                "单机模式 · 127.0.0.1\n在启动前设置 GEWU_MODEL、GEWU_PROVIDER 和对应的 API 密钥即可在笔记本内启用云端对话。"
+                              }
+                            </Text>
+                          </>
                         }
-                      </Text>
+                      >
+                        <View
+                          style={{
+                            gap: 12,
+                            padding: 16,
+                            borderRadius: 16,
+                            borderCurve: "continuous",
+                            backgroundColor: tokens.paperSubtle,
+                            borderWidth: 1,
+                            borderColor: tokens.borderSubtle,
+                          }}
+                        >
+                          <View style={{ ...row, justifyContent: "space-between", flexWrap: "wrap" }}>
+                            <View style={{ ...row, gap: 7 }}>
+                              <Icon name="sparkles" size={16} color={tokens.lavender} />
+                              <Text style={{ fontSize: 15, fontWeight: 650, color: ink }}>模型与 API 配置</Text>
+                            </View>
+                            <View
+                              style={{
+                                paddingHorizontal: 9,
+                                paddingVertical: 3,
+                                borderRadius: 999,
+                                backgroundColor:
+                                  aiKeySource() === "credential"
+                                    ? tokens.mistBlueSoft
+                                    : aiKeySource() === "env"
+                                      ? tokens.lavenderSoft
+                                      : "rgba(118, 134, 174, 0.12)",
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  color:
+                                    aiKeySource() === "credential"
+                                      ? violet
+                                      : aiKeySource() === "env"
+                                        ? tokens.lavenderText
+                                        : muted,
+                                }}
+                              >
+                                {aiKeySource() === "credential"
+                                  ? "已配置 · 凭据管理器"
+                                  : aiKeySource() === "env"
+                                    ? "已配置 · 环境变量"
+                                    : aiHasKey()
+                                      ? "本地回环 · 无需密钥"
+                                      : "未配置"}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View style={{ gap: 6 }}>
+                            <Text style={{ ...small, fontWeight: 600 }}>供应商</Text>
+                            <View style={{ ...segmentedTrackStyle, alignSelf: "flex-start" }}>
+                              {(
+                                [
+                                  ["deepseek", "DeepSeek"],
+                                  ["openai", "OpenAI / 兼容"],
+                                ] as const
+                              ).map(([id, label]) => (
+                                <View
+                                  role="button"
+                                  onPress={() => aiProvider.set(id)}
+                                  style={{
+                                    paddingHorizontal: 14,
+                                    paddingVertical: 5,
+                                    borderRadius: 999,
+                                    ...(aiProvider() === id ? segmentedActiveStyle : {}),
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 12.5,
+                                      fontWeight: aiProvider() === id ? 600 : 500,
+                                      color: aiProvider() === id ? ink : muted,
+                                    }}
+                                  >
+                                    {label}
+                                  </Text>
+                                </View>
+                              ))}
+                            </View>
+                          </View>
+
+                          <View style={{ gap: 5 }}>
+                            <Text style={{ ...small, fontWeight: 600 }}>模型名称</Text>
+                            <Input
+                              testID="ai-model-input"
+                              style={{
+                                height: 38,
+                                fontSize: 13.5,
+                                color: ink,
+                                backgroundColor: "#FFFFFF",
+                                borderWidth: 1,
+                                borderColor: tokens.borderSubtle,
+                                borderRadius: 10,
+                                paddingHorizontal: 11,
+                              }}
+                              value={aiModel()}
+                              onChange={(e) => aiModel.set(e.value)}
+                              placeholder={
+                                aiProvider() === "deepseek"
+                                  ? "例如：deepseek-chat"
+                                  : "例如：gpt-4o-mini / qwen2.5:14b"
+                              }
+                            />
+                          </View>
+
+                          <View style={{ gap: 5 }}>
+                            <Text style={{ ...small, fontWeight: 600 }}>自定义接口地址（Base URL，可选）</Text>
+                            <Input
+                              testID="ai-baseurl-input"
+                              style={{
+                                height: 38,
+                                fontSize: 13.5,
+                                color: ink,
+                                backgroundColor: "#FFFFFF",
+                                borderWidth: 1,
+                                borderColor: tokens.borderSubtle,
+                                borderRadius: 10,
+                                paddingHorizontal: 11,
+                              }}
+                              value={aiBaseUrl()}
+                              onChange={(e) => aiBaseUrl.set(e.value)}
+                              placeholder="留空使用官方地址，如 https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                            />
+                            <If when={aiLoaded() && !!aiEndpoint()}>
+                              <Text style={{ fontSize: 11.5, color: tokens.tertiary }}>
+                                {"当前实际请求地址：" + aiEndpoint()}
+                              </Text>
+                            </If>
+                          </View>
+
+                          <View style={{ gap: 5 }}>
+                            <Text style={{ ...small, fontWeight: 600 }}>API Key</Text>
+                            <Input
+                              testID="ai-key-input"
+                              masked
+                              style={{
+                                height: 38,
+                                fontSize: 13.5,
+                                color: ink,
+                                backgroundColor: "#FFFFFF",
+                                borderWidth: 1,
+                                borderColor: tokens.borderSubtle,
+                                borderRadius: 10,
+                                paddingHorizontal: 11,
+                              }}
+                              value={aiKeyInput()}
+                              onChange={(e) => aiKeyInput.set(e.value)}
+                              placeholder={
+                                aiHasKey() && aiKeySource() !== "none"
+                                  ? "已保存密钥（留空保持不变，输入新密钥覆盖）"
+                                  : "输入 API Key（Windows 上保存至系统凭据管理器）"
+                              }
+                            />
+                            <Text style={{ fontSize: 11, lineHeight: 16, color: tokens.tertiary }}>
+                              密钥仅保存在本机安全凭据中，不会写入笔记数据库或回传界面；远程地址须使用 https://。
+                            </Text>
+                          </View>
+
+                          <View style={{ ...row, flexWrap: "wrap", gap: 8 }}>
+                            <Button
+                              primary
+                              icon="save"
+                              label={aiSaving() ? "保存中…" : "保存模型配置"}
+                              action={() => void saveAiSettings(false)}
+                            />
+                            <If when={aiKeySource() === "credential"}>
+                              <Button
+                                icon="x"
+                                label="清除已存密钥"
+                                action={() => void saveAiSettings(true)}
+                              />
+                            </If>
+                          </View>
+
+                          <If when={!!aiNotice()}>
+                            <Text
+                              style={{
+                                fontSize: 12.5,
+                                color: aiNotice().includes("失败") || aiNotice().includes("Error")
+                                  ? tokens.dangerText
+                                  : violet,
+                              }}
+                            >
+                              {aiNotice()}
+                            </Text>
+                          </If>
+                        </View>
+                      </If>
                       <Button
                         icon="panel-left"
                         label="还原布局"

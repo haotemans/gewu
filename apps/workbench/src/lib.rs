@@ -10,7 +10,7 @@ use gewu_engine::{
     Change, Command, Content, Engine, PdfToolsUnavailable, Query, Request, Result, Uuid,
 };
 use serde_json::{Value, json};
-use std::{env, path::PathBuf};
+use std::path::PathBuf;
 use tower_http::services::ServeDir;
 
 mod changes;
@@ -36,9 +36,27 @@ struct App {
     demo: bool,
     research_publication: bool,
     research_previews: research_publication::Pending,
-    model: Option<String>,
+    #[cfg(feature = "ai")]
+    ai_status: std::sync::Arc<std::sync::RwLock<gewu_engine::ai::AiConfigStatus>>,
     #[cfg(feature = "ai")]
     previews: outbound::Previews,
+}
+
+impl App {
+    fn active_model(&self) -> Option<String> {
+        #[cfg(feature = "ai")]
+        {
+            self.ai_status
+                .read()
+                .ok()
+                .map(|s| s.model.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            None
+        }
+    }
 }
 
 fn client(headers: &HeaderMap) -> bool {
@@ -66,10 +84,11 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
         return Ok(json!({
             "demo": app.demo,
-            "model": app.model,
+            "model": app.active_model(),
             "session": app.feed.session,
             "research_publication": app.research_publication,
             "learning_adjustment": true,
+            "ai_config": cfg!(feature = "ai"),
         }));
     }
     if op == "check" {
@@ -249,6 +268,68 @@ async fn import(
     .map_err(|_| StatusCode::CONFLICT)
 }
 
+#[cfg(feature = "ai")]
+async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
+    authorize(&app, &h)?;
+    if !h.contains_key("x-gewu-session") {
+        return Err(StatusCode::PRECONDITION_FAILED);
+    }
+    let input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    match input.get("op").and_then(Value::as_str) {
+        Some("get") => {
+            let status = gewu_engine::ai::load_ai_config().await;
+            if let Ok(mut guard) = app.ai_status.write() {
+                *guard = status.clone();
+            }
+            serde_json::to_value(status)
+                .map(Json)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        Some("save") => {
+            let provider =
+                serde_json::from_value(input.get("provider").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+            let model = input
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let base_url = input
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let api_key = input
+                .get("api_key")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let clear_key = input
+                .get("clear_key")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let saved = gewu_engine::ai::save_ai_config(gewu_engine::ai::AiConfigUpdate {
+                provider,
+                model,
+                base_url,
+                api_key,
+                clear_key,
+            })
+            .await
+            .map_err(|err| {
+                eprintln!("workbench ai-config: {err}");
+                StatusCode::CONFLICT
+            })?;
+            app.previews.clear();
+            if let Ok(mut guard) = app.ai_status.write() {
+                *guard = saved.clone();
+            }
+            serde_json::to_value(saved)
+                .map(Json)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
 pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
     let ServeOptions {
         path,
@@ -273,16 +354,19 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
         eprintln!("Paused {interrupted} interrupted jobs. Review before retrying.")
     }
     let feed = changes::Feed::start(engine)?;
-    let model = if cfg!(feature = "ai") {
-        env::var("GEWU_MODEL").ok().filter(|s| !s.is_empty())
-    } else {
-        None
-    };
+    #[cfg(feature = "ai")]
+    let ai_status = std::sync::Arc::new(std::sync::RwLock::new(
+        gewu_engine::ai::load_ai_config().await,
+    ));
     let research_publication = desktop_ui.is_some() && web_dir.is_none();
     let mut router = Router::new().route("/ui/{op}", post(api)).route(
         "/ui/import/{book}/{title}",
         post(import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     );
+    #[cfg(feature = "ai")]
+    {
+        router = router.route("/ui/ai-config", post(ai_config));
+    }
     if research_publication {
         router = router.route(
             "/ui/research-publication",
@@ -294,7 +378,8 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
         demo,
         research_publication,
         research_previews: Default::default(),
-        model,
+        #[cfg(feature = "ai")]
+        ai_status,
         #[cfg(feature = "ai")]
         previews: Default::default(),
         feed,
@@ -330,6 +415,7 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
 
     #[test]
     fn rejects_foreign_pages_and_proxy_requests() {
@@ -355,7 +441,17 @@ mod tests {
             demo: true,
             research_publication: false,
             research_previews: Default::default(),
-            model: None,
+            #[cfg(feature = "ai")]
+            ai_status: std::sync::Arc::new(std::sync::RwLock::new(
+                gewu_engine::ai::AiConfigStatus {
+                    provider: serde_json::from_value(json!("openai")).unwrap(),
+                    model: String::new(),
+                    base_url: String::new(),
+                    endpoint: "https://api.openai.com/v1/chat/completions".into(),
+                    has_key: false,
+                    key_source: "none".into(),
+                },
+            )),
             #[cfg(feature = "ai")]
             previews: Default::default(),
         };
@@ -397,6 +493,53 @@ mod tests {
         assert_eq!(authorize(&app, &h), Err(StatusCode::PRECONDITION_FAILED));
         drop(app);
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "ai")]
+    #[tokio::test]
+    async fn ai_config_requires_session_and_never_returns_secrets() -> Result<()> {
+        let path = env::temp_dir().join(format!("gewu-ai-{}.sqlite", Uuid::new_v4()));
+        let app = App {
+            feed: changes::Feed::start(Engine::open(&path)?)?,
+            path: path.clone(),
+            demo: false,
+            research_publication: false,
+            research_previews: Default::default(),
+            ai_status: std::sync::Arc::new(std::sync::RwLock::new(
+                gewu_engine::ai::AiConfigStatus {
+                    provider: serde_json::from_value(json!("deepseek")).unwrap(),
+                    model: "deepseek-chat".into(),
+                    base_url: String::new(),
+                    endpoint: "https://api.deepseek.com/chat/completions".into(),
+                    has_key: true,
+                    key_source: "credential".into(),
+                },
+            )),
+            previews: Default::default(),
+        };
+        let mut h = HeaderMap::new();
+        h.insert("host", HOST.parse().unwrap());
+        h.insert("x-gewu-client", "workbench".parse().unwrap());
+        let err = ai_config(
+            State(app.clone()),
+            h.clone(),
+            Bytes::from(r#"{"op":"get"}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, StatusCode::PRECONDITION_FAILED);
+
+        h.insert("x-gewu-session", app.feed.session.parse().unwrap());
+        let status = ai_config(State(app.clone()), h, Bytes::from(r#"{"op":"get"}"#))
+            .await
+            .unwrap()
+            .0;
+        assert!(status.get("api_key").is_none());
+        assert!(status.get("provider").is_some());
+        assert!(status.get("endpoint").is_some());
+        drop(app);
+        let _ = std::fs::remove_file(path);
         Ok(())
     }
 }

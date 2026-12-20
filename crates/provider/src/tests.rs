@@ -278,3 +278,50 @@ async fn oversized_request_is_rejected_before_not_configured_or_network() {
         Err(ChatError::RequestTooLarge)
     ));
 }
+
+#[test]
+fn normalizes_and_validates_custom_endpoints() {
+    assert_eq!(
+        normalize_endpoint(Vendor::Deepseek, None).unwrap(),
+        Vendor::Deepseek.endpoint()
+    );
+    assert_eq!(
+        normalize_endpoint(Vendor::Openai, Some("   ")).unwrap(),
+        Vendor::Openai.endpoint()
+    );
+    assert_eq!(
+        normalize_endpoint(Vendor::Openai, Some("https://proxy.example.com/v1")).unwrap(),
+        "https://proxy.example.com/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_endpoint(Vendor::Openai, Some("https://proxy.example.com/v1/")).unwrap(),
+        "https://proxy.example.com/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_endpoint(Vendor::Openai, Some("https://proxy.example.com")).unwrap(),
+        "https://proxy.example.com/chat/completions"
+    );
+    assert_eq!(
+        normalize_endpoint(
+            Vendor::Deepseek,
+            Some("https://proxy.example.com/custom/chat/completions/")
+        )
+        .unwrap(),
+        "https://proxy.example.com/custom/chat/completions"
+    );
+    assert_eq!(
+        normalize_endpoint(Vendor::Openai, Some("http://127.0.0.1:11434/v1")).unwrap(),
+        "http://127.0.0.1:11434/v1/chat/completions"
+    );
+    assert!(is_loopback_http(
+        "http://localhost:8000/v1/chat/completions"
+    ));
+    assert!(!is_loopback_http(
+        "https://127.0.0.1:8000/v1/chat/completions"
+    ));
+    assert!(normalize_endpoint(Vendor::Openai, Some("http://example.com/v1")).is_err());
+    assert!(normalize_endpoint(Vendor::Openai, Some("https://user:pass@example.com/v1")).is_err());
+    assert!(normalize_endpoint(Vendor::Openai, Some("https://example.com/v1?x=1")).is_err());
+    assert!(normalize_endpoint(Vendor::Openai, Some("https://example.com/v1#frag")).is_err());
+    assert!(normalize_endpoint(Vendor::Openai, Some("ftp://example.com/v1")).is_err());
+}

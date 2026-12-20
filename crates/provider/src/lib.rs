@@ -38,7 +38,7 @@ pub struct ChatClient {
     desktop_keys: Option<DesktopKeys>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vendor {
     Openai,
@@ -53,6 +53,57 @@ impl Vendor {
             Self::Deepseek => "https://api.deepseek.com/chat/completions",
         }
     }
+}
+
+pub fn is_loopback_http(endpoint: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
+    )
+}
+
+/// Normalize an optional user-supplied base URL or full chat-completions URL.
+/// Remote endpoints must use HTTPS; plain HTTP is allowed only for explicit loopback hosts.
+pub fn normalize_endpoint(vendor: Vendor, base_url: Option<&str>) -> Result<String, ChatError> {
+    let Some(raw) = base_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(vendor.endpoint().to_owned());
+    };
+    let mut url = reqwest::Url::parse(raw).map_err(|_| ChatError::InvalidChat)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ChatError::InvalidChat);
+    }
+    let scheme = url.scheme();
+    let allowed = scheme == "https"
+        || (scheme == "http"
+            && matches!(
+                url.host_str(),
+                Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
+            ));
+    if !allowed || url.host_str().is_none() {
+        return Err(ChatError::InvalidChat);
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    if !path.ends_with("/chat/completions") {
+        let next_path = if path.is_empty() {
+            "/chat/completions".to_owned()
+        } else {
+            format!("{path}/chat/completions")
+        };
+        url.set_path(&next_path);
+    } else if url.path().ends_with('/') {
+        url.set_path(&path);
+    }
+    Ok(url.to_string())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -115,6 +166,39 @@ impl ChatClient {
         let mut client = Self::new(None, None)?;
         client.desktop_keys = Some(keys);
         Ok(client)
+    }
+
+    /// Build a client pinned to one validated endpoint and key (supports custom OpenAI-compatible URLs).
+    pub fn from_endpoint_and_key(
+        vendor: Vendor,
+        endpoint: String,
+        key: Option<String>,
+    ) -> Result<Self, ChatError> {
+        let normalized = normalize_endpoint(vendor, Some(&endpoint))?;
+        let http = Client::builder()
+            .https_only(!is_loopback_http(&normalized))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|_| ChatError::Unreachable)?;
+        let effective_key = key
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| is_loopback_http(&normalized).then(|| "local".to_owned()));
+        let mut openai = Provider::new(Vendor::Openai.endpoint(), None);
+        let mut deepseek = Provider::new(Vendor::Deepseek.endpoint(), None);
+        match vendor {
+            Vendor::Openai => openai = Provider::new(&normalized, effective_key),
+            Vendor::Deepseek => deepseek = Provider::new(&normalized, effective_key),
+        }
+        Ok(Self {
+            #[cfg(any(windows, test))]
+            desktop_keys: None,
+            http,
+            openai,
+            deepseek,
+        })
     }
 
     fn new(openai: Option<String>, deepseek: Option<String>) -> Result<Self, reqwest::Error> {

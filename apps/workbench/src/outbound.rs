@@ -11,6 +11,12 @@ use std::{
 pub(super) struct Previews(Arc<Mutex<VecDeque<Job>>>);
 
 impl Previews {
+    pub(super) fn clear(&self) {
+        if let Ok(mut queue) = self.0.lock() {
+            queue.clear();
+        }
+    }
+
     pub(super) fn confirm(&self, body: Bytes) -> Result<Job> {
         let input: Value = serde_json::from_slice(&body)?;
         let request: Uuid = serde_json::from_value(input["request"].clone())?;
@@ -32,7 +38,15 @@ impl Previews {
 }
 
 pub(super) fn preview(app: &App, body: Bytes) -> Result<Value> {
-    let model = app.model.as_ref().ok_or("model disabled")?;
+    let status = app
+        .ai_status
+        .read()
+        .map_err(|_| "model status unavailable")?
+        .clone();
+    let model = status.model.trim().to_owned();
+    if model.is_empty() {
+        return Err("model disabled".into());
+    }
     let input: Value = serde_json::from_slice(&body)?;
     let e = Engine::open(&app.path)?;
     let book = serde_json::from_value(input["book"].clone())?;
@@ -69,9 +83,10 @@ pub(super) fn preview(app: &App, body: Bytes) -> Result<Value> {
     } else {
         json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
     };
+    let custom_endpoint = (!status.base_url.trim().is_empty()).then_some(status.endpoint);
     let mut job: Job = serde_json::from_value(json!({
         "request":Uuid::new_v4(),"source":source.id,"revision":source.rev,
-        "model":model,"provider":env::var("GEWU_PROVIDER").unwrap_or_else(|_|"openai".into()),
+        "model":model,"provider":status.provider,"endpoint":custom_endpoint,
         "allow_cloud":false,"prompt":input["prompt"],"task":task
     }))?;
     let result = e.preview_outbound(&mut job)?;

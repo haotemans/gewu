@@ -64,7 +64,11 @@ impl DesktopKeys {
         }
     }
 
-    pub(super) async fn read(&self, vendor: Vendor) -> Result<String, ChatError> {
+    pub async fn has_key(&self, vendor: Vendor) -> bool {
+        self.read(vendor).await.is_ok()
+    }
+
+    pub async fn read(&self, vendor: Vendor) -> Result<String, ChatError> {
         let entry = self.entry(vendor);
         match tokio::task::spawn_blocking(move || entry.get_password()).await {
             Ok(Ok(key)) if !key.trim().is_empty() => Ok(key),

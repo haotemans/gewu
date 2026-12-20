@@ -72,7 +72,7 @@ fn fingerprint(
     let binding = json!({
         "v":2,"request":job.request,"book":book,"source":job.source,"revision":job.revision,
         "task":job.task,"expires":expires,"provider":job.provider,
-        "endpoint":job.provider.endpoint(),"body_sha256":digest(request.bytes()),
+        "endpoint":job.effective_endpoint(),"body_sha256":digest(request.bytes()),
         "max_request_bytes":request.limit(),
     });
     Ok(digest(&serde_json::to_vec(&binding)?))
@@ -121,7 +121,7 @@ impl Engine {
         job.approval = Some(OutboundApproval { expires, digest });
         Ok(
             json!({"request":job.request,"expires":expires,"provider":job.provider,
-            "endpoint":job.provider.endpoint(),"model":job.model,"payload":payload,
+            "endpoint":job.effective_endpoint(),"model":job.model,"payload":payload,
             "request_bytes":request.bytes().len(),"max_request_bytes":request.limit()}),
         )
     }
@@ -227,6 +227,7 @@ mod tests {
             revision: 1,
             provider: Vendor::Openai,
             model: "fixture".into(),
+            endpoint: None,
             prompt: "test".into(),
             allow_cloud: false,
             approval: None,

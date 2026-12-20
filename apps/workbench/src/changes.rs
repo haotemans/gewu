@@ -95,6 +95,7 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
 
     #[tokio::test]
     async fn multiple_waiters_reconnect_and_ignore_failed_or_replayed_writes() -> Result<()> {

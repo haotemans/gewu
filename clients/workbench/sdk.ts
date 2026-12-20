@@ -55,7 +55,15 @@ export type OutboundPreview = {
 };
 export type Config = {
   model: string | null; demo: boolean; session: string;
-  research_publication?: boolean; learning_adjustment?: boolean;
+  research_publication?: boolean; learning_adjustment?: boolean; ai_config?: boolean;
+};
+export type AiConfig = {
+  provider: "deepseek" | "openai";
+  model: string;
+  base_url: string;
+  endpoint: string;
+  has_key: boolean;
+  key_source: "credential" | "env" | "none";
 };
 export type ReviewedChat = { chat: string; prompt: string };
 export type ResearchCursor = { book: string; created: number; chat: string };
@@ -151,6 +159,8 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
   if (op === "run" && res.status === 409 &&
       (body as { command?: { op?: string } }).command?.op === "apply_learning_adjustment")
     throw new LearningAdjustmentRejected("调整未保存，请重新查看建议。");
+  if (op === "ai-config" && res.status === 409)
+    throw new Error("保存失败：请确认远程接口使用 https://（http:// 仅支持本机回环地址），且 API Key 不含空格");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -236,6 +246,16 @@ export const api = {
     post<OutboundPreview>("preview", { book, context, prompt, topic }),
   ask: (request: string) =>
     post<{ id: string; draft?: string }>("ask", { allow_cloud: true, request }),
+  aiConfig: {
+    get: () => post<AiConfig>("ai-config", { op: "get" }),
+    save: (update: {
+      provider: "deepseek" | "openai";
+      model: string;
+      base_url: string;
+      api_key?: string;
+      clear_key?: boolean;
+    }) => post<AiConfig>("ai-config", { op: "save", ...update }),
+  },
 };
 
 export type Draft = {

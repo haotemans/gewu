@@ -1,0 +1,410 @@
+//! Device-local model and custom-endpoint settings.
+//! Secrets are kept in the OS credential store on Windows (or a 0600 file on Unix),
+//! never inside `workspace.sqlite` and never returned in status payloads.
+use super::*;
+use gewu_chat::{ChatError, is_loopback_http, normalize_endpoint};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+const SETTINGS_FILE: &str = "ai-settings.json";
+#[cfg(not(windows))]
+const SECRETS_FILE: &str = "ai-secrets.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSettings {
+    provider: Vendor,
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiConfigStatus {
+    pub provider: Vendor,
+    pub model: String,
+    pub base_url: String,
+    pub endpoint: String,
+    pub has_key: bool,
+    pub key_source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiConfigUpdate {
+    pub provider: Vendor,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_key: bool,
+}
+
+pub fn config_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return dir.join("GEWU");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return dir.join("GEWU");
+        }
+        if let Some(dir) = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return dir.join(".config").join("GEWU");
+        }
+    }
+    env::temp_dir().join("GEWU")
+}
+
+fn env_provider() -> Vendor {
+    match env::var("GEWU_PROVIDER")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "deepseek" => Vendor::Deepseek,
+        _ => Vendor::Openai,
+    }
+}
+
+fn env_model() -> String {
+    env::var("GEWU_MODEL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn env_key(vendor: Vendor) -> Option<String> {
+    let var = match vendor {
+        Vendor::Openai => "OPENAI_API_KEY",
+        Vendor::Deepseek => "DEEPSEEK_API_KEY",
+    };
+    env::var(var)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], _secret: bool) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    if _secret {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+fn read_settings(dir: &Path) -> Option<StoredSettings> {
+    let data = fs::read(dir.join(SETTINGS_FILE)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+#[cfg(not(windows))]
+#[derive(Default, Serialize, Deserialize)]
+struct StoredSecrets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    openai: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deepseek: Option<String>,
+}
+
+#[cfg(not(windows))]
+fn read_secrets(dir: &Path) -> StoredSecrets {
+    fs::read(dir.join(SECRETS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn save_secret_at(dir: &Path, vendor: Vendor, key: String) -> Result<()> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|c| c.is_ascii_graphic()) {
+        return Err("API Key 格式无效（不能包含空格或控制字符）".into());
+    }
+    let mut secrets = read_secrets(dir);
+    match vendor {
+        Vendor::Openai => secrets.openai = Some(trimmed.to_owned()),
+        Vendor::Deepseek => secrets.deepseek = Some(trimmed.to_owned()),
+    }
+    write_atomic(
+        &dir.join(SECRETS_FILE),
+        &serde_json::to_vec_pretty(&secrets)?,
+        true,
+    )
+}
+
+#[cfg(not(windows))]
+fn remove_secret_at(dir: &Path, vendor: Vendor) -> Result<()> {
+    let mut secrets = read_secrets(dir);
+    match vendor {
+        Vendor::Openai => secrets.openai = None,
+        Vendor::Deepseek => secrets.deepseek = None,
+    }
+    if secrets.openai.is_none() && secrets.deepseek.is_none() {
+        let path = dir.join(SECRETS_FILE);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        return Ok(());
+    }
+    write_atomic(
+        &dir.join(SECRETS_FILE),
+        &serde_json::to_vec_pretty(&secrets)?,
+        true,
+    )
+}
+
+#[cfg(not(windows))]
+fn read_secret_at(dir: &Path, vendor: Vendor) -> Option<String> {
+    let secrets = read_secrets(dir);
+    match vendor {
+        Vendor::Openai => secrets.openai,
+        Vendor::Deepseek => secrets.deepseek,
+    }
+    .filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(windows)]
+async fn stored_key_windows(vendor: Vendor) -> Option<String> {
+    let keys = gewu_chat::DesktopKeys::windows().ok()?;
+    keys.read(vendor).await.ok()
+}
+
+pub(super) async fn stored_key_at(dir: &Path, vendor: Vendor) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        stored_key_windows(vendor).await
+    }
+    #[cfg(not(windows))]
+    {
+        read_secret_at(dir, vendor)
+    }
+}
+
+pub(super) async fn resolve_key(vendor: Vendor) -> Option<String> {
+    let dir = config_dir();
+    stored_key_at(&dir, vendor)
+        .await
+        .or_else(|| env_key(vendor))
+}
+
+fn format_endpoint_error(err: ChatError) -> Box<dyn std::error::Error + Send + Sync> {
+    match err {
+        ChatError::InvalidChat => {
+            "接口地址无效：远程地址必须使用 https://，http:// 仅支持本机 127.0.0.1 / localhost / ::1"
+                .into()
+        }
+        ChatError::InvalidKey => "API Key 格式无效（不能包含空格或控制字符）".into(),
+        ChatError::CredentialStore => "无法访问系统凭据管理器".into(),
+        other => format!("provider: {other:?}").into(),
+    }
+}
+
+pub async fn load_ai_config() -> AiConfigStatus {
+    load_ai_config_at(&config_dir()).await
+}
+
+pub async fn load_ai_config_at(dir: &Path) -> AiConfigStatus {
+    let stored = read_settings(dir);
+    let provider = stored
+        .as_ref()
+        .map(|s| s.provider)
+        .unwrap_or_else(env_provider);
+    let model = stored
+        .as_ref()
+        .map(|s| s.model.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(env_model);
+    let raw_base = stored
+        .as_ref()
+        .and_then(|s| s.base_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let endpoint = normalize_endpoint(provider, (!raw_base.is_empty()).then_some(raw_base))
+        .unwrap_or_else(|_| provider.endpoint().to_owned());
+    let from_store = stored_key_at(dir, provider).await.is_some();
+    let from_env = env_key(provider).is_some();
+    let (has_key, key_source) = if from_store {
+        (true, "credential")
+    } else if from_env {
+        (true, "env")
+    } else if is_loopback_http(&endpoint) {
+        (true, "none")
+    } else {
+        (false, "none")
+    };
+    AiConfigStatus {
+        provider,
+        model,
+        base_url: raw_base.to_owned(),
+        endpoint,
+        has_key,
+        key_source: key_source.to_owned(),
+    }
+}
+
+pub async fn save_ai_config(update: AiConfigUpdate) -> Result<AiConfigStatus> {
+    save_ai_config_at(&config_dir(), update, true).await
+}
+
+pub async fn save_ai_config_at(
+    dir: &Path,
+    update: AiConfigUpdate,
+    use_os_store: bool,
+) -> Result<AiConfigStatus> {
+    let model = update.model.trim().to_owned();
+    let base_url = update
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let _endpoint =
+        normalize_endpoint(update.provider, base_url.as_deref()).map_err(format_endpoint_error)?;
+
+    if update.clear_key {
+        #[cfg(windows)]
+        if use_os_store {
+            let keys = gewu_chat::DesktopKeys::windows().map_err(format_endpoint_error)?;
+            keys.remove(update.provider)
+                .await
+                .map_err(format_endpoint_error)?;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = use_os_store;
+            remove_secret_at(dir, update.provider)?;
+        }
+    } else if let Some(raw_key) = update.api_key {
+        let key = raw_key.trim().to_owned();
+        if !key.is_empty() {
+            #[cfg(windows)]
+            if use_os_store {
+                let keys = gewu_chat::DesktopKeys::windows().map_err(format_endpoint_error)?;
+                keys.save(update.provider, key)
+                    .await
+                    .map_err(format_endpoint_error)?;
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = use_os_store;
+                save_secret_at(dir, update.provider, key)?;
+            }
+        }
+    }
+
+    let settings = StoredSettings {
+        provider: update.provider,
+        model,
+        base_url,
+    };
+    write_atomic(
+        &dir.join(SETTINGS_FILE),
+        &serde_json::to_vec_pretty(&settings)?,
+        false,
+    )?;
+    Ok(load_ai_config_at(dir).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn saves_and_normalizes_custom_base_url_without_exposing_secrets() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let saved = save_ai_config_at(
+            dir.path(),
+            AiConfigUpdate {
+                provider: Vendor::Openai,
+                model: "qwen2.5:14b".into(),
+                base_url: Some("http://127.0.0.1:11434/v1".into()),
+                api_key: if cfg!(windows) {
+                    None
+                } else {
+                    Some("sk-secret-test-value".into())
+                },
+                clear_key: false,
+            },
+            false,
+        )
+        .await?;
+        assert_eq!(saved.provider, Vendor::Openai);
+        assert_eq!(saved.model, "qwen2.5:14b");
+        assert_eq!(saved.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(saved.endpoint, "http://127.0.0.1:11434/v1/chat/completions");
+        let serialized = serde_json::to_string(&saved)?;
+        assert!(!serialized.contains("sk-secret-test-value"));
+        let settings_text = fs::read_to_string(dir.path().join(SETTINGS_FILE))?;
+        assert!(!settings_text.contains("sk-secret-test-value"));
+
+        #[cfg(not(windows))]
+        {
+            assert!(saved.has_key);
+            assert_eq!(saved.key_source, "credential");
+            let cleared = save_ai_config_at(
+                dir.path(),
+                AiConfigUpdate {
+                    provider: Vendor::Openai,
+                    model: "qwen2.5:14b".into(),
+                    base_url: Some("http://127.0.0.1:11434/v1".into()),
+                    api_key: None,
+                    clear_key: true,
+                },
+                false,
+            )
+            .await?;
+            assert!(cleared.has_key); // loopback HTTP works without a key
+            assert_eq!(cleared.key_source, "none");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_insecure_remote_endpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let err = save_ai_config_at(
+            dir.path(),
+            AiConfigUpdate {
+                provider: Vendor::Deepseek,
+                model: "deepseek-chat".into(),
+                base_url: Some("http://remote.example.com/v1".into()),
+                api_key: None,
+                clear_key: false,
+            },
+            false,
+        )
+        .await;
+        assert!(err.is_err());
+        assert!(!dir.path().join(SETTINGS_FILE).exists());
+        Ok(())
+    }
+}
