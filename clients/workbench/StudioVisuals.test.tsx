@@ -65,4 +65,10 @@ test("top progress capsule popover and Studio interactive visual lab work with l
   await app.waitFor("当前为本地优先模式，输入关键词即可在已选资料中快速检索；配置模型后可开启流式问答。");
   await app.press("Studio");
   await app.waitFor("交互式学习 Studio");
+
+  // Verify all three columns remain visible inside a 1280px window without pushing Studio off-screen
+  await app.setViewport(1280, 800);
+  const studioBox = app.layout("交互式学习 Studio")!;
+  expect(studioBox.clipped).toBe(false);
+  expect(studioBox.x + studioBox.width).toBeLessThanOrEqual(1280);
 });

@@ -12,6 +12,7 @@ import {
   signal,
   Picker,
 } from "nsh";
+import { isAvailable as desktopAvailable, titleBar as windowTitleBar } from "nsh/desktop";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { StudioVisualLab, defaultVisualExperiments } from "./StudioVisuals";
@@ -131,8 +132,8 @@ function Button(p: { icon: string; label?: string; action: () => void; primary?:
 }
 function App() {
   const width = signal(1440),
-    left = signal(256),
-    right = signal(340),
+    left = signal(248),
+    right = signal(328),
     showL = signal(true),
     showR = signal(true);
   const progressOpen = signal(false),
@@ -2059,10 +2060,12 @@ function App() {
       onLayout={(e) => width.set(e.bounds.size.width)}
     >
       <View
+        desktop={{ windowDrag: true }}
         style={{
           ...row,
-          height: 48,
-          paddingHorizontal: 14,
+          height: Math.max(48, desktopAvailable ? windowTitleBar().height : 48),
+          paddingLeft: 12 + (desktopAvailable ? windowTitleBar().left : 0),
+          paddingRight: 12 + (desktopAvailable ? windowTitleBar().right : 0),
           gap: 8,
           backgroundColor: tokens.glassHeader,
           glassEffect: "regular",
@@ -2105,8 +2108,8 @@ function App() {
           </Text>
           <Icon name="chevron-down" size={14} color={tokens.tertiary} />
         </View>
-        <If when={width() > 860 && !practicing()}>
-          <View style={{ flex: 1, alignItems: "center", paddingHorizontal: 12 }}>
+        <If when={width() > 960 && !practicing()}>
+          <View style={{ flex: 1, minWidth: 0, alignItems: "center", paddingHorizontal: 10 }}>
             <View
               style={{
                 ...row,
@@ -2150,7 +2153,7 @@ function App() {
             </View>
           </View>
         </If>
-        <If when={width() <= 860 || practicing()}>
+        <If when={width() <= 960 || practicing()}>
           <View style={{ flex: 1 }} />
         </If>
         <If when={width() > 740}>
@@ -2630,7 +2633,7 @@ function App() {
           <Divider />
         </If>
         <If when={practicing()}>
-          <View style={{ ...panel, flex: 1 }}>
+          <View style={{ ...panel, flex: 1, minWidth: 0 }}>
             <View style={{ ...h, borderBottomWidth: 1, borderColor: line }}>
               <Icon
                 name={quiz()?.exercise.kind === "flashcard" ? "layers" : "list-checks"}
@@ -2804,7 +2807,7 @@ function App() {
           </View>
         </If>
         <If when={!solo() && !practicing()}>
-          <View style={{ ...panel, flex: 1 }}>
+          <View style={{ ...panel, flex: 1, minWidth: 0 }}>
             <View style={h}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
               <Text style={title}>{reviewingReader() ? "审阅稿" : paired() ? "笔记" : mode() || "对话"}</Text>
@@ -2862,7 +2865,7 @@ function App() {
               when={mode() === "阅读" && !reviewingReader()}
               else={
                 <Scroll style={{ flex: 1 }}>
-                  <View style={{ paddingHorizontal: 30, paddingBottom: 18, gap: 19 }}>
+                  <View style={{ paddingHorizontal: 22, paddingTop: 14, paddingBottom: 18, gap: 16 }}>
                     <If when={!mode()}>
                       <View
                         style={{
@@ -2913,7 +2916,7 @@ function App() {
                           style={{
                             ...row,
                             flex: 1,
-                            minWidth: 150,
+                            minWidth: 112,
                             padding: 11,
                             borderRadius: 13,
                             borderCurve: "continuous",
@@ -2945,7 +2948,7 @@ function App() {
                           style={{
                             ...row,
                             flex: 1,
-                            minWidth: 150,
+                            minWidth: 112,
                             padding: 11,
                             borderRadius: 13,
                             borderCurve: "continuous",
@@ -2977,7 +2980,7 @@ function App() {
                           style={{
                             ...row,
                             flex: 1,
-                            minWidth: 150,
+                            minWidth: 112,
                             padding: 11,
                             borderRadius: 13,
                             borderCurve: "continuous",
@@ -3186,8 +3189,8 @@ function App() {
                         icon="panel-left"
                         label="还原布局"
                         action={() => {
-                          left.set(256);
-                          right.set(340);
+                          left.set(248);
+                          right.set(328);
                           showL.set(true);
                           showR.set(true);
                           mode.set("");

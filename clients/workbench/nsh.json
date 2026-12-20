@@ -5,6 +5,9 @@
   "build": 1,
   "icon": "./assets/gewu.png",
   "appearance": "light",
-  "window": { "title": "格物 · 工作空间" },
+  "window": {
+    "title": "格物 · 工作空间",
+    "titleBar": { "style": "hidden", "height": 48 }
+  },
   "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true }
 }
