@@ -12,7 +12,8 @@ import {
   signal,
   Picker,
 } from "nsh";
-import { isAvailable as desktopAvailable, titleBar as windowTitleBar } from "nsh/desktop";
+import { currentWindow, isAvailable as desktopAvailable, titleBar as windowTitleBar } from "nsh/desktop";
+import { exit } from "process";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { StudioVisualLab, defaultVisualExperiments } from "./StudioVisuals";
@@ -256,6 +257,14 @@ function App() {
     generation = 0;
   const stop = new AbortController();
   cleanup(() => stop.abort());
+  if (desktopAvailable) {
+    // NSH 0.10.1 can leave its Windows runner alive after the window
+    // closes. Request runner exit so the Rust host can shut down too.
+    currentWindow().on("closePress", () => {
+      stop.abort();
+      exit(0);
+    });
+  }
   async function refresh(reset = false) {
     const token = ++generation;
     const id = scope(),

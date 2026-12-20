@@ -9,5 +9,5 @@
     "title": "格物 · 工作空间",
     "titleBar": { "style": "hidden", "height": 48 }
   },
-  "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true }
+  "capabilities": { "network": { "hosts": ["127.0.0.1"] }, "picker": true, "process": { "exit": true } }
 }
