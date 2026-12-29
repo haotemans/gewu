@@ -5,7 +5,7 @@ use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-fn removed(node: Node) -> bool {
+pub(super) fn removed(node: Node) -> bool {
     let tag = node.tag_name();
     matches!(tag.name(), "del" | "moveFrom")
         && matches!(
@@ -77,6 +77,8 @@ fn cells(doc: &Document) -> Result<HashMap<NodeId, Cell>> {
 struct Paragraph {
     text: String,
     runs: Vec<Value>,
+    spans: Option<Vec<(NodeId, usize, usize)>>,
+    flat_math: bool,
 }
 
 impl Paragraph {
@@ -92,13 +94,31 @@ impl Paragraph {
             }
             match n.tag_name().name() {
                 "p" | "pPr" | "rPr" | "instrText" => continue,
+                "oMath" => {
+                    if let Some(tex) = super::office_math::equation(n) {
+                        let start = self.text.len();
+                        self.text.push_str(&tex);
+                        if let Some(spans) = &mut self.spans {
+                            spans.push((n.id(), start, self.text.len()));
+                        } else {
+                            self.runs.push(json!({"start":start,"end":self.text.len(),"math":true,"bold":false,"italic":false}));
+                        }
+                    } else {
+                        self.flat_math = true;
+                        self.append(n, depth + 1)?;
+                    }
+                }
                 "t" => self.text.push_str(n.text().unwrap_or("")),
                 "tab" => self.text.push('\t'),
                 "br" | "cr" => self.text.push('\n'),
                 "r" => {
                     let start = self.text.len();
                     self.append(n, depth + 1)?;
-                    if let Some(props) = child(n, "rPr") {
+                    if let Some(spans) = &mut self.spans {
+                        if start < self.text.len() {
+                            spans.push((n.id(), start, self.text.len()));
+                        }
+                    } else if let Some(props) = child(n, "rPr") {
                         let enabled = |tag| {
                             child(props, tag)
                                 .is_some_and(|p| !matches!(val(p), Some("false" | "off" | "0")))
@@ -115,6 +135,17 @@ impl Paragraph {
         }
         Ok(())
     }
+}
+
+// Share the indexing walk for optional display-only styling. Original
+// offsets include tabs and manual breaks and exclude deleted text.
+pub(super) fn display_runs(node: Node) -> Result<Vec<(NodeId, usize, usize)>> {
+    let mut p = Paragraph {
+        spans: Some(vec![]),
+        ..Default::default()
+    };
+    p.append(node, 0)?;
+    Ok(p.spans.unwrap_or_default())
 }
 
 pub(super) fn paragraphs(xml: &str) -> Result<Vec<Part>> {
@@ -159,10 +190,15 @@ pub(super) fn paragraphs(xml: &str) -> Result<Vec<Part>> {
             .take(64)
             .find_map(|n| grid.get(&n.id()))
             .map(|c| json!({"table":c.table,"row":c.row,"column":c.column,"span":c.span}));
+        let mut metadata =
+            json!({"layout":"docx.flow.v1","align":align,"runs":para.runs,"cell":cell});
+        if para.flat_math {
+            metadata["flat_math"] = json!(true);
+        }
         parts.push(Part {
             label: format!("Paragraph {}", parts.len() + 1),
             text: para.text,
-            metadata: json!({"layout":"docx.flow.v1","align":align,"runs":para.runs,"cell":cell}),
+            metadata,
         });
     }
     Ok(parts)
@@ -171,6 +207,30 @@ pub(super) fn paragraphs(xml: &str) -> Result<Vec<Part>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn math_keeps_utf8_offsets_and_unsupported_input_literal() -> Result<()> {
+        let xml = r#"<document xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+        <p><r><t>考点</t></r><m:oMath>
+        <m:f><m:num><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:num>
+        <m:den><m:rad><m:deg/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:rad></m:den></m:f>
+        </m:oMath><r><rPr><b/></rPr><t>核对</t></r></p>
+        <p><m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>
+        <m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>i</m:t></m:r></m:e></m:nary></m:oMath></p>
+        <p><m:oMath><m:r><m:t>\unknown</m:t></m:r></m:oMath></p>
+        </document>"#;
+        let parts = paragraphs(xml)?;
+        let tex = r"$\frac{{x}^{2}}{\sqrt{y}}$";
+        assert_eq!(parts[0].text, format!("考点{tex}核对"));
+        let runs = &parts[0].metadata["runs"];
+        assert_eq!(runs[0]["math"], true);
+        assert_eq!(runs[0]["start"], 6);
+        assert_eq!(runs[1]["start"], 6 + tex.len());
+        assert_eq!(parts[1].text, r"$\sum_{i=1}^{n} {i}$");
+        assert_eq!(parts[2].text, r"\unknown");
+        assert_eq!(parts[2].metadata["flat_math"], true);
+        Ok(())
+    }
 
     #[test]
     fn ordered_runs_preserve_utf8_and_skip_revisions() -> Result<()> {

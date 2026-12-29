@@ -51,7 +51,9 @@ struct Prepared {
 pub(super) fn literal(text: &str) -> String {
     let mut plain = String::new();
     for ch in text.chars() {
-        if r#"\`*_[]()<>{}#!|$~"#.contains(ch) {
+        // Escaping ordinary parentheses creates math delimiters in
+        // TextView. Link brackets are already escaped independently.
+        if r#"\`*_[]<>{}#!|$~"#.contains(ch) {
             plain.push('\\');
         }
         plain.push(ch);
@@ -119,7 +121,7 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
         }
         let part = match doc.content {
             Content::File { .. } => {
-                let label = guide::part_name(db, source)?;
+                let label = guide::part_name(db, &doc, source)?;
                 format!(" · {}", literal(&label))
             }
             _ => String::new(),

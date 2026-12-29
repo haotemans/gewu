@@ -1,4 +1,6 @@
 import { Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { toolFocus } from "./ReaderControls";
 import { Bar, Plot } from "nsh/base/plot";
 import type { Quantity } from "./passages";
 import { tabularNums, tokens as t } from "./theme";
@@ -27,13 +29,15 @@ export function Comparison(p: {
       <View style={{ ...row, gap: 0 }}>
         <Each of={p.data} key={(d) => d.label}>
           {(d, i) => (
-            <View role="button" accessibilityLabel={d().label + " " + d().display}
-              style={{ flex: 1, padding: 5, backgroundColor: i() === p.index ? t.mistBlueSoft : t.paper, borderRadius: 8 }}
-              onPress={() => p.select(i())}>
+            <Button selected={i() === p.index} accessibilityLabel={d().label + " " + d().display}
+              style={{ flex: 1, padding: 5, minHeight: 30, borderWidth: 1, borderColor: "transparent",
+                justifyContent:"center", backgroundColor: t.paper, borderRadius: 8 }}
+              selectedStyle={{ backgroundColor: t.mistBlueSoft }} hoverStyle={{ borderColor: t.mistBlueBorder }}
+              focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.72 }} onPress={() => p.select(i())}>
               <Text style={{ ...caption, numberOfLines: 2, textAlign: "center", color: i() === p.index ? t.mistBlueText : t.secondary }}>
                 {d().label}
               </Text>
-            </View>
+            </Button>
           )}
         </Each>
       </View>

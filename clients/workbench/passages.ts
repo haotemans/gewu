@@ -1,9 +1,12 @@
+import type { ParagraphStyle, WordRun } from "./office";
 import type { TextViewDocument, TextViewInline } from "nsh/base";
 import type { GuidePoint, Location, Page, Part } from "./sdk";
 
 export const excerptLimit = 8000;
 export function partLabel(title: string, part: number, label?: string) {
   const n = part + 1;
+  if (/\.pptx$/i.test(title) && label?.startsWith("幻灯片 ")) return label;
+  if (/\.xlsx$/i.test(title) && label?.startsWith("工作表 · ")) return label;
   if (/\.pdf$/i.test(title)) return "第 " + n + " 页";
   if (/\.pptx$/i.test(title)) return "幻灯片 " + (label?.match(/^Slide (\d+)$/)?.[1] ?? n);
   if (/\.docx$/i.test(title)) return "第 " + n + " 段";
@@ -148,13 +151,35 @@ export function sheetSeries(sheet: Sheet, key: string, start: number, count: num
   }));
 }
 
+// Offer only complete equations from the active excerpt. Never turn the
+// surrounding document text into editable Markdown without an explicit paste.
+export function wordEquations(part: Part | undefined, quote: string) {
+  if (!part || !quote || part.metadata?.layout !== "docx.flow.v1") return;
+  const math = part.metadata.runs?.filter((r) => r.math);
+  if (!math?.length) return;
+  const bytes = new TextEncoder().encode(part.text);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const result: string[] = [];
+  let last = 0;
+  try {
+    for (const {start,end} of math) {
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < last || end <= start || end > bytes.length) return;
+      const value = decoder.decode(bytes.subarray(start,end));
+      if (!/^\$[^$\n]+\$$/.test(value)) return;
+      if (quote.includes(value)) result.push(value);
+      last = end;
+    }
+  } catch { return; }
+  return result.length ? result.join("\n\n") : undefined;
+}
+
 // docx.flow.v1 offsets are UTF-8 bytes. Reject invalid cuts and show the
 // intact paragraph instead of slicing inside CJK text or emoji.
-export function wordParagraph(part: Part): TextViewDocument {
+export function wordParagraph(part: Part, face?: ParagraphStyle): TextViewDocument {
   const { text, metadata } = part;
   const literal: TextViewDocument = { blocks: [{ type: "paragraph", content: [{ type: "text", text }] }] };
-  if (metadata?.layout !== "docx.flow.v1" || !metadata.runs) return literal;
-  const align = metadata.align === "justify" ? "left" : metadata.align;
+  if (!face && (metadata?.layout !== "docx.flow.v1" || !metadata.runs)) return literal;
+  const align = face?.align ?? (metadata?.align === "justify" ? "left" : metadata?.align);
   const content: TextViewInline[] = [];
   const bytes = new TextEncoder().encode(text);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -162,18 +187,35 @@ export function wordParagraph(part: Part): TextViewDocument {
     ({ type: "text", text: decoder.decode(bytes.subarray(a, b)) });
   let at = 0;
   try {
-    for (const run of metadata.runs) {
+    const runs: WordRun[] = face?.runs ?? metadata?.runs ?? [];
+    const math = metadata?.runs?.some((r) => r.math)
+      ? new Map(metadata.runs.filter((r) => r.math).map((r) => [r.start, r.end])) : undefined;
+    for (const run of runs) {
       const { start, end } = run;
       if (!(Number.isInteger(start) && Number.isInteger(end) && start >= at && end > start && end <= bytes.length))
         return literal;
       if (start > at) content.push(chunk(at, start));
       let span = chunk(start, end);
+      if (run.math) {
+        // Trust math only at the exact indexed byte range. Old databases
+        // can still have pre-equation, flattened paragraphs.
+        const known = math?.get(start) === end;
+        if (!known || span.type !== "text" || !span.text.startsWith("$") || !span.text.endsWith("$")) return literal;
+        span = { type: "math", tex: span.text.slice(1,-1) };
+      }
       if (run.bold) span = { type: "strong", content: [span] };
       if (run.italic) span = { type: "emphasis", content: [span] };
+      if (run.strike) span = { type: "strikethrough", content: [span] };
+      if (run.underline) span = { type: "underline", content: [span] };
+      if (run.vertical) span = { type: run.vertical, content: [span] };
+      if (run.color) span = { type: "textStyle", color: run.color, content: [span] };
+      if (run.highlight) span = { type: "highlight", color: run.highlight, content: [span] };
       content.push(span);
       at = end;
     }
     if (at < bytes.length) content.push(chunk(at, bytes.length));
+    if (content.length === 1 && content[0].type === "math")
+      return { blocks: [{ type: "math",tex:content[0].tex }] };
     return { blocks: [{ type: "paragraph", align, content }] };
   } catch {
     return literal;

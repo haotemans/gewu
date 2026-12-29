@@ -1,5 +1,7 @@
 //! Read-only document extraction. No macros, embedded programs or remote links run.
 mod docx;
+pub mod office;
+mod office_math;
 
 use biblatex::{Bibliography, ChunksExt};
 use serde_json::{Value, json};

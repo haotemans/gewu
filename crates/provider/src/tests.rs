@@ -66,6 +66,10 @@ async fn client(deepseek_enabled: bool) -> ChatClient {
             url: format!("{url}/openai"),
             key: Some("key-openai".into()),
         },
+        gemini: Provider {
+            url: format!("{url}/gemini"),
+            key: Some("key-gemini".into()),
+        },
         deepseek: Provider {
             url: format!("{url}/deepseek"),
             key: deepseek_enabled.then(|| "key-deepseek".into()),
@@ -76,7 +80,7 @@ async fn client(deepseek_enabled: bool) -> ChatClient {
 #[tokio::test]
 async fn embedded_chat_without_server_token() {
     let client = client(true).await;
-    for vendor in ["openai", "deepseek"] {
+    for vendor in ["openai", "deepseek", "gemini"] {
         let request = serde_json::from_value(
             json!({"provider":vendor,"model":vendor,"messages":[{"role":"user","content":"你好"}]}),
         )
@@ -118,9 +122,9 @@ mod http {
     }
 
     #[tokio::test]
-    async fn routes_and_normalizes_both_providers() {
+    async fn routes_and_normalizes_all_providers() {
         let url = setup(true).await;
-        for vendor in ["openai", "deepseek"] {
+        for vendor in ["openai", "deepseek", "gemini"] {
             let response = request(&url, vendor, vendor)
                 .bearer_auth("gewu-test")
                 .send()
@@ -185,6 +189,7 @@ async fn desktop_isolates_providers_and_picks_up_key_changes() {
     desktop.http = local.http;
     desktop.openai.url = local.openai.url;
     desktop.deepseek.url = local.deepseek.url;
+    desktop.gemini.url = local.gemini.url;
     let request = |vendor| Chat {
         provider: vendor,
         model: "openai".into(),
@@ -205,6 +210,23 @@ async fn desktop_isolates_providers_and_picks_up_key_changes() {
         desktop.chat(request(Vendor::Deepseek)).await,
         Err(ChatError::NotConfigured)
     ));
+    assert!(matches!(
+        desktop.chat(request(Vendor::Gemini)).await,
+        Err(ChatError::NotConfigured)
+    ));
+    keys.save(Vendor::Gemini, "key-gemini".into())
+        .await
+        .unwrap();
+    let events = desktop
+        .chat(Chat {
+            model: "gemini".into(),
+            ..request(Vendor::Gemini)
+        })
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(events.last(), Some(&ChatEvent::Done("stop".into())));
     let events = desktop
         .chat(request(Vendor::Openai))
         .await
@@ -264,7 +286,7 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
 
 #[tokio::test]
 async fn oversized_request_is_rejected_before_not_configured_or_network() {
-    let client = ChatClient::new(None, None).unwrap();
+    let client = ChatClient::new(None, None, None).unwrap();
     let request = Chat {
         provider: Vendor::Openai,
         model: "model".into(),
@@ -281,6 +303,15 @@ async fn oversized_request_is_rejected_before_not_configured_or_network() {
 
 #[test]
 fn normalizes_and_validates_custom_endpoints() {
+    assert_eq!(
+        normalize_endpoint(
+            Vendor::Gemini,
+            Some("https://generativelanguage.googleapis.com/v1beta/openai/")
+        )
+        .unwrap(),
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    );
+    assert!(normalize_endpoint(Vendor::Gemini, Some("https://example.org/v1")).is_err());
     assert_eq!(
         normalize_endpoint(Vendor::Deepseek, None).unwrap(),
         Vendor::Deepseek.endpoint()

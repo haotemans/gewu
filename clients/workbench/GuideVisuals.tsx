@@ -1,5 +1,6 @@
 import { Storage, Text, View, signal } from "nsh";
-import { Checkbox } from "nsh/base";
+import { Button, Checkbox, Progress, Tab, Tabs } from "nsh/base";
+import { toolFocus } from "./ReaderControls";
 import { Comparison } from "./Comparison";
 import { Icon } from "./Art";
 import { ReadingText } from "./IndexedReader";
@@ -14,7 +15,10 @@ const rule = { backgroundColor: "#BCD0FA", height: 1.5 } as const;
 // The renderer only reads typed text, numbers and local state. A point
 // selects an existing source quote, never a model-supplied URL or action.
 export function GuideVisuals(p: {
-  guide: ReadingGuide; onSource: (quote: string) => void; onChecks: (checked: number[]) => void;
+  guide: Pick<ReadingGuide,"id" | "book" | "local" | "layout" | "initial_checks" | "points" | "title">;
+  onSource: (quote: string, index: number) => void; onChecks?: (checked: number[]) => void;
+  sourceName?: (index: number) => string; onChoose?: (index: number) => void;
+  canLocate?: (index: number) => boolean;
 }) {
   const { points, id, book, layout } = p.guide;
   const data = quantities(points);
@@ -31,7 +35,7 @@ export function GuideVisuals(p: {
   const count = () => points.filter((_, i) => checked(i)).length;
   function update(mask: number) {
     done.set(mask);
-    p.onChecks(points.map((_, i) => i).filter(checked));
+    p.onChecks?.(points.map((_, i) => i).filter(checked));
   }
   update((p.guide.initial_checks ?? []).reduce((mask, i) => mask | (1 << i), 0));
   let changed = false;
@@ -39,18 +43,23 @@ export function GuideVisuals(p: {
     const n = Number(value);
     if (!changed && value != null && Number.isInteger(n) && n >= 0 && n < 1 << points.length) update(n);
   }, () => temporary.set(true));
+  function choose(i: number) {
+    index.set(i);
+    p.onChoose?.(i);
+  }
   function toggle(i: number) {
     changed = true;
-    index.set(i);
+    choose(i);
     update(done() ^ (1 << i));
     void Storage.setItem(key, String(done())).catch(() => temporary.set(true));
   }
   return (
     <View style={{ gap: 12 }} onLayout={(e) => compact.set(e.bounds.size.width < 450)}>
-      <View style={segmentedTrackStyle}>
+      <Tabs accessibilityLabel="切换图解视图" style={segmentedTrackStyle}>
         <Each of={tabs} key={(name) => name}>
           {(name) => (
-            <View role="button" onPress={() => tab.set(name())} accessibilityLabel={name()}
+            <Tab selected={tab()===name()} onPress={() => tab.set(name())} accessibilityLabel={name()}
+              focusVisibleStyle={toolFocus} hoverStyle={{backgroundColor:t.glassStrong}}
               style={{
                 ...row, flex: 1, gap: 5, justifyContent: "center", borderRadius: 999, paddingVertical: 8,
                 ...(tab() === name() ? segmentedActiveStyle : {}),
@@ -59,17 +68,17 @@ export function GuideVisuals(p: {
                 size={14} color={tab() === name() ? t.mistBlueText : t.secondary} />
               <Text style={{ ...caption, fontWeight: tab() === name() ? 650 : 500,
                 color: tab() === name() ? t.ink : t.secondary }}>{name()}</Text>
-            </View>
+            </Tab>
           )}
         </Each>
-      </View>
+      </Tabs>
       <If when={tab() === diagram && (layout === "steps" || (compact() && points.length > 3))}>
         <View style={{ gap: 0 }}>
           <Each of={points} key={(a) => a.label}>
             {(item, i) => (
               <>
                 <If when={i() > 0}><View style={{ ...rule, width: 2, marginLeft: 22, height: 8 }} /></If>
-                <View role="button" testID={"guide-node-" + i()} onPress={() => index.set(i())}
+                <Button focusVisibleStyle={toolFocus} hoverStyle={{borderColor:t.mistBlue}} testID={"guide-node-" + i()} onPress={() => choose(i())}
                   accessibilityLabel={"要点 " + item().label}
                   style={{ ...row, minHeight: 40, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10,
                     backgroundColor: index() === i() ? t.mistBlueSoft : t.paperSubtle, borderWidth: 1,
@@ -82,7 +91,7 @@ export function GuideVisuals(p: {
                     {p.guide.local ? item().label.replace(/^\d+ · /, "") : item().label}
                   </Text>
                   <Icon name="chevron-right" size={14} color={t.tertiary} />
-                </View>
+                </Button>
               </>
             )}
           </Each>
@@ -108,8 +117,8 @@ export function GuideVisuals(p: {
                     <View style={{ ...rule, flex: 1, opacity: i() === points.length - 1 ? 0 : 1 }} />
                   </View>
                   <View style={{ ...rule, width: 1.5, height: 11 }} />
-                  <View role="button" accessibilityLabel={"要点 " + item().label}
-                    onPress={() => index.set(i())} testID={"guide-node-" + i()}
+                  <Button focusVisibleStyle={toolFocus} accessibilityLabel={"要点 " + item().label}
+                    onPress={() => choose(i())} testID={"guide-node-" + i()}
                     style={{
                       width: "94%", minHeight: 48, padding: 6, borderWidth: 1, justifyContent: "center",
                       backgroundColor: index() === i() ? t.mistBlueSoft : t.paperSubtle,
@@ -119,7 +128,7 @@ export function GuideVisuals(p: {
                       fontSize: 13.5, lineHeight: 18, fontWeight: 600, textAlign: "center", numberOfLines: 3,
                       color: index() === i() ? t.mistBlueText : t.ink,
                     }}>{item().label}</Text>
-                  </View>
+                  </Button>
                 </View>
               )}
             </Each>
@@ -127,7 +136,7 @@ export function GuideVisuals(p: {
         </View>
       </If>
       <If when={tab() === "数值对比"}>
-        <Comparison data={data} index={index()} inspect={(i) => index.set(i)} select={(i) => index.set(i)}
+        <Comparison data={data} index={index()} inspect={(i) => index.set(i)} select={choose}
           testID="guide-plot" label="原文数值对比，左右移动查看对应引文" />
       </If>
       <If when={tab() === checklist}>
@@ -138,9 +147,9 @@ export function GuideVisuals(p: {
               {(layout === "checklist" ? "已完成 " : "已复习 ") + count() + " / " + points.length}
             </Text>
           </View>
-          <View style={{ height: 4, backgroundColor: t.borderSubtle, borderRadius: 2, overflow: "hidden" }}>
-            <View style={{ height: 4, width: (count() / points.length * 100 + "%") as `${number}%`, backgroundColor: t.emerald }} />
-          </View>
+          <Progress accessibilityLabel="清单完成情况" value={count()/points.length*100}
+            trackStyle={{height:4,backgroundColor:t.borderSubtle,borderRadius:2,overflow:"hidden"}}
+            indicatorStyle={{height:4,borderRadius:2,backgroundColor:t.emerald}} />
           <Each of={points} key={(a) => a.label}>
             {(item, i) => (
               <View style={{ ...row, gap: 0, backgroundColor: i() === index() ? t.paperSubtle : t.paper, borderRadius: 9 }}>
@@ -154,10 +163,10 @@ export function GuideVisuals(p: {
                     <If when={checked(i())}><Icon size={13} color={t.paper} name="check" /></If>
                   </View>
                 </Checkbox>
-                <View role="button" onPress={() => index.set(i())} style={{ ...row, flex: 1, padding: 9 }}>
+                <Button focusVisibleStyle={toolFocus} onPress={() => choose(i())} style={{ ...row, flex: 1, padding: 9 }}>
                   <Text style={{ fontSize: 14, flex: 1, color: checked(i()) ? t.emeraldText : t.ink }}>{item().label}</Text>
                   <Icon name="chevron-right" color={t.tertiary} size={14} />
-                </View>
+                </Button>
               </View>
             )}
           </Each>
@@ -168,12 +177,15 @@ export function GuideVisuals(p: {
           <Text style={{ fontSize: 14, lineHeight: 21, fontWeight: 650, flex: 1, color: t.mistBlueText }}>
             {point().label}
           </Text>
-          <View role="button" accessibilityLabel="定位原文" onPress={() => p.onSource(point().quote)}
+          <Button focusVisibleStyle={toolFocus} accessibilityLabel="定位原文" disabled={p.canLocate?.(index()) === false} disabledStyle={{opacity:0.4}} onPress={() => p.onSource(point().quote,index())}
             style={{ ...row, gap: 4, padding: 5, borderRadius: 6 }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
             <Icon name="quote" size={13} color={t.mistBlueText} />
             <Text style={{ ...caption, color: t.mistBlueText }}>定位原文</Text>
-          </View>
+          </Button>
         </View>
+        <If when={!!p.sourceName}>
+          <Text style={{ ...caption, numberOfLines: 1 }}>{p.sourceName?.(index())}</Text>
+        </If>
         <If when={!p.guide.local}>
           <ReadingText compact text={point().detail} />
         </If>

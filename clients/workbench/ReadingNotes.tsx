@@ -1,5 +1,7 @@
 import { Scroll, Text, View, signal, type InputRef } from "nsh";
-import { Checkbox, Input } from "nsh/base";
+import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger, Button as BaseButton, Checkbox, Input } from "nsh/base";
+import { Tool, toolFocus } from "./ReaderControls";
+import type { AgentReference } from "./agentBoard";
 import { Icon } from "./Art";
 import { ReadingText } from "./IndexedReader";
 import { MarkdownTools } from "./MarkdownTools";
@@ -9,7 +11,7 @@ import {
 import { tokens as t } from "./theme";
 
 export type WritingSeed = {
-  doc: Doc; label: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
+  doc: Doc; label: string; reference?: AgentReference; equations?: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
 };
 type Confirm = { request: string; plan: ReadingNotePlan; preview: ReadingNotePreview };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
@@ -19,6 +21,36 @@ const field = {
   borderWidth: 1, borderColor: t.borderStrong, borderRadius: 10, padding: 12,
   fontSize: 15, color: t.ink, backgroundColor: t.paper,
 } as const;
+
+function Reference(p: { value: AgentReference }) {
+  const open = signal<string[]>([]);
+  return (
+    <View style={{ borderLeftWidth: 3, borderColor: t.mistBlueBorder, paddingLeft: 10, gap: 4 }}>
+      <Accordion value={open()} onChange={(e) => open.set(e.value)}>
+        <AccordionItem value="answer">
+          <AccordionHeader>
+            <AccordionTrigger accessibilityLabel="展开或收起 Agent 回答" style={{ ...row, minHeight: 32, borderRadius: 6, paddingHorizontal: 4 }}
+              hoverStyle={{ backgroundColor: t.paperSubtle }} focusVisibleStyle={toolFocus}>
+              <Text style={{ ...small, flex: 1, fontWeight: 600 }}>Agent 回答 · 供写作时参考</Text>
+              <Text style={{ ...small, color: t.mistBlueText }}>{open().length ? "收起" : "展开全文"}</Text>
+              <Icon name={open().length ? "chevron-up" : "chevron-down"} size={14} color={t.secondary} />
+            </AccordionTrigger>
+          </AccordionHeader>
+          <AccordionPanel reveal accessibilityLabel="Agent 完整回答">
+            <Scroll style={{ maxHeight: 245 }}>
+              <ReadingText compact text={p.value.text} />
+            </Scroll>
+          </AccordionPanel>
+        </AccordionItem>
+      </Accordion>
+      <If when={!open().length}>
+        <Text style={{ ...small, color: t.ink, numberOfLines: 3, paddingHorizontal: 4, fontSize: 14, lineHeight: 22 }}>
+          {p.value.focus || p.value.text.trim().slice(0,240)}
+        </Text>
+      </If>
+    </View>
+  );
+}
 
 function Option(p: { text: string; checked: boolean; disabled: boolean; toggle: () => void }) {
   return (
@@ -36,11 +68,11 @@ function Option(p: { text: string; checked: boolean; disabled: boolean; toggle: 
 
 function Button(p: { text: string; primary?: boolean; disabled: boolean; action: () => void }) {
   return (
-    <View role="button" disabled={p.disabled} disabledStyle={{ opacity: 0.45 }} onPress={p.action}
+    <BaseButton focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.72 }} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }} onPress={p.action}
       style={{ ...row, justifyContent: "center", minHeight: 38, paddingHorizontal: 12, borderRadius: 999,
         backgroundColor: p.primary ? t.ink : t.paperSubtle }} hoverStyle={{ opacity: 0.84 }}>
       <Text style={{ fontSize: 14, color: p.primary ? t.paper : t.ink, fontWeight: 600 }}>{p.text}</Text>
-    </View>
+    </BaseButton>
   );
 }
 
@@ -65,6 +97,27 @@ export function ReadingNotes(p: {
   const stale = () => !!target() && !candidates().some((d) => d.id === target()?.id && d.rev === target()?.rev);
   const canWrite = () => !!(memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
   const compositionNotice = () => notice.set("请先确认正在输入的文字。");
+  function insert(text?: string, checklist=false) {
+    if (!text || !editor || p.busy) return;
+    if (composing) return compositionNotice();
+    const at = Math.max(selection?.start ?? memo().length, selection?.end ?? memo().length);
+    const before = memo().slice(0,at), after = memo().slice(at);
+    if (checklist) {
+      text = (before && !before.endsWith("\n") ? "\n\n" : "") + text +
+        (after && !after.startsWith("\n") ? "\n\n" : "");
+    } else if ((!before || before.endsWith("\n")) && (!after || after.startsWith("\n"))) {
+      // An equation on its own line is much more legible in display mode.
+      text = text.split("\n\n").map((eq) => "$$\n" + eq.slice(1,-1) + "\n$$").join("\n\n");
+    }
+    if (memo().length + text.length > 32000) {
+      notice.set("正文过长，请先缩短笔记。");
+      return;
+    }
+    editor.focus();
+    editor.setSelection(at,at);
+    editor.insertText(text);
+    editor.setSelection(at+text.length,at+text.length);
+  }
   function close() {
     if (p.busy) return;
     if (composing) return compositionNotice();
@@ -103,9 +156,7 @@ export function ReadingNotes(p: {
       <View style={{ ...row, height: 50, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: t.divider }}>
         <Icon name="square-pen" size={18} color={t.mistBlueText} />
         <Text style={{ ...heading, flex: 1 }}>{saved() ? "笔记已保存" : confirm() ? "保存预览" : "写笔记"}</Text>
-        <View role="button" accessibilityLabel="关闭随读笔记" onPress={close} style={{ padding: 7 }}>
-          <Icon name="x" color={t.secondary} size={17} />
-        </View>
+        <Tool name="关闭随读笔记" icon="x" onPress={close} disabled={p.busy} />
       </View>
       <If when={discarding()}>
         <View style={{ padding: 12, gap: 8, backgroundColor: t.dangerBg }}>
@@ -140,12 +191,12 @@ export function ReadingNotes(p: {
                   <View style={{ gap: 4 }}>
                     <Each of={targets().slice(0, 60)} key={(d) => d.id}>
                       {(d) => (
-                        <View role="button" disabled={p.busy} style={{ ...row, padding: 9, borderRadius: 8 }}
+                        <BaseButton focusVisibleStyle={toolFocus} disabled={p.busy} style={{ ...row, padding: 9, borderRadius: 8 }}
                           hoverStyle={{ backgroundColor: t.mistBlueSoft }}
                           onPress={() => { target.set(d()); choosing.set(false); }}>
                           <Text style={{ ...small, flex: 1, numberOfLines: 1, color: t.ink }}>{d().title}</Text>
                           <Text style={small}>{"版本 " + d().rev + " · " + d().id.slice(0, 6)}</Text>
-                        </View>
+                        </BaseButton>
                       )}
                     </Each>
                   </View>
@@ -158,6 +209,9 @@ export function ReadingNotes(p: {
             }>
               <Text style={{ ...heading, color: t.mistBlueText }}>{target()?.title + " · 版本 " + target()?.rev}</Text>
             </If>
+            <If when={!!p.seed.reference}>
+              <Reference value={p.seed.reference!} />
+            </If>
             <MarkdownTools text={memo()} editor={() => editor} selection={() => selection} disabled={p.busy}
               composing={() => composing} onComposing={compositionNotice} />
             <Input multiline ref={editor} testID="reading-note-memo" maxLength={32000}
@@ -167,6 +221,18 @@ export function ReadingNotes(p: {
               onSelectionChange={(e) => { selection = { start: e.start, end: e.end }; }}
               onCompositionChange={(e) => { composing = e.composing; }}
               onChange={(e) => { memo.set(e.value); notice.set(""); }} />
+            <If when={!!p.seed.reference?.checks}>
+              <View style={row}>
+                <Text style={{ ...small, flex: 1 }}>插入全部要点标题，保留勾选状态</Text>
+                <Tool label="插入复习清单" kind="subtle" icon="list-checks" onPress={() => insert(p.seed.reference?.checks,true)} disabled={p.busy} />
+              </View>
+            </If>
+            <If when={!!p.seed.equations}>
+              <View style={row}>
+                <Text style={{ ...small, flex: 1 }}>在光标处插入可编辑的公式</Text>
+                <Tool label="插入原文公式" kind="subtle" onPress={() => insert(p.seed.equations)} disabled={p.busy} />
+              </View>
+            </If>
             <If when={!!source}>
               <View style={{ padding: 12, gap: 5, borderRadius: 12, backgroundColor: t.paperSubtle }}>
                 <Text style={{ ...small, fontWeight: 600, color: t.mistBlueText }}>{doc.title + " · " + label}</Text>

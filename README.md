@@ -18,13 +18,15 @@
 
 [工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。Windows 与本机 Web 预览版已共用 NSH 工作台和 Rust 引擎，支持资料管理、Markdown 编辑、检索和 Studio 练习。详见[启动与验证指南](docs/WORKBENCH.md)。
 
-打开 Markdown、PDF、Word、PowerPoint 或 Excel，选一段文字、一页幻灯片或一行数据。点「写笔记」可以边读边写并保留出处。点「交互伴读」可以离线摘录、自测，或确认选文后让已配置的模型生成要点图、步骤和清单。参见[从阅读到笔记和自测](docs/WORKBENCH.md#从阅读到笔记和自测)。
+打开 Word、PowerPoint、Excel、PDF 或 Markdown 后，可以点段号、文本框或单元格选取原文。用「写笔记」保留出处、插入公式和清单，用「交互伴读」生成可点击的图解和自测题。阅读和本地自测无需模型。[阅读器与笔记使用说明](docs/WORKBENCH.md#从阅读到笔记和自测)
+
+需要跨资料核对时，按 `Alt+A` 或点「Agent」，选择原文和问题，先预览，再确认调用。支持 Gemini、DeepSeek、OpenAI 和兼容接口。任务会依次规划、并行查证与讲解、复核。可在「任务记录」中查看进度或停止。[配置模型与调用 Agent](docs/WORKBENCH.md#调用阅读器-agent)
 
 - [P0–P5 后端功能、使用示例和验收范围](docs/BACKEND-P0-P5.md)
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)
 - [Windows 与 Web 开发规划](docs/ROADMAP.md) · [PDF 引用验证](docs/PDF-CITATIONS.md)
 - [模型 API](crates/provider/README.md) · [学习进度与按需安装](crates/progress/README.md) · [四家官方网盘验证范围](docs/CLOUD-STORAGE.md)
 
-在 Linux 安装 Rust、rustfmt、C 编译器、Python 3 和 poppler-utils 后，从仓库根目录运行 `sh scripts/check-backend.sh`。测试使用本机 8790 端口，无需模型密钥或网盘账号。
+在 Linux 安装 Rust、rustfmt、C 编译器、Python 3 和 poppler-utils 后，从仓库根目录运行 `sh scripts/check-backend.sh`。测试使用本机 8790 和 8792 端口，无需模型密钥或网盘账号。
 
 [品牌与应用图标](assets/brand/README.md) · [MIT 许可证](LICENSE)

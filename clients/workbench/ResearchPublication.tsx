@@ -105,6 +105,7 @@ export function ResearchSources(p: {
 
 export function ResearchPublication(p: {
   book: string;
+  startChat?: string;
   onSaved: () => void;
   onOpen: (receipt: ResearchReceipt) => Promise<void>;
 }) {
@@ -141,7 +142,8 @@ export function ResearchPublication(p: {
       if (!closed) busy.set(false);
     });
   }
-  perform(load, "无法读取审阅稿");
+  if (p.startChat) select(p.startChat);
+  else perform(load, "无法读取审阅稿");
   function select(chat: string) {
     perform(async () => {
       const draft = await researchPublication.preview(book, chat, "研究笔记");

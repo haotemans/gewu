@@ -1,3 +1,4 @@
+import type { OfficeView, OfficeTab } from "./office";
 export type Doc = { id: string; book: string; rev: number; title: string; kind: string };
 export type RecordDoc = Doc & {
   archived?: boolean;
@@ -59,7 +60,7 @@ export type Config = {
   research_publication?: boolean; learning_adjustment?: boolean; ai_config?: boolean;
 };
 export type AiConfig = {
-  provider: "deepseek" | "openai";
+  provider: "deepseek" | "openai" | "gemini";
   model: string;
   base_url: string;
   endpoint: string;
@@ -140,7 +141,7 @@ export type Part = {
   part: number; label: string; text: string;
   metadata?: {
     layout?: string; align?: "left" | "center" | "right" | "justify"; hidden?: boolean;
-    runs?: { start: number; end: number; bold: boolean; italic: boolean }[];
+    flat_math?: boolean; runs?: { start: number; end: number; bold: boolean; italic: boolean; math?: boolean }[];
     cell?: { table: number; row: number; column: number; span: number } | null;
   } | null;
 };
@@ -160,6 +161,16 @@ export type ReadingGuide = {
   state: "pending" | "ready" | "rejected";
   quiz?: Exercise;
 };
+export type AgentPreview = Omit<OutboundPreview, "payload"> & {
+  ready?: boolean;
+  max_calls: number; max_tools: number; request_bytes: number;
+  payload: { instruction: string; evidence: { sources: (Source & { title: string; text: string })[] } };
+};
+export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
+  state: "running" | "done" | "interrupted" | "uncertain"; started: number; ended?: number };
+export type AgentSummary = { id: string; prompt: string; created: number;
+  state: "queued" | "running" | "done" | "cancelled" | "failed" };
+export type AgentStatus = AgentSummary & { steps: AgentStep[] };
 export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
@@ -182,6 +193,13 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
+  if (res.status === 429)
+    throw Error(op === "agent-start" ? "已有两个 Agent 任务正在运行。请稍后重新预览，或从任务记录停止其中一个。" :
+      "正在载入其他页面，请稍后重试。");
+  if (op === "office-print" && res.status === 424)
+    throw new Error("打印预览需要本机的 LibreOffice 和 Poppler。可返回内置阅读器继续阅读。");
+  if (op === "office-print" && res.status === 409)
+    throw new Error("未生成预览。请核对原件版本、文件内容或转换工具。仍可返回内置阅读。");
   if ((op === "page" || op === "cite") && res.status === 424)
     throw new PdfToolsUnavailable("PDF 组件不可用。请安装可运行的 Poppler 命令工具，再重启格物。");
   if (op === "layout" && res.status === 409)
@@ -194,6 +212,14 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
   if (res.status === 409) {
     const input = body as { op?: string; guide?: boolean; command?: { op?: string } };
     const action = op === "run" ? input.command?.op : op === "query" ? input.op : undefined;
+    if (op === "agent-preview")
+      throw new Error("无法预览任务。请核对资料版本，缩短选文或检查模型与上下文限制。");
+    if (op === "agent-start")
+      throw new Error("确认已过期或资料已更新，请重新预览。也可在任务记录中核对是否已启动。");
+    if (op.startsWith("agent-"))
+      throw new Error("无法更新任务，请刷新记录。已完成的回答保存在对话历史中。");
+    if (op === "office")
+      throw new Error("此版式暂无法解析，已保留原文阅读。");
     if (op === "preview" && input.guide)
       throw new Error("无法预览伴读请求，请核对资料版本、选文长度和模型设置。");
     if (action === "reading_note_source")
@@ -286,6 +312,12 @@ export const api = {
   },
   import: (book: string, file: File) =>
     post<{ indexed: boolean }>("import/" + book + "/" + encodeURIComponent(file.name), {}, file),
+  print: (doc: Doc, index: number) =>
+    post<Omit<Page, "token">>("office-print", { book: doc.book, id: doc.id, rev: doc.rev, index, local_print: true }),
+  officeOrder: (doc: Doc) =>
+    post<OfficeTab[]>("office-order", { book: doc.book, id: doc.id, rev: doc.rev }),
+  office: (doc: Doc, part: number, count: number) =>
+    post<OfficeView>("office", { book: doc.book, id: doc.id, rev: doc.rev, part, count }),
   preview: (book: string, context: object, prompt: string, topic?: string) =>
     post<OutboundPreview>("preview", { book, context, prompt, topic }),
   previewReadingNote: (request: string, plan: ReadingNotePlan) =>
@@ -295,6 +327,14 @@ export const api = {
   readingNoteSource: (book: string, note: string, request: string) =>
     query<ReadingSource>("reading_note_source", { book, note, request }),
   readingGuide: (book: string, id: string) => query<ReadingGuide>("reading_guide", { book, id }),
+  agent: {
+    preview: (book: string, sources: ReadingSource[], prompt: string) =>
+      post<AgentPreview>("agent-preview", { book, prompt, context: { sources, global: false } }),
+    start: (request: string) => post<{ id: string; state: "queued" }>("agent-start", { request, allow_cloud: true }),
+    status: (book: string, request: string) => post<AgentStatus>("agent-status", { book, request }),
+    list: (book: string) => post<AgentSummary[]>("agent-list", { book }),
+    cancel: (book: string, request: string) => post<AgentStatus>("agent-cancel", { book, request }),
+  },
   previewGuide: (book: string, source: ReadingSource, prompt: string) =>
     post<GuidePreview>("preview", { book, guide: true, context: { sources: [source], global: false }, prompt }),
   ask: (request: string) =>
@@ -302,7 +342,7 @@ export const api = {
   aiConfig: {
     get: () => post<AiConfig>("ai-config", { op: "get" }),
     save: (update: {
-      provider: "deepseek" | "openai";
+      provider: AiConfig["provider"];
       model: string;
       base_url: string;
       api_key?: string;

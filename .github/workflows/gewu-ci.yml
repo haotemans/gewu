@@ -182,6 +182,11 @@ jobs:
           test -s target/standalone-smoke/GEWU/runtime/*/gewu-ui.exe
           test -s target/standalone-smoke/GEWU/runtime/*/nsh/bundle.nshc
           sha256sum "$output.zip" "$output.exe"
+      - name: Verify Office projections and loopback reading Agent on the packaged host
+        timeout-minutes: 3
+        run: |
+          python -B scripts/test_office_reader.py target/unpacked/GEWU/gewu-workbench.exe
+          python -B scripts/test_reader_agent.py target/unpacked/GEWU/gewu-workbench.exe
       - name: Test the extracted Windows host without PDF tools (not GUI)
         timeout-minutes: 3
         run: |

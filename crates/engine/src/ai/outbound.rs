@@ -1,4 +1,4 @@
-//! Bind a single-turn workbench preview to its exact wire body, target and scope.
+//! Bind single turns to exact wire bytes. Reviews have their own consent protocol.
 //! The digest is an integrity check, not a credential. Only the host retains pending jobs.
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,7 +78,72 @@ fn fingerprint(
     Ok(digest(&serde_json::to_vec(&binding)?))
 }
 
+// Approval covers only the displayed inputs, four fixed roles and the
+// propagation of their results inside this graph. Intermediate model output
+// does not exist at preview time. It is checked against the journal on use.
+fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(Value, String)> {
+    let Task::Dialogue {
+        context,
+        digest: expected,
+        review: true,
+    } = &job.task
+    else {
+        return Err("expected a review".into());
+    };
+    if context.global
+        || context.parent.is_some()
+        || !context.memories.is_empty()
+        || !(1..=16).contains(&context.sources.len())
+        || job.model.trim().is_empty()
+        || job.prompt.trim().is_empty()
+        || job.prompt.chars().count() > 2000
+        || context.sources[0].id != job.source
+        || context.sources[0].rev != job.revision
+    {
+        return Err("choose a question and excerpts from one notebook".into());
+    }
+    for selection in &context.sources {
+        guide::excerpt(db, book, selection)?;
+    }
+    let evidence = checked(db, book, context, expected)?;
+    let payload = json!({"instruction":job.prompt,"evidence":evidence});
+    let mut protocol = vec![];
+    let mut preview = Value::Null;
+    for (role, instruction) in orchestrator::protocol() {
+        let chat = chat_request(job.provider, &job.model, instruction, &payload);
+        let request = preflight(db, job, book, &chat)?;
+        protocol.push((role, fingerprint(job, book, expires, &request)?));
+        if role == "planner" {
+            preview = json!({"request":job.request,"expires":expires,"provider":job.provider,
+                "endpoint":job.effective_endpoint(),"model":job.model,"payload":payload,
+                "request_bytes":request.bytes().len(),"max_request_bytes":request.limit(),
+                "max_calls":4, "max_tools":4});
+        }
+    }
+    let scope = digest(&serde_json::to_vec(&("gewu.reader.review.v1", protocol))?);
+    Ok((preview, scope))
+}
+
+pub(super) fn check_agent(db: &Connection, job: &Job, book: Uuid) -> Result<()> {
+    let approval = job.approval.as_ref().ok_or("no review approval")?;
+    if !approval.current() || approval.digest != agent_scope(db, job, book, approval.expires)?.1 {
+        return Err("review approval expired or changed; preview again".into());
+    }
+    Ok(())
+}
+
 impl Engine {
+    pub fn preview_agent(&self, job: &mut Job) -> Result<Value> {
+        if job.allow_cloud || job.approval.is_some() {
+            return Err("expected an unapproved request".into());
+        }
+        let book = document(&self.db, job.source, None)?.book;
+        let expires = now()? + 300;
+        let (preview, digest) = agent_scope(&self.db, job, book, expires)?;
+        job.approval = Some(OutboundApproval { expires, digest });
+        Ok(preview)
+    }
+
     /// Preview is local-only: no job row, credential lookup or network connection.
     pub fn preview_outbound(&self, job: &mut Job) -> Result<Value> {
         if job.allow_cloud
@@ -104,8 +169,8 @@ impl Engine {
                     digest,
                     review: false,
                 },
-                Content::Note { .. },
-            ) => {
+                Content::Note { .. } | Content::File { .. },
+            ) if matches!(d.content, Content::Note { .. }) || job.file_question_source(&d) => {
                 let evidence = checked(&self.db, d.book, context, digest)?;
                 (
                     ANSWER,
@@ -177,7 +242,10 @@ where
     }
     let chat = chat_request(job.provider, &job.model, instruction, payload);
     let request = preflight(db, job, book, &chat)?;
-    if let Some(approval) = &job.approval
+    if job.is_reader_agent() {
+        check_agent(db, job, book)?;
+        orchestrator::reserved(db, job.request, instruction, payload)?;
+    } else if let Some(approval) = &job.approval
         && (!approval.current()
             || approval.digest != fingerprint(job, book, approval.expires, &request)?)
     {
@@ -473,6 +541,123 @@ mod tests {
             })
             .await;
         assert!(result.unwrap_err().to_string().contains("approval"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reader_review_binds_file_excerpts_and_publishes_only_after_an_explicit_preview()
+    -> Result<()> {
+        let (temp, mut engine, book, note) = fixture()?;
+        let file = Uuid::new_v4();
+        engine.import(
+            Uuid::new_v4(),
+            file,
+            book,
+            "lecture.txt".into(),
+            b"private prefix: b=c",
+        )?;
+        engine.extract(file, None)?;
+        let context = Context {
+            sources: vec![
+                Selection {
+                    id: file,
+                    rev: 1,
+                    part: 0,
+                    quote: Some("b=c".into()),
+                },
+                Selection {
+                    id: note,
+                    rev: 1,
+                    part: 0,
+                    quote: Some("a=b".into()),
+                },
+            ],
+            ..Context::default()
+        };
+        let evidence = engine.query(Query::Context {
+            book,
+            context: context.clone(),
+        })?;
+        let mut job = dialogue(&engine, book, note, true)?;
+        job.source = file;
+        job.task = Task::Dialogue {
+            context,
+            digest: evidence["digest"].as_str().unwrap().into(),
+            review: true,
+        };
+        assert!(engine.preview_outbound(&mut job).is_err());
+        let plan = engine.preview_agent(&mut job)?;
+        assert_eq!(plan["payload"]["evidence"]["sources"][0]["text"], "b=c");
+        assert!(
+            engine
+                .reader_agents(book, None)?
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        job.allow_cloud = true;
+        let chat = job.request;
+        let expires = job.approval.as_ref().unwrap().expires;
+        job.approval.as_mut().unwrap().expires = 0;
+        assert!(engine.enqueue(&job).is_err());
+        job.approval.as_mut().unwrap().expires = expires;
+        job.prompt.push('!');
+        assert!(engine.enqueue(&job).is_err());
+        job.prompt.pop();
+        job.endpoint = Some("https://example.invalid/v1/chat/completions".into());
+        assert!(engine.enqueue(&job).is_err());
+        job.endpoint = None;
+        job.model.push('X');
+        assert!(engine.enqueue(&job).is_err());
+        job.model.pop();
+        engine.enqueue(&job)?;
+        let calls = Cell::new(0);
+        engine
+            .work_with(Some(chat), |chat| {
+                let role = &chat.messages[0].content;
+                let payload = &chat.messages[1].content;
+                assert!(!payload.contains("private prefix"));
+                calls.set(calls.get() + 1);
+                std::future::ready(Ok(if role.starts_with("Planner") {
+                    r#"{"steps":["compare"],"tools":[]}"#.into()
+                } else if role.starts_with("Reviewer") {
+                    "a=c".into()
+                } else {
+                    "compare a=b and b=c".into()
+                }))
+            })
+            .await?;
+        assert_eq!(calls.get(), 4);
+        drop(engine);
+        let mut engine = Engine::open(temp.path().join("outbound"))?;
+        assert_eq!(engine.reader_agents(book, Some(chat))?["state"], "done");
+        let title = "两个等式".to_owned();
+        let preview = engine.query(Query::ResearchNotePreview {
+            book,
+            chat,
+            title: title.clone(),
+        })?;
+        let id: Uuid = serde_json::from_value(preview["note"]["id"].clone())?;
+        assert!(engine.find_note(id)?.is_none());
+        let approval_digest = preview["digest"].as_str().unwrap().to_owned();
+        engine.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::PublishResearchNote {
+                book,
+                chat,
+                title,
+                approval_digest,
+            },
+        })?;
+        assert!(std::str::from_utf8(&engine.export(id)?)?.starts_with("a=c"));
+        let sources = engine
+            .published_research_sources(book, id, 1, true)?
+            .to_string();
+        assert!(
+            sources.contains("a=b")
+                && sources.contains("b=c")
+                && !sources.contains("private prefix")
+        );
         Ok(())
     }
 

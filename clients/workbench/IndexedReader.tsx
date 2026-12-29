@@ -1,59 +1,27 @@
-import { Scroll, Text, View, effect, signal } from "nsh";
-import { DataTable, TextView, type DataTableRef, type TextViewRef, type TextViewDocument } from "nsh/base";
-import type { Doc, Part } from "./sdk";
-import { chartColumns, partLabel, quotedRange, sheetData, sheetSeries, wordParagraph, type Sheet } from "./passages";
+import { cleanup, computed, Scroll, Text, View, effect, signal } from "nsh";
+import { Button, DataTable, Select, Tab, Tabs, Toolbar, type DataTableRef, type DataTableCell } from "nsh/base";
+import { api, type Doc, type Part } from "./sdk";
+import { columnWidth, displayCell, sheetLocation, slideHeadings, wordWindows, type SheetLocation, type OfficeView, type SheetView, type WordView } from "./office";
+import { WordDocument, WordOutline } from "./WordDocument";
+import { SlideDocument } from "./SlideDocument";
+import { Meter, Modes, Rule, Tool, rail, toolFocus } from "./ReaderControls";
+import { chartColumns, partLabel, sheetData, sheetSeries, type Sheet } from "./passages";
 import { tokens, tabularNums } from "./theme";
 import { Icon } from "./Art";
+export { ReadingText } from "./ReadingText";
+import { ReadingText } from "./ReadingText";
 import { Comparison } from "./Comparison";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const small = { color: tokens.secondary, fontSize: 12.5 };
-const options = { math: true, html: false, images: false };
 
-// Literal file text, Markdown notes and responses share selection and find.
-// A document's contents can never supply an action or load a remote image.
-export function ReadingText(p: {
-  text: string; plain?: boolean; compact?: boolean; focus?: string; document?: TextViewDocument;
-  select?: (value: string) => void; link?: (url: string) => void;
-  task?: (index: number, checked: boolean) => void;
-}) {
-  let view: TextViewRef | undefined;
-  const matches = () => {
-    if (!p.focus) return [];
-    const text = p.plain ? p.text : TextView.plainText(TextView.parse(p.text, options));
-    const match = quotedRange(text, p.focus);
-    return match ? [match] : [];
-  };
-  const reveal = () => {
-    const match = matches()[0];
-    if (match) view?.revealRange(match);
-  };
-  effect(reveal);
-  return (
-    <TextView
-      ref={view}
-      document={p.plain ? p.document ?? { blocks: [{ type: "paragraph", content: [{ type: "text", text: p.text }] }] } : undefined}
-      markdown={p.plain ? undefined : p.text}
-      options={options}
-      styles={{
-        root: { fontSize: p.compact ? 14 : 16, lineHeight: p.compact ? 23 : 28, color: tokens.ink },
-        currentSearchMatch: { backgroundColor: tokens.creamSoft, color: tokens.ink },
-      }}
-      selectable
-      links="report"
-      onLinkPress={(e) => p.link?.(e.url)}
-      onTaskPress={(e) => p.task?.(e.index, e.checked)}
-      onSelectionChange={(e) => { if (!e.dragging) p.select?.(e.text); }}
-      searchMatches={matches()}
-      currentSearchMatch={matches().length ? 0 : undefined}
-      onLayout={reveal}
-    />
-  );
-}
-
-function SheetComparison(p: { sheet: Sheet; columns: string[]; current?: number; select: (i: number) => void }) {
+function SheetComparison(p: { sheet: Sheet; columns: string[]; current?: number; activeColumn?: string; select: (i: number) => void }) {
   const column = signal(p.columns[0]), start = signal(1), cursor = signal(0), count = signal(6);
   const total = p.sheet.rows.length;
+  effect(() => {
+    const active = p.activeColumn;
+    if (active && p.columns.includes(active)) column.set(active);
+  });
   const data = () => sheetSeries(p.sheet, column(), start(), count());
   const cell = () => column() + p.sheet.rows[start() + cursor()].index;
   const step = (d: number) => {
@@ -70,29 +38,28 @@ function SheetComparison(p: { sheet: Sheet; columns: string[]; current?: number;
     <View style={{ gap: 5 }} onLayout={(e) => count.set(e.bounds.size.width < 480 ? 4 : 6)}>
       <View style={row}>
         <Scroll horizontal style={{ flex: 1, height: 34 }}>
-          <View style={row}>
+          <Tabs accessibilityLabel="对比数据列" style={row}>
             <Each of={p.columns} key={(key) => key}>
               {(key) => (
-                <View role="button" onPress={() => column.set(key())}
-                  style={{ paddingVertical: 7, paddingHorizontal: 10, maxWidth: 170, borderRadius: 8,
-                    backgroundColor: column() === key() ? tokens.mistBlueSoft : tokens.paperSubtle }}>
+                <Tab selected={column() === key()} onPress={() => column.set(key())}
+                  style={{ paddingVertical: 6, paddingHorizontal: 10, maxWidth: 170, borderRadius: 8,
+                    borderWidth: 1, borderColor: "transparent",
+                    backgroundColor: column() === key() ? tokens.mistBlueSoft : tokens.paperSubtle }}
+                  focusVisibleStyle={toolFocus} hoverStyle={{ borderColor: tokens.mistBlueBorder }} activeStyle={{ opacity: 0.72 }}>
                   <Text style={{ ...small, fontWeight: 600, numberOfLines: 1,
                     color: column() === key() ? tokens.mistBlueText : tokens.secondary }}>
                     {key() + " · " + p.sheet.rows[0][key()]}
                   </Text>
-                </View>
+                </Tab>
               )}
             </Each>
-          </View>
+          </Tabs>
         </Scroll>
         <If when={total - 1 > count()}>
           <Each of={[-1, 1]} key={(d) => d}>
             {(d) => (
-              <View role="button" accessibilityLabel={d() < 0 ? "上一组数据" : "下一组数据"}
-                disabled={d() < 0 ? start() === 1 : start() + count() >= total} disabledStyle={{ opacity: 0.3 }}
-                style={{ padding: 7 }} onPress={() => step(d())}>
-                <Icon name={d() < 0 ? "chevron-left" : "chevron-right"} size={16} color={tokens.secondary} />
-              </View>
+              <Tool name={d() < 0 ? "上一组数据" : "下一组数据"} icon={d() < 0 ? "chevron-left" : "chevron-right"}
+                disabled={d() < 0 ? start() === 1 : start() + count() >= total} onPress={() => step(d())} />
             )}
           </Each>
         </If>
@@ -107,201 +74,319 @@ function SheetComparison(p: { sheet: Sheet; columns: string[]; current?: number;
   );
 }
 
-function SheetView(p: { sheet: Sheet; select: (value: string) => void }) {
-  const current = signal<number | undefined>(undefined);
-  const chartable = chartColumns(p.sheet), compare = signal(false);
+function Worksheet(p: { sheet: Sheet; view?: SheetView; locate?: SheetLocation; select: (value: string, issue?: string) => void }) {
+  const current = signal<number | undefined>(undefined), column = signal<number | undefined>(undefined);
+  const compare = signal(false), cellLabel = signal("");
   let grid: DataTableRef | undefined;
-  function select(index?: number) {
+  const data = computed(() => ({
+    ...p.sheet, rows: p.sheet.rows.map((r) => {
+      const row = { ...r };
+      for (const key of p.sheet.keys) row[key] = displayCell(p.view,key+r.index,r[key] ?? "").text;
+      return row;
+    }),
+  }));
+  const chartable = computed(() => chartColumns(data()));
+  function select(index?: number, col?: number, restore = false) {
+    if (index !== undefined && !p.sheet.rows[index]) return;
     current.set(index);
-    p.select(index === undefined ? "" : p.sheet.quotes[index]);
+    column.set(col && col>0 ? col : undefined);
+    cellLabel.set("");
+    const key = col && p.sheet.keys[col-1];
+    if (index === undefined) return p.select("");
+    if (!key) return restore ? undefined : p.select(p.sheet.quotes[index]);
+    const r = p.sheet.rows[index], address = key + r.index;
+    const raw = r[key];
+    const formatted = displayCell(p.view,address,raw ?? "");
+    const quote = address + "=" + (raw ?? "");
+    const known = raw !== undefined && p.sheet.quotes[index].includes(quote.trim());
+    const merge = p.view?.merged.find((range) => range.startsWith(address+":"));
+    cellLabel.set((merge ?? address) + "   " + (formatted.text || "空白") +
+      (formatted.formula ? "   ·   " + (raw ? "公式缓存值" : "没有缓存结果") : "") +
+      (known && raw && formatted.text !== raw ? "   ·   原值 " + raw : ""));
+    if (restore) return;
+    // An empty/missing cell must never silently widen the selection to
+    // its neighbouring cells when opening Notes, Guide or Agent.
+    if (!known || !raw?.trim()) {
+      const issue = "此单元格没有可引用的值。请另选单元格，或点行号选择整行。";
+      cellLabel.set(cellLabel() + " · " + issue);
+      p.select("",issue);
+    }
+    else p.select(quote.trim());
   }
-  const columns = [
-    { key: "index", title: "行", width: 55, fixed: true, renderCell: (cell: { text: string }) =>
-      <Text style={{ ...small, ...tabularNums, fontWeight: 600 }}>{cell.text}</Text> },
-    ...p.sheet.keys.map((key) => ({ key, title: key, width: 118, grow: 1 })),
+  function reveal() {
+    const location = p.locate;
+    if (!location) return;
+    grid?.scrollToRow(location.row,false);
+    if (location.column) grid?.scrollToColumn(p.sheet.keys[location.column-1],false);
+  }
+  effect(() => {
+    const location = p.locate;
+    if (location) { select(location.row,location.column,true); reveal(); }
+  });
+  function chooseCell(cell: DataTableCell) {
+    grid?.focus();
+    // Row selection is reserved for the explicit row number. A second
+    // click on a value must not switch to sending its neighbours.
+    if (!cell.column && current() === cell.row && column() === undefined) select();
+    else select(cell.row,cell.column);
+  }
+  const columns = () => [
+    { key: "index", title: "行", width: 51, fixed: true, renderCell: (cell: DataTableCell) =>
+      <Button focusable={false} accessibilityLabel={"选择第 " + cell.text + " 行"}
+        onPress={() => chooseCell(cell)} style={{ flex: 1, height: 35, justifyContent: "center", alignItems: "center" }}
+        hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}>
+        <Text style={{ ...small, ...tabularNums, fontWeight: 600 }}>{cell.text}</Text>
+      </Button> },
+    ...p.sheet.keys.map((key) => ({
+      key, title: key, width: columnWidth(p.view,key), grow: 1,
+      renderCell: (cell: DataTableCell) => {
+        const r = p.sheet.rows[cell.row];
+        if (!r) return null;
+        const { style, formula } = displayCell(p.view, key + r.index, r[key] ?? "");
+        return (
+          <Button focusable={false} accessibilityLabel={"选择单元格 " + key + r.index} onPress={() => chooseCell(cell)}
+            style={{ flex: 1, height: 35, justifyContent: "center", alignItems: "stretch", paddingHorizontal: 9,
+              backgroundColor: cell.selected ? tokens.mistBlueSoft : style?.fill ?? "transparent" }}
+            hoverStyle={{ boxShadow: "inset 0 0 0 1px #7B9CE2" }}>
+            <Text style={{ ...tabularNums, fontSize: 13.5, numberOfLines: 1, textAlign: style?.align ?? (p.view?.cells[key+r.index]?.kind === "number" ? "right" : "left"),
+              color: cell.selected ? tokens.ink : style?.color ?? (formula ? tokens.mistBlueText : tokens.ink),
+              fontWeight: style?.bold ? 650 : 400 }}>{cell.text}</Text>
+          </Button>
+        );
+      },
+    })),
   ];
   return (
     <View style={{ flex: 1, gap: 8 }}>
-      <If when={!!chartable.length}>
-        <View style={row}>
-          <View role="button" style={{ ...row, padding: 6 }} onPress={() => compare.set(!compare())}>
-            <Icon name="chart-no-axes-column" size={15} color={tokens.mistBlueText} />
-            <Text style={{ ...small, fontWeight: 600, color: tokens.mistBlueText }}>{compare() ? "收起图表" : "按列对比"}</Text>
-          </View>
-          <Text style={{ ...small, flex: 1, numberOfLines: 1 }}>{"第 " + p.sheet.rows[0].index + " 行作为列名"}</Text>
-        </View>
-        <If when={compare()}>
-          <SheetComparison sheet={p.sheet} columns={chartable} current={current()}
-            select={(i) => { select(i); grid?.scrollToRow(i); }} />
+      <View style={{ ...rail, flexWrap: "wrap" }}>
+        <Text style={{ ...small, ...tabularNums, flex: 1, numberOfLines: 1 }}>
+          {p.sheet.rows.length + " 行 · " + p.sheet.keys.length + " 列" + (p.view?.merged.length ? " · 合并范围按左上角取值" : "")}
+        </Text>
+        <If when={!!chartable().length}>
+          <Tool icon="chart-no-axes-column" kind="subtle" onPress={() => compare.set(!compare())}
+            label={compare() ? "收起图表" : "按列对比"} tip="首行作为列名，点图下标签可选择原表行" />
         </If>
+      </View>
+      <If when={!!chartable().length && compare()}>
+        <SheetComparison sheet={data()} columns={chartable()} current={current()} activeColumn={p.sheet.keys[(column() ?? 0)-1]}
+          select={(i) => { select(i); grid?.scrollToRow(i); }} />
       </If>
-      <DataTable
-        ref={grid}
-        testID="sheet-grid"
-        accessibilityLabel="工作表，点选一行用于伴读"
+      <DataTable ref={grid} onLayout={reveal} testID="sheet-grid" accessibilityLabel="工作表，点选单元格或按行号选择整行"
         style={{ flex: 1, borderWidth: 1, borderColor: tokens.borderSubtle, borderRadius: 10, overflow: "hidden" }}
-        data={p.sheet.rows}
-        columns={columns}
-        rowHeight={34}
-        headerHeight={32}
-        fontSize={14}
-        stripe
+        data={data().rows} columns={columns()} rowHeight={36} headerHeight={32} fontSize={14} stripe
         styles={{
           root: { color: tokens.ink },
           headerCell: { backgroundColor: "#EDF2FC", paddingHorizontal: 10, fontWeight: 600, color: tokens.secondary },
           rowOdd: { backgroundColor: tokens.paperSubtle },
           rowSelected: { backgroundColor: tokens.mistBlueSoft },
-          cell: { paddingHorizontal: 10, borderRightWidth: 1, borderBottomWidth: 1, borderColor: tokens.divider },
-          selectionOutline: { borderWidth: 1, borderColor: tokens.mistBlue },
+          cell: { paddingHorizontal: 0, borderRightWidth: 1, borderBottomWidth: 1, borderColor: tokens.divider },
+          selectionOutline: { borderWidth: 1.5, borderColor: tokens.mistBlueText },
         }}
-        resizableColumns
-        rowSelectable
-        selection={current() === undefined ? null : { row: current() }}
-        onRowPress={(e) => select(e.row === current() ? undefined : e.row)}
+        resizableColumns cellSelectable rowSelectable rowHeader={false}
+        selection={current() === undefined ? null : { row: current(), column: column() }}
+        onSelectionChange={(e) => select(e.selection?.row ?? undefined, e.selection?.column ?? undefined)}
       />
-      <Text style={small}>
-        {current() === undefined ? "点选一行用于伴读，或切换到原文划选多行。" :
-          "已选第 " + p.sheet.rows[current()!].index + " 行，再点一次取消。"}
+      <Text style={{ ...small, numberOfLines: 2 }}>
+        {current() === undefined ? "点单元格选取原值，点行号选择整行。" :
+          column() ? cellLabel() : "已选第 " + p.sheet.rows[current()!].index + " 行，再点一次取消。"}
       </Text>
-    </View>
-  );
-}
-
-function FilePart(p: {
-  title: string; part: Part; focus: string; select: (value: string) => void; clearFocus: () => void;
-}) {
-  const sheet = /\.xlsx$/i.test(p.title) ? sheetData(p.part) : undefined;
-  const slide = /\.pptx$/i.test(p.title);
-  const raw = signal(false);
-  return (
-    <View style={{ flex: 1, gap: 12 }}>
-      <If when={!!sheet}>
-        <View style={row}>
-          <Text style={{ ...small, flex: 1 }}>{sheet?.rows.length + " 行 · " + sheet?.keys.length + " 列"}</Text>
-          <View role="button" onPress={() => { raw.set(!raw() && !p.focus); p.clearFocus(); p.select(""); }}
-            style={{ ...row, padding: 6 }} hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}>
-            <Icon name="layout-grid" color={tokens.mistBlueText} size={14} />
-            <Text style={{ ...small, color: tokens.mistBlueText }}>{raw() || p.focus ? "表格视图" : "查看原文"}</Text>
-          </View>
-        </View>
-      </If>
-      <If when={!!sheet && !raw() && !p.focus} else={
-        <Scroll style={{ flex: 1 }}>
-          <View style={slide ? {
-            borderWidth: 1, borderColor: tokens.borderSubtle, borderRadius: 16,
-            padding: 26, minHeight: 244, gap: 20, backgroundImage: tokens.brandGradientSoft,
-          } : { gap: 8, paddingVertical: 4 }}>
-            <If when={slide}>
-              <View style={{ width: 38, height: 4, borderRadius: 2, backgroundImage: tokens.brandGradient }} />
-            </If>
-            <If when={!!p.part.text.trim()} else={<Text style={small}>此部分没有可读文字。</Text>}>
-              <ReadingText plain text={p.part.text} focus={p.focus} select={p.select} />
-            </If>
-          </View>
-        </Scroll>
-      }>
-        <SheetView sheet={sheet!} select={p.select} />
-      </If>
     </View>
   );
 }
 
 type ReaderProps = {
   doc: Doc; parts: Part[]; index: number; focus: string; clearFocus: () => void;
-  move: (i: number) => void; select: (value: string) => void;
+  move: (i: number) => void; select: (value: string, issue?: string) => void; print?: () => void;
 };
-const paragraphsPerPage = 24;
 
-function WordPage(p: ReaderProps & { start: number }) {
-  const entries = () => p.parts.slice(p.start, p.start + paragraphsPerPage)
-    .map((part, i) => ({ part, index: p.start + i }))
-    .filter((item) => !item.part.metadata?.hidden);
+function FileText(p: { part: Part; focus: string; select: (text: string) => void }) {
   return (
-    <View style={{ flex: 1, gap: 9 }}>
-      <Text style={small}>点段号选择伴读范围，也可直接划选段内文字。</Text>
-      <Scroll style={{ flex: 1 }}>
-        <View style={{ gap: 5 }}>
-          <Each of={entries()} key={(entry) => entry.part.part}>
-            {(entry) => (
-              <View style={{ ...row, alignItems: "flex-start", borderRadius: 10, paddingVertical: 8, paddingHorizontal: 5,
-                backgroundColor: p.index === entry().index ? tokens.paperSubtle : tokens.paper }}>
-                <View role="button" accessibilityLabel={"选择第 " + (entry().index + 1) + " 段"}
-                  onPress={() => p.move(entry().index)} style={{
-                    padding: 6, minWidth: 32, borderRadius: 8, alignItems: "center",
-                    backgroundColor: p.index === entry().index ? tokens.mistBlueSoft : tokens.paper,
-                  }} hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}>
-                  <Text style={{ ...small, ...tabularNums, fontWeight: 550,
-                    color: p.index === entry().index ? tokens.mistBlueText : tokens.tertiary }}>
-                    {entry().index + 1}
-                  </Text>
-                </View>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <If when={!!entry().part.metadata?.cell}>
-                    <Text style={small}>{"表格 " + (entry().part.metadata!.cell!.table + 1) + " · " +
-                      (entry().part.metadata!.cell!.row + 1) + " 行 " + (entry().part.metadata!.cell!.column + 1) + " 列"}</Text>
-                  </If>
-                  <ReadingText plain text={entry().part.text} document={wordParagraph(entry().part)}
-                    focus={p.index === entry().index ? p.focus : ""}
-                    select={(text) => {
-                      if (text && entry().index !== p.index) p.move(entry().index);
-                      if (text || p.index === entry().index) p.select(text);
-                    }} />
-                </View>
-              </View>
-            )}
-          </Each>
+    <Scroll style={{ flex: 1 }}>
+      <View style={{ gap: 8, padding: 10 }}>
+        <If when={!!p.part.text.trim()} else={<Text style={small}>此部分没有索引文字。</Text>}>
+          <ReadingText plain text={p.part.text} focus={p.focus} select={p.select} />
+        </If>
+      </View>
+    </Scroll>
+  );
+}
+
+// One keyed instance per layout window. Late image data from a previous
+// revision, slide or workbook can never replace the active page.
+function OfficePage(p: ReaderProps & {
+  start: number; end: number; pages: number[]; zoom: number; setZoom: (value: number) => void;
+  raw: boolean; setRaw: (value: boolean) => void; word: boolean; excel: boolean; office: boolean;
+}) {
+  const part = () => p.parts[p.index];
+  const sheet = p.excel ? sheetData(part()) : undefined;
+  const view = signal<OfficeView | undefined>(undefined), pending = signal(p.office), failed = signal(false);
+  const outline = signal(false), width = signal(700), jump = signal(0);
+  let closed = false;
+  cleanup(() => { closed = true; });
+  if (p.office) {
+    const id = p.doc.id, rev = p.doc.rev, first = p.parts[p.start].part;
+    void api.office(p.doc, first, p.end - p.start).then((value) => {
+      if (closed || p.doc.id !== id || p.doc.rev !== rev || value?.part !== first) return;
+      view.set(value);
+    }).catch(() => { if (!closed) failed.set(true); }).finally(() => { if (!closed) pending.set(false); });
+  }
+  const wordView = () => view()?.kind === "word" ? view() as WordView : undefined;
+  const slide = () => {
+    const data = view();
+    return data?.kind === "slide" && data.shapes.length ? data : undefined;
+  };
+  const sheetView = () => { const data = view(); return data?.kind === "sheet" ? data : undefined; };
+  const cell = computed(() => sheet && sheetLocation(sheet,p.focus));
+  const raw = computed(() => {
+    if (p.raw || p.word || !p.focus) return p.raw;
+    if (p.focus.trim() === part().text.trim() || cell()) return false;
+    // Show the graphical view when a citation has an exact visual target.
+    // Arbitrary substrings still open in text view for precise highlighting.
+    return !slide()?.shapes.some((shape) => shape.lines.map((l) => l.text).join("\n").includes(p.focus));
+  });
+  const choose = (text: string, issue?: string) => {
+    p.clearFocus();
+    p.select(text,issue);
+  };
+  const current = () => view()?.tabs?.find((v) => v.part === part().part);
+  const order = computed(() => {
+    if (!view()?.tabs?.length) return p.pages;
+    const positions = new Map(p.parts.map((v,i) => [v.part,i]));
+    return view()!.tabs!.map((v) => positions.get(v.part)).filter((n): n is number => n !== undefined);
+  });
+  const choices = computed(() => {
+    if (!view()?.tabs?.length) return [];
+    const names = new Map(view()!.tabs!.map((tab) => [tab.part,tab.label]));
+    const headings = p.excel ? [] : slideHeadings(p.parts);
+    return order().map((i) => {
+      const item = p.parts[i], name = names.get(item.part) ?? item.label;
+      const heading = headings[i];
+      return { value: String(i), title: !heading ? name : name + "  ·  " + heading.slice(0,40) };
+    });
+  });
+  const pos = () => order().indexOf(p.start);
+  const adjacent = (step: number) => order()[pos()+step];
+  const label = () => current()?.label ?? partLabel(p.doc.title,part()?.part ?? 0,part()?.label);
+  const count = () => p.word ? (p.start+1) + "–" + p.end + " / " + p.parts.length :
+    (pos()+1) + " / " + p.parts.length;
+  const switchRaw = (value: boolean) => { p.setRaw(value); p.clearFocus(); p.select(""); outline.set(false); };
+  const native = () => p.word ? "排版" : p.excel ? "表格" : "幻灯片";
+  const tabs = () => view()?.tabs?.slice(Math.max(0,pos()-5),Math.max(0,pos()-5)+16) ?? [];
+  return (
+    <View style={{ flex: 1, gap: 10 }} onLayout={(e) => width.set(e.bounds.size.width)}>
+      <If when={p.office || p.pages.length > 1}>
+        <View style={{ ...rail, gap: 7, flexWrap: "wrap" }}>
+          <Toolbar accessibilityLabel="文档导航" style={{ ...rail, flexGrow: 1 }}>
+            <If when={p.pages.length > 1}>
+              <Tool icon="chevron-left" name="上一部分" tip={p.word ? "前一组段落" : "上一部分"}
+                disabled={adjacent(-1) === undefined} onPress={() => p.move(adjacent(-1))} />
+            </If>
+            <If when={choices().length > 1} else={
+              <Text style={{ ...small, color: tokens.ink, ...tabularNums, fontWeight: 600, numberOfLines: 1, flexShrink: 1 }}>
+                {label() + "   ·   " + count()}
+              </Text>
+            }>
+              <Select accessibilityLabel={p.excel ? "跳转工作表" : "跳转幻灯片"} items={choices()} value={String(p.start)}
+                onChange={({value}) => { if (value !== null) p.move(Number(value)); }}
+                searchable={choices().length > 6} searchPlaceholder={p.excel ? "搜索工作表" : "搜索标题或页码"}
+                searchAccessibilityLabel="搜索文档位置" offset={5}
+                searchStyle={{ ...small, padding: 10, color: tokens.ink, backgroundColor: tokens.paperSubtle, borderRadius: 7 }}
+                popupStyle={{ maxWidth: Math.min(420,width()-10), padding: 5, gap: 5, borderRadius: 11,
+                  backgroundColor: tokens.paper, borderWidth: 1, borderColor: tokens.borderStrong, boxShadow: "0 6px 18px rgba(32,49,86,0.13)" }}
+                itemClass="focus:bg-[#EEF3FF] selected:text-[#2A59CA]"
+                itemStyle={{ fontSize: 13, color: tokens.ink, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 7 }}
+                empty={<Text style={{ ...small, padding: 12 }}>没有匹配项</Text>}
+                trigger={
+                  <View style={{ ...rail, paddingHorizontal: 6, minHeight: 32, maxWidth: Math.min(224,width()*0.5),
+                    borderRadius: 7, borderColor: "transparent", borderWidth: 1 }}
+                    hoverStyle={{ backgroundColor: tokens.mistBlueSoft }} focusVisibleStyle={toolFocus}>
+                    <Text style={{ ...small, color: tokens.ink, ...tabularNums, fontWeight: 600, flexShrink: 1, numberOfLines: 1 }}>
+                      {label() + "   ·   " + count()}
+                    </Text>
+                    <Icon name="chevron-down" size={14} />
+                  </View>
+                } />
+            </If>
+            <If when={p.pages.length > 1}>
+              <Tool icon="chevron-right" name="下一部分" tip={p.word ? "后一组段落" : "下一部分"}
+                disabled={adjacent(1) === undefined} onPress={() => p.move(adjacent(1))} />
+            </If>
+            <If when={!!wordView()?.outline.length && !raw()}>
+              <Rule />
+              <Tool icon="list-checks" label="目录" selected={outline()} onPress={() => outline.set(!outline())} />
+            </If>
+          </Toolbar>
+          <If when={!raw() && (p.word || !!slide())}>
+            <Toolbar accessibilityLabel="调整阅读大小" style={rail}>
+              <Tool name="缩小文档" icon="minus" disabled={p.zoom<=0.7} onPress={() => p.setZoom(Math.max(0.7,p.zoom-0.15))} />
+              <Tool name="还原文档大小" label={Math.round(p.zoom*100) + "%"} onPress={() => p.setZoom(1)} />
+              <Tool name="放大文档" icon="plus" disabled={p.zoom>=2.5} onPress={() => p.setZoom(Math.min(2.5,p.zoom+0.15))} />
+            </Toolbar>
+          </If>
+          <If when={p.office && !!p.print}>
+            <Tool icon="maximize-2" label={width() > 650 || width() < 405 ? "打印预览" : undefined} name="打印预览"
+              tip="用本机 LibreOffice 和 Poppler 查看打印版式" onPress={() => p.print?.()} />
+          </If>
+          <If when={p.word || !!sheet || !!slide()}>
+            <Modes options={[native(),"原文"]} active={raw() ? "原文" : native()} onChange={(v) => switchRaw(v === "原文")} />
+          </If>
         </View>
-      </Scroll>
+        <If when={outline() && !!wordView()}>
+          <WordOutline view={wordView()!} parts={p.parts}
+            move={(i) => { p.move(i); jump.set(jump()+1); }} close={() => outline.set(false)} />
+        </If>
+        <If when={pending() && !raw()}><Meter label="正在读取文档版式" value={0} pending /></If>
+        <If when={failed() && !raw()}>
+          <Text style={small}>未载入增强版式，正在使用本地索引。</Text>
+        </If>
+        <If when={!!view()?.omitted && !raw()}>
+          <Text style={small}>有部分图片或图形未显示，可切到原文核对文字。</Text>
+        </If>
+      </If>
+      <If when={p.word}>
+        <WordDocument parts={p.parts} start={p.start} end={p.end} index={p.index} view={raw() ? undefined : wordView()}
+          plain={raw()} jump={jump()} zoom={raw() ? 1 : p.zoom} focus={p.focus} move={p.move} select={p.select} />
+      </If>
+      <If when={!p.word && (p.raw || !pending() && (raw() || !sheet && !slide()))}>
+        <FileText part={part()} focus={p.focus} select={p.select} />
+      </If>
+      <If when={!!sheet && !raw()}>
+        <Worksheet sheet={sheet!} view={sheetView()} locate={cell()} select={choose} />
+      </If>
+      <If when={!!slide() && !raw()}>
+        <SlideDocument page={slide()!} text={part().text} zoom={p.zoom} focus={p.focus}
+          select={choose} openText={() => switchRaw(true)} />
+      </If>
+      <If when={p.excel && tabs().length > 1}>
+        <Scroll horizontal style={{ height: 36, flexShrink: 0 }}>
+          <Toolbar accessibilityLabel="切换工作表" style={rail}>
+            <Each of={tabs()} key={(v) => v.part}>
+              {(v) => <Tool icon="layout-grid" label={v().label} selected={v().part === part().part}
+                onPress={() => p.move(p.parts.findIndex((item) => item.part===v().part))} />}
+            </Each>
+          </Toolbar>
+        </Scroll>
+      </If>
     </View>
   );
 }
 
-// Keep the index part number separate from the array index. An Office
-// document can have gaps in its sheet or slide labels.
 export function IndexedReader(p: ReaderProps) {
-  const part = () => p.parts[p.index];
   const word = () => /\.docx$/i.test(p.doc.title);
-  const size = () => word() ? paragraphsPerPage : 1;
-  const start = () => Math.floor(p.index / size()) * size();
-  const moves = () => p.parts.length > size();
+  const office = () => /\.(docx|pptx|xlsx)$/i.test(p.doc.title);
+  const pages = computed(() => word() ? wordWindows(p.parts) : p.parts.map((_,i) => i));
+  const first = () => pages().findLast((offset) => offset <= p.index) ?? 0;
+  const end = () => pages().find((offset) => offset > p.index) ?? p.parts.length;
+  const zoom = signal(1), raw = signal(false);
+  effect(() => { void p.doc.id; void p.doc.rev; zoom.set(1); raw.set(false); });
   return (
-    <View style={{ flex: 1, gap: 14 }}>
-      <If when={moves() || /\.(docx|pptx|xlsx)$/i.test(p.doc.title)}>
-        <View style={{ ...row, gap: 4, backgroundColor: tokens.paperSubtle, padding: 5, borderRadius: 10 }}>
-          <Each of={[-1, 1]} key={(step) => step}>
-            {(step) => (
-              <>
-                <If when={step() === 1}>
-                  <Text style={{ ...small, ...tabularNums, flex: 1, textAlign: "center", numberOfLines: 1 }}>
-                    {partLabel(p.doc.title, part()?.part ?? 0, part()?.label) + "   ·   " + (p.index + 1) + " / " + p.parts.length}
-                  </Text>
-                </If>
-                <If when={moves()}>
-                  <View role="button" accessibilityLabel={step() < 0 ? "上一部分" : "下一部分"}
-                    disabled={!p.parts[start() + step() * size()]} disabledStyle={{ opacity: 0.32 }}
-                    onPress={() => p.move(start() + step() * size())}
-                    style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 8 }}
-                    hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}>
-                    <Text style={{ fontSize: 13, fontWeight: 550, color: tokens.mistBlueText }}>
-                      {step() < 0 ? "上一部分" : "下一部分"}
-                    </Text>
-                  </View>
-                </If>
-              </>
-            )}
-          </Each>
-        </View>
-      </If>
-      <Each of={part() ? [start()] : []} key={(offset) => p.doc.id + ":" + p.doc.rev + ":" + offset}>
-        {(offset) => (
-          <If when={word()} else={
-            <FilePart title={p.doc.title} part={part()} focus={p.focus} select={p.select} clearFocus={p.clearFocus} />
-          }>
-            <WordPage doc={p.doc} parts={p.parts} index={p.index} start={offset()} focus={p.focus}
-              move={p.move} select={p.select} clearFocus={p.clearFocus} />
-          </If>
-        )}
-      </Each>
-    </View>
+    <Each of={p.parts[p.index] ? [first()] : []} key={(offset) => p.doc.id + ":" + p.doc.rev + ":" + offset}>
+      {(start) => (
+        <OfficePage doc={p.doc} parts={p.parts} index={p.index} start={start()} end={end()} pages={pages()}
+          focus={p.focus} word={word()} excel={/\.xlsx$/i.test(p.doc.title)} office={office()}
+          move={p.move} select={p.select} clearFocus={p.clearFocus} print={p.print}
+          zoom={zoom()} setZoom={(value) => zoom.set(value)} raw={raw()} setRaw={(value) => raw.set(value)} />
+      )}
+    </Each>
   );
 }

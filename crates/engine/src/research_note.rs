@@ -296,7 +296,7 @@ pub(super) fn preview(db: &Connection, book: Uuid, chat: Uuid, title: String) ->
     if source.archived
         || source.book != book
         || source.rev != revision
-        || !matches!(source.content, Content::Note { .. })
+        || !matches!(source.content, Content::Note { .. } | Content::File { .. })
     {
         return Err("reviewed dialogue source changed".into());
     }

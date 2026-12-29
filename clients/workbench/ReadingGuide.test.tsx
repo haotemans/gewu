@@ -262,6 +262,27 @@ test("an unindexed PDF page, unsaved note and active IME never start generation"
   expect(app.count("id:guide-panel") + sent.length + shown.length + writes.length).toBe(0);
 });
 
+test("a selection in the pinned PDF goes to Agent and Notes without switching to the paired Markdown",async()=>{
+  const { app, shown, sent, previews } = await launch({ docs: [note,file("pdf")], text:"笔记正文不应跟随 PDF 选文" });
+  await app.press("参考.pdf");
+  await app.waitFor("id:pdf-page");
+  await app.press("下一页");
+  await app.waitFor("并排写作");
+  await app.press(note.title);
+  await app.waitFor("结束分屏");
+  const ratio = app.layout("id:pdf-page")!.width / 600;
+  for (const x of [40,140]) await app.press("id:pdf-page",{position:{x:x*ratio,y:30*ratio}});
+  await app.press("label:用 PDF 选文启动 Agent");
+  await app.waitFor("参考.pdf · 第 2 页");
+  await app.press("label:关闭 Agent");
+  await app.keyboard.press("alt+n");
+  await app.waitFor("id:reading-note-memo");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(previews[0]).plan.source).toEqual({id:"pdf",part:1,rev:3,quote:longPdfText+"\n    小结"});
+  expect(shown.length+sent.length).toBe(0);
+});
+
 test("a reading note opens its exact PDF page once and keeps a matching split note in place", async () => {
   const text = "[返回原文](#gewu-reading-12345678-1234-1234-1234-123456789abc)";
   const { app, pages, shown, sent } = await launch({ docs: [note, file("pdf")], text });

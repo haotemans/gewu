@@ -55,6 +55,7 @@ struct App {
     demo: bool,
     research_publication: bool,
     research_previews: research_publication::Pending,
+    office_cache: gewu_engine::OfficeCache,
     #[cfg(feature = "ai")]
     ai_status: std::sync::Arc<std::sync::RwLock<gewu_engine::ai::AiConfigStatus>>,
     #[cfg(feature = "ai")]
@@ -128,6 +129,9 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     let mut engine = Engine::open(app.path)?;
     match op {
         "checkpoint" => engine.checkpoint(serde_json::from_slice(&body)?),
+        "office-order" => engine.office_order(serde_json::from_slice(&body)?),
+        "office" => engine.office_view(serde_json::from_slice(&body)?),
+        "office-print" => engine.office_print(serde_json::from_slice(&body)?, &app.office_cache),
         "page" => {
             let args: Value = serde_json::from_slice(&body)?;
             let id = serde_json::from_value(args["id"].clone())?;
@@ -211,7 +215,8 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     authorize(&app, &h)?;
     if !h.contains_key("x-gewu-session") {
         let requires_session = match op.as_str() {
-            "layout" | "preview" | "ask" => true,
+            "layout" | "preview" | "ask" | "office" | "office-order" | "office-print" => true,
+            name if name.starts_with("agent-") => true,
             // These operations need a current Workbench session, but older
             // local clients keep their existing access to other domain commands.
             "query" => matches!(
@@ -241,7 +246,8 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     }
     static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let pdf_op = matches!(op.as_str(), "page" | "cite");
-    let permit = if pdf_op {
+    let printing = op == "office-print";
+    let permit = if pdf_op || matches!(op.as_str(), "office" | "office-order") || printing {
         Some(
             PAGES
                 .try_acquire()
@@ -253,12 +259,16 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(feature = "ai")]
-        if op == "preview" {
-            return outbound::preview(&app, body);
+        if matches!(op.as_str(), "preview" | "agent-preview") {
+            return outbound::preview(&app, body, op == "agent-preview");
+        }
+        #[cfg(feature = "ai")]
+        if op.starts_with("agent-") {
+            return outbound::agent(&app, &op, body);
         }
         #[cfg(feature = "ai")]
         if op == "ask" {
-            let job = app.previews.confirm(body)?;
+            let job = app.previews.confirm(body, false)?;
             return tokio::runtime::Handle::current().block_on(Engine::open(app.path)?.ask(job));
         }
         local(app, &op, body)
@@ -266,7 +276,12 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     result.map(Json).map_err(|err| {
-        if pdf_op && err.is::<PdfToolsUnavailable>() {
+        if err.is::<tokio::sync::TryAcquireError>() {
+            return StatusCode::TOO_MANY_REQUESTS;
+        }
+        if (pdf_op || printing) && err.is::<PdfToolsUnavailable>()
+            || printing && err.is::<gewu_engine::OfficeToolsUnavailable>()
+        {
             return StatusCode::FAILED_DEPENDENCY;
         }
         eprintln!("workbench: {err}");
@@ -344,8 +359,12 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
                 eprintln!("workbench ai-config: {err}");
                 StatusCode::CONFLICT
             })?;
-            app.previews.clear();
-            if let Ok(mut guard) = app.ai_status.write() {
+            {
+                let mut guard = app
+                    .ai_status
+                    .write()
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                app.previews.clear();
                 *guard = saved.clone();
             }
             serde_json::to_value(saved)
@@ -403,6 +422,7 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
         path,
         demo,
         research_publication,
+        office_cache: Default::default(),
         research_previews: Default::default(),
         #[cfg(feature = "ai")]
         ai_status,
@@ -466,6 +486,7 @@ mod tests {
             path: path.clone(),
             demo: true,
             research_publication: false,
+            office_cache: Default::default(),
             research_previews: Default::default(),
             #[cfg(feature = "ai")]
             ai_status: std::sync::Arc::new(std::sync::RwLock::new(
@@ -531,6 +552,7 @@ mod tests {
             path: path.clone(),
             demo: false,
             research_publication: false,
+            office_cache: Default::default(),
             research_previews: Default::default(),
             ai_status: std::sync::Arc::new(std::sync::RwLock::new(
                 gewu_engine::ai::AiConfigStatus {

@@ -4,6 +4,108 @@ use gewu_core::{PdfSelection, Rect};
 use gewu_research::page::Page;
 pub use gewu_research::page::PdfToolsUnavailable;
 
+/// Layout data stays on the reader bridge, never in an AI request or a
+/// search result. Validate ownership and the revision on both sides of I/O.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfficeSource {
+    book: Uuid,
+    id: Uuid,
+    rev: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfficeRange {
+    book: Uuid,
+    id: Uuid,
+    rev: i64,
+    part: usize,
+    count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrintRequest {
+    book: Uuid,
+    id: Uuid,
+    rev: i64,
+    index: u32,
+    local_print: bool,
+}
+
+use std::sync::{Arc, Mutex};
+struct Printed {
+    source: String,
+    pdf: Arc<Vec<u8>>,
+}
+
+/// At most one converted document per local workbench session. The PDF is
+/// never indexed, persisted as a source or used for original page citations.
+#[derive(Clone, Default)]
+pub struct OfficeCache(Arc<Mutex<Option<Printed>>>);
+
+impl Engine {
+    fn office_document(&self, book: Uuid, id: Uuid, rev: i64) -> Result<Document> {
+        let doc = document(&self.db, id, None)?;
+        active_book(&self.db, book)?;
+        if doc.archived
+            || doc.book != book
+            || doc.rev != rev
+            || !matches!(doc.content, Content::File { .. })
+        {
+            return Err("Office document changed".into());
+        }
+        Ok(doc)
+    }
+    pub fn office_order(&self, request: OfficeSource) -> Result<Value> {
+        let doc = self.office_document(request.book, request.id, request.rev)?;
+        let bytes = read::bytes(&self.db, &doc)?;
+        let order = gewu_research::office::navigation(&doc.title, &bytes)?;
+        self.office_document(request.book, request.id, request.rev)?;
+        Ok(order)
+    }
+
+    pub fn office_view(&self, request: OfficeRange) -> Result<Value> {
+        let doc = self.office_document(request.book, request.id, request.rev)?;
+        let bytes = read::bytes(&self.db, &doc)?;
+        let view = gewu_research::office::display(&doc.title, &bytes, request.part, request.count)?;
+        self.office_document(request.book, request.id, request.rev)?;
+        Ok(view)
+    }
+
+    pub fn office_print(&self, request: PrintRequest, cache: &OfficeCache) -> Result<Value> {
+        if !request.local_print || request.index > 100_000 {
+            return Err("invalid local print request".into());
+        }
+        let doc = self.office_document(request.book, request.id, request.rev)?;
+        let source = digest(&serde_json::to_vec(&(
+            &doc.id,
+            &doc.book,
+            doc.rev,
+            &doc.content,
+            &doc.title,
+        ))?);
+        let pdf = {
+            let mut slot = cache.0.try_lock().map_err(|_| "conversion busy")?;
+            if let Some(prev) = slot.as_ref().filter(|entry| entry.source == source) {
+                prev.pdf.clone()
+            } else {
+                let bytes = read::bytes(&self.db, &doc)?;
+                let pdf = Arc::new(gewu_research::office::print_pdf(&doc.title, &bytes)?);
+                *slot = Some(Printed {
+                    source,
+                    pdf: pdf.clone(),
+                });
+                pdf
+            }
+        };
+        let view = Page::load(&pdf, request.index)?.render()?;
+        self.office_document(request.book, request.id, request.rev)?;
+        Ok(view)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageRange {

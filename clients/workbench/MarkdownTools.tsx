@@ -1,5 +1,6 @@
-import { TextView, type TextViewBlock } from "nsh/base";
+import { Button, Toolbar, TextView, type TextViewBlock } from "nsh/base";
 import { Scroll, Text, View, type InputRef } from "nsh";
+import { hint, toolFocus } from "./ReaderControls";
 import { tokens as t } from "./theme";
 
 type Selection = { start: number; end: number };
@@ -38,20 +39,20 @@ export function MarkdownTools(p: {
   }
   return (
     <Scroll horizontal style={{ height: 36, flexShrink: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      <Toolbar accessibilityLabel="Markdown 格式" style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Each of={formats} key={(f) => f.label}>
           {(f) => (
-            <View role="button" accessibilityLabel={f().label} onPress={() => format(f())}
+            <Button tooltip={hint(f().label)} focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.75 }} accessibilityLabel={f().label} onPress={() => format(f())}
               disabled={p.disabled} disabledStyle={{ opacity: 0.5 }}
               style={{
                 height: 32, justifyContent: "center", alignItems: "center", borderRadius: 8, paddingHorizontal: 10,
                 backgroundColor: t.paperSubtle, borderWidth: 1, borderColor: t.borderSubtle,
               }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
               <Text style={{ fontSize: 13, color: t.secondary, fontWeight: f().mark === "B" ? 750 : 550 }}>{f().mark}</Text>
-            </View>
+            </Button>
           )}
         </Each>
-      </View>
+      </Toolbar>
     </Scroll>
   );
 }

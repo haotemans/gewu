@@ -79,6 +79,7 @@ fn env_provider() -> Vendor {
         .as_str()
     {
         "deepseek" => Vendor::Deepseek,
+        "gemini" => Vendor::Gemini,
         _ => Vendor::Openai,
     }
 }
@@ -95,6 +96,7 @@ fn env_key(vendor: Vendor) -> Option<String> {
     let var = match vendor {
         Vendor::Openai => "OPENAI_API_KEY",
         Vendor::Deepseek => "DEEPSEEK_API_KEY",
+        Vendor::Gemini => "GEMINI_API_KEY",
     };
     env::var(var)
         .ok()
@@ -131,6 +133,8 @@ struct StoredSecrets {
     openai: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deepseek: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini: Option<String>,
 }
 
 #[cfg(not(windows))]
@@ -151,6 +155,7 @@ fn save_secret_at(dir: &Path, vendor: Vendor, key: String) -> Result<()> {
     match vendor {
         Vendor::Openai => secrets.openai = Some(trimmed.to_owned()),
         Vendor::Deepseek => secrets.deepseek = Some(trimmed.to_owned()),
+        Vendor::Gemini => secrets.gemini = Some(trimmed.to_owned()),
     }
     write_atomic(
         &dir.join(SECRETS_FILE),
@@ -165,8 +170,9 @@ fn remove_secret_at(dir: &Path, vendor: Vendor) -> Result<()> {
     match vendor {
         Vendor::Openai => secrets.openai = None,
         Vendor::Deepseek => secrets.deepseek = None,
+        Vendor::Gemini => secrets.gemini = None,
     }
-    if secrets.openai.is_none() && secrets.deepseek.is_none() {
+    if secrets.openai.is_none() && secrets.deepseek.is_none() && secrets.gemini.is_none() {
         let path = dir.join(SECRETS_FILE);
         if path.exists() {
             fs::remove_file(path)?;
@@ -186,6 +192,7 @@ fn read_secret_at(dir: &Path, vendor: Vendor) -> Option<String> {
     match vendor {
         Vendor::Openai => secrets.openai,
         Vendor::Deepseek => secrets.deepseek,
+        Vendor::Gemini => secrets.gemini,
     }
     .filter(|s| !s.trim().is_empty())
 }
@@ -337,6 +344,40 @@ pub async fn save_ai_config_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn gemini_uses_a_separate_key_and_the_official_chat_endpoint() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        save_secret_at(dir, Vendor::Openai, "test-other".into())?;
+        let update = |base_url| AiConfigUpdate {
+            provider: Vendor::Gemini,
+            model: "fixture".into(),
+            api_key: Some("test-only".into()),
+            clear_key: false,
+            base_url,
+        };
+        assert!(
+            save_ai_config_at(dir, update(Some("https://example.org/v1".into())), false)
+                .await
+                .is_err()
+        );
+        assert!(read_secret_at(dir, Vendor::Gemini).is_none());
+        let status = save_ai_config_at(dir, update(None), false).await?;
+        assert_eq!(status.endpoint, Vendor::Gemini.endpoint());
+        assert_eq!(status.provider, Vendor::Gemini);
+        assert!(status.has_key);
+        assert!(!serde_json::to_string(&status)?.contains("test-only"));
+        remove_secret_at(dir, Vendor::Openai)?;
+        assert_eq!(
+            read_secret_at(dir, Vendor::Gemini).as_deref(),
+            Some("test-only")
+        );
+        remove_secret_at(dir, Vendor::Gemini)?;
+        assert!(!dir.join(SECRETS_FILE).exists());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn saves_and_normalizes_custom_base_url_without_exposing_secrets() -> Result<()> {

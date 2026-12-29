@@ -211,7 +211,26 @@ fn local_list(text: &str) -> Option<(Layout, Vec<(&str, bool)>)> {
     Some((Layout::Steps, steps.collect::<Option<Vec<_>>>()?))
 }
 
-pub(super) fn part_name(db: &Connection, source: &Selection) -> Result<String> {
+pub(super) fn part_name(db: &Connection, doc: &Document, source: &Selection) -> Result<String> {
+    // An OOXML part number is a stable key, not necessarily its position
+    // in the deck. Resolve the original manifest at preview AND commit.
+    let name = doc.title.to_ascii_lowercase();
+    if (name.ends_with(".pptx") || name.ends_with(".xlsx"))
+        && let Ok(bytes) = read::bytes(db, doc)
+        && let Ok(order) = gewu_research::office::navigation(&name, &bytes)
+        && let Some(tab) = order
+            .as_array()
+            .and_then(|tabs| tabs.iter().find(|v| v["part"] == source.part))
+        && let Some(title) = tab["label"]
+            .as_str()
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    {
+        return Ok(if name.ends_with(".xlsx") {
+            format!("工作表 · {title}")
+        } else {
+            title.to_owned()
+        });
+    }
     let label: String = db.query_row(
         "SELECT label FROM extracted WHERE doc=? AND part=?",
         params![source.id.to_string(), source.part],
@@ -313,7 +332,7 @@ pub(super) fn local(db: &Connection, id: Uuid, book: Uuid, source: Selection) ->
         )
     };
     let title = if matches!(doc.content, Content::File { .. }) {
-        let label = part_name(db, &source)?;
+        let label = part_name(db, &doc, &source)?;
         if label == doc.title || !bounded(&label, 20) || label.chars().any(char::is_control) {
             doc.title.chars().take(64).collect()
         } else {

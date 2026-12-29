@@ -1,5 +1,6 @@
 import { Scroll, Text, View, signal, type ScrollRef } from "nsh";
-import { Input, Radio, RadioGroup } from "nsh/base";
+import { Button, Input, Radio, RadioGroup } from "nsh/base";
+import { Tool, toolFocus } from "./ReaderControls";
 import { Icon } from "./Art";
 import { GuideVisuals } from "./GuideVisuals";
 import { ReadingText } from "./IndexedReader";
@@ -31,7 +32,7 @@ function Action(p: {
   label: string; press: () => void; disabled?: boolean; kind?: "submit" | "primary"; icon?: string;
 }) {
   return (
-    <View role="button" accessibilityLabel={p.label} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }}
+    <Button focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.72 }} accessibilityLabel={p.label} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }}
       onPress={p.press} style={{
         ...row, minHeight: 39, justifyContent: "center", borderRadius: 999, paddingHorizontal: 13, paddingVertical: 8,
         backgroundColor: p.kind === "submit" ? black : p.kind ? t.mistBlue : t.paperSubtle,
@@ -41,7 +42,7 @@ function Action(p: {
       <Text style={{ fontWeight: 600, color: p.kind ? t.paper : t.ink, fontSize: 14, textAlign: "center", flexShrink: 1 }}>
         {p.label}
       </Text>
-    </View>
+    </Button>
   );
 }
 
@@ -72,8 +73,8 @@ function Practice(p: {
   }
   return (
     <View style={{ gap: 13 }}>
-      <Text style={title}>{choices.length ? "只练一个知识点" : "回忆一下"}</Text>
-      <ReadingText text={quiz.prompt} />
+      <Text style={title}>{choices.length ? "下一步只练一个新知识点" : "回忆一下"}</Text>
+      <ReadingText text={quiz.prompt} face={choices.length ? { fontSize: 16.5, fontWeight: 600, lineHeight: 27 } : undefined} />
       <View style={{ ...card, borderColor: t.borderStrong, padding: 13, gap: 11 }}>
         <If when={choices.length > 0} else={
           <If when={!!back()} else={
@@ -93,7 +94,8 @@ function Practice(p: {
             <Each of={choices} key={(text) => text}>
               {(_, i) => (
                 <Radio checked={i() === pick()} accessibilityLabel={option(i())}
-                  testID={"guide-choice-" + i()} disabled={!!result() || p.busy}
+                  testID={"guide-choice-" + i()} disabled={!!result() || p.busy} focusVisibleStyle={toolFocus}
+                  hoverStyle={result() ? {} : { backgroundColor: t.paperSubtle }}
                   onChange={(e) => { if (e.checked && !result()) pick.set(i()); }}
                   style={{ ...row, gap: 11, minHeight: 40, paddingHorizontal: 4, paddingVertical: 8, borderRadius: 8,
                     backgroundColor: correct(i()) ? "#EBF9F3" : result() && i() === pick() ? t.dangerBg : t.paper }}>
@@ -142,10 +144,8 @@ function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean) =
             </Text>
           )}
         </Each>
-        <View role="button" onPress={() => expanded.set(!expanded())} style={{ ...row, paddingVertical: 5 }}>
-          <Icon name={expanded() ? "chevron-down" : "chevron-right"} size={14} color={t.mistBlueText} />
-          <Text style={{ ...small, color: t.mistBlueText }}>{expanded() ? "收起答案与解析" : "审核答案与解析"}</Text>
-        </View>
+        <Tool label={expanded() ? "收起答案与解析" : "审核答案与解析"} kind="quiet"
+          icon={expanded() ? "chevron-up" : "chevron-down"} onPress={() => expanded.set(!expanded())} />
         <If when={expanded()}>
           <Text style={small}>
             {"答案 " + String.fromCharCode(65 + (exercise()?.answers[0] ?? 0)) + "   " + p.draft?.activity.explanation}
@@ -233,17 +233,9 @@ export function GuidePanel(p: {
         </Text>
         <View style={{ flex: 1 }} />
         <If when={!!guide()} else={<Text style={small}>{preview() ? "核对发送内容" : ""}</Text>}>
-          <View role="button" disabled={p.busy} onPress={() => p.write(guide()!, checked)}
-            style={{ ...row, gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9,
-              backgroundColor: t.mistBlueSoft }}>
-            <Icon name="square-pen" color={t.mistBlueText} size={14} />
-            <Text style={{ ...small, fontWeight: 600, color: t.mistBlueText }}>记到笔记</Text>
-          </View>
+          <Tool label="记到笔记" kind="subtle" icon="square-pen" disabled={p.busy} onPress={() => p.write(guide()!,checked)} />
         </If>
-        <View role="button" accessibilityLabel="关闭伴读" disabled={p.busy} onPress={p.close}
-          style={{ padding: 7, borderRadius: 8 }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
-          <Icon name="x" size={17} color={t.secondary} />
-        </View>
+        <Tool name="关闭伴读" icon="x" disabled={p.busy} onPress={p.close} />
       </View>
       <Scroll ref={scroll} style={{ flex: 1 }}>
         <View style={{ padding: 20, gap: 18 }}>
@@ -272,9 +264,7 @@ export function GuidePanel(p: {
                 <Icon name="quote" color={t.mistBlueText} size={14} />
                 <Text style={{ ...small, flex: 1, ...tabularNums }}>{"选文 · " + Array.from(source.quote).length + " 字符"}</Text>
                 <If when={source.quote.length > 120 || source.quote.includes("\n")}>
-                  <View role="button" onPress={() => expanded.set(!expanded())} style={{ padding: 4 }}>
-                    <Text style={{ ...small, color: t.mistBlueText }}>{expanded() ? "收起" : "展开原文"}</Text>
-                  </View>
+                  <Tool label={expanded() ? "收起" : "展开原文"} onPress={() => expanded.set(!expanded())} />
                 </If>
               </View>
               <View selectable><Text style={{ fontSize: 14, lineHeight: 23, color: t.ink, numberOfLines: expanded() ? undefined : 5 }}>
@@ -289,12 +279,8 @@ export function GuidePanel(p: {
                 <View style={{ ...row, flexWrap: "wrap", gap: 6 }}>
                   <Each of={presets} key={(item) => item.title}>
                     {(preset) => (
-                      <View role="button" disabled={p.busy} onPress={() => goal.set(preset().text)}
-                        style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9,
-                          backgroundColor: goal() === preset().text ? t.mistBlueSoft : t.paperSubtle }}
-                        hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
-                        <Text style={{ ...small, color: t.mistBlueText, fontWeight: 550 }}>{preset().title}</Text>
-                      </View>
+                      <Tool label={preset().title} kind="quiet" selected={goal() === preset().text}
+                        disabled={p.busy} onPress={() => goal.set(preset().text)} />
                     )}
                   </Each>
                 </View>

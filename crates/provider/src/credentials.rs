@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub struct DesktopKeys {
     openai: Arc<Entry>,
     deepseek: Arc<Entry>,
+    gemini: Arc<Entry>,
 }
 
 impl DesktopKeys {
@@ -22,6 +23,7 @@ impl DesktopKeys {
         Ok(Self {
             openai: slot("GEWU/OpenAI", "openai")?,
             deepseek: slot("GEWU/DeepSeek", "deepseek")?,
+            gemini: slot("GEWU/Gemini", "gemini")?,
         })
     }
 
@@ -35,6 +37,7 @@ impl DesktopKeys {
         Self {
             openai: slot(),
             deepseek: slot(),
+            gemini: slot(),
         }
     }
 
@@ -42,6 +45,7 @@ impl DesktopKeys {
         match vendor {
             Vendor::Openai => self.openai.clone(),
             Vendor::Deepseek => self.deepseek.clone(),
+            Vendor::Gemini => self.gemini.clone(),
         }
     }
 

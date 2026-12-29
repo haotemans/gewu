@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use gewu_chat::{Chat, ChatClient, ChatEvent, Message, Role, Vendor};
 mod config;
 mod outbound;
+mod reader_agent;
 pub use config::{AiConfigStatus, AiConfigUpdate, load_ai_config, save_ai_config};
 pub use outbound::OutboundApproval;
 use outbound::{ANSWER, PRACTICE, dispatch, practice_payload};
@@ -27,6 +28,21 @@ pub struct Job {
 }
 
 impl Job {
+    // Only explicitly previewed, single-turn desktop questions can use
+    // an indexed file as their primary source. Keep CLI semantics intact.
+    fn file_question(&self, doc: &Document) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(OutboundApproval::current)
+            && self.file_question_source(doc)
+    }
+
+    fn file_question_source(&self, doc: &Document) -> bool {
+        matches!(doc.content, Content::File { .. })
+            && matches!(&self.task, Task::Dialogue { context, review:false, .. }
+                if !context.global && context.sources.first().is_some_and(|s| s.id == doc.id && s.rev == doc.rev))
+    }
+
     pub fn effective_endpoint(&self) -> &str {
         self.endpoint
             .as_deref()
@@ -77,7 +93,11 @@ impl Engine {
                 return Err("reading guides require a current preview".into());
             }
             guide::model::payload(&self.db, d.book, job, source)?;
-        } else if d.rev != job.revision || d.archived || !matches!(d.content, Content::Note { .. })
+        } else if job.is_reader_agent() {
+            outbound::check_agent(&self.db, job, d.book)?;
+        } else if d.rev != job.revision
+            || d.archived
+            || (!matches!(d.content, Content::Note { .. }) && !job.file_question(&d))
         {
             return Err("invalid source".into());
         }
@@ -197,20 +217,24 @@ impl Engine {
             .await?;
             return self.commit_job(job, lease, d, response);
         }
+        if let Task::Dialogue {
+            context, digest, ..
+        } = &job.task
+        {
+            if job.is_reader_agent() {
+                outbound::check_agent(&self.db, &job, d.book)?;
+            } else if !matches!(d.content, Content::Note { .. }) && !job.file_question(&d) {
+                return Err("select a note".into());
+            }
+            let evidence = checked(&self.db, d.book, context, digest)?;
+            return self.dialogue(job, lease, d, evidence, send).await;
+        }
         let Content::Note { text } = &d.content else {
             return Err("select a note".into());
         };
         let mut context = json!({"note":text,"instruction":job.prompt});
         let instruction = match job.task {
-            Task::Guide { .. } => unreachable!(),
-            Task::Dialogue {
-                ref context,
-                ref digest,
-                ..
-            } => {
-                let evidence = checked(&self.db, d.book, context, digest)?;
-                return self.dialogue(job, lease, d, evidence, send).await;
-            }
+            Task::Guide { .. } | Task::Dialogue { .. } => unreachable!(),
             Task::Lesson => {
                 let progress = self.query(Query::Progress { book: Some(d.book) })?;
                 context["scores"] = json!([progress["earned"], progress["possible"]]);
