@@ -14,7 +14,7 @@ const rule = { backgroundColor: "#BCD0FA", height: 1.5 } as const;
 // The renderer only reads typed text, numbers and local state. A point
 // selects an existing source quote, never a model-supplied URL or action.
 export function GuideVisuals(p: {
-  guide: ReadingGuide; onSource: (quote: string) => void;
+  guide: ReadingGuide; onSource: (quote: string) => void; onChecks: (checked: number[]) => void;
 }) {
   const { points, id, book, layout } = p.guide;
   const data = quantities(points);
@@ -29,15 +29,20 @@ export function GuideVisuals(p: {
   const done = signal(0), temporary = signal(false);
   const checked = (i: number) => !!(done() & (1 << i));
   const count = () => points.filter((_, i) => checked(i)).length;
+  function update(mask: number) {
+    done.set(mask);
+    p.onChecks(points.map((_, i) => i).filter(checked));
+  }
+  update((p.guide.initial_checks ?? []).reduce((mask, i) => mask | (1 << i), 0));
   let changed = false;
   void Storage.getItem(key).then((value) => {
     const n = Number(value);
-    if (!changed && Number.isInteger(n) && n >= 0 && n < 1 << points.length) done.set(n);
+    if (!changed && value != null && Number.isInteger(n) && n >= 0 && n < 1 << points.length) update(n);
   }, () => temporary.set(true));
   function toggle(i: number) {
     changed = true;
     index.set(i);
-    done.set(done() ^ (1 << i));
+    update(done() ^ (1 << i));
     void Storage.setItem(key, String(done())).catch(() => temporary.set(true));
   }
   return (

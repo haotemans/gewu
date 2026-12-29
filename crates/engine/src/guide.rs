@@ -28,6 +28,8 @@ enum Layout {
 struct Guide {
     #[serde(default)]
     layout: Layout,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    initial_checks: Vec<usize>,
     format: String,
     source: Selection,
     local: bool,
@@ -79,6 +81,11 @@ impl Guide {
             || self.title.chars().any(char::is_control)
             || !bounded(&self.summary, 1600)
             || !(1..=6).contains(&self.points.len())
+            || self.initial_checks.iter().any(|i| *i >= self.points.len())
+            || self
+                .initial_checks
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
             || self.points.iter().any(|p| {
                 !bounded(&p.label, 40)
                     || !labels.insert(p.label.trim())
@@ -161,18 +168,87 @@ pub(super) fn publish_exercise(
     }
 }
 
+// Accept a structured list only when *every* nonempty line has the
+// corresponding marker. A sentence containing a number isn't a step.
+fn local_list(text: &str) -> Option<(Layout, Vec<(&str, bool)>)> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    let heading = first.trim_start_matches('#');
+    let lines = (heading == first || !heading.starts_with(' '))
+        .then_some(first)
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>();
+    if lines.len() < 2 {
+        return None;
+    }
+    let tasks = lines.iter().map(|line| {
+        let item = line
+            .strip_prefix(['-', '*', '+'])?
+            .strip_prefix(char::is_whitespace)?
+            .trim_start();
+        let checked = match item.get(..3)? {
+            "[ ]" => false,
+            "[x]" | "[X]" => true,
+            _ => return None,
+        };
+        let body = item[3..].strip_prefix(char::is_whitespace)?;
+        Some((body.trim_start(), checked))
+    });
+    if let Some(items) = tasks.collect::<Option<Vec<_>>>() {
+        return Some((Layout::Checklist, items));
+    }
+    let steps = lines.iter().enumerate().map(|(i, line)| {
+        let (number, body) = line.split_once(['.', ')', '、'])?;
+        if number.parse::<usize>().ok()? != i + 1
+            || body.is_empty()
+            || !(body.starts_with(char::is_whitespace) || line[number.len()..].starts_with('、'))
+        {
+            return None;
+        }
+        Some((body.trim_start(), false))
+    });
+    Some((Layout::Steps, steps.collect::<Option<Vec<_>>>()?))
+}
+
+pub(super) fn part_name(db: &Connection, source: &Selection) -> Result<String> {
+    let label: String = db.query_row(
+        "SELECT label FROM extracted WHERE doc=? AND part=?",
+        params![source.id.to_string(), source.part],
+        |r| r.get(0),
+    )?;
+    if let Some((kind, n)) = label.split_once(' ')
+        && let Ok(n) = n.parse::<usize>()
+    {
+        match kind {
+            "Page" => return Ok(format!("第 {n} 页")),
+            "Paragraph" => return Ok(format!("第 {n} 段")),
+            "Sheet" => return Ok(format!("工作表 {n}")),
+            "Slide" => return Ok(format!("幻灯片 {n}")),
+            _ => {}
+        }
+    }
+    Ok(label)
+}
+
 // Local mode uses literal passages only. It asks about ordering, never makes
 // up subject facts or "wrong" claims for distractors.
 pub(super) fn local(db: &Connection, id: Uuid, book: Uuid, source: Selection) -> Result<Value> {
     let (doc, text) = excerpt(db, book, &source)?;
     let mut points = Vec::<Point>::new();
     let sheet = doc.title.to_ascii_lowercase().ends_with(".xlsx");
-    let phrases: Box<dyn Iterator<Item = &str>> = if sheet && text.lines().count() == 1 {
-        Box::new(text.split('\t'))
-    } else {
-        Box::new(text.split_inclusive(['。', '！', '？', '；', '\n']))
-    };
-    for phrase in phrases {
+    let (layout, phrases) = local_list(text).unwrap_or_else(|| {
+        let ordinary = if sheet && text.lines().count() == 1 {
+            text.split('\t').map(|s| (s, false)).collect()
+        } else {
+            text.split_inclusive(['。', '！', '？', '；', '\n'])
+                .map(|s| (s, false))
+                .collect()
+        };
+        (Layout::Map, ordinary)
+    });
+    let mut initial_checks = Vec::new();
+    for (phrase, checked) in phrases {
         let phrase = phrase.trim();
         if phrase.is_empty() {
             continue;
@@ -196,6 +272,9 @@ pub(super) fn local(db: &Connection, id: Uuid, book: Uuid, source: Selection) ->
         let mut short: String = label.chars().take(14).collect();
         if label.chars().count() > 14 {
             short.push('…');
+        }
+        if checked {
+            initial_checks.push(points.len());
         }
         points.push(Point {
             label: format!("{} · {}", points.len() + 1, short),
@@ -234,16 +313,21 @@ pub(super) fn local(db: &Connection, id: Uuid, book: Uuid, source: Selection) ->
         )
     };
     let title = if matches!(doc.content, Content::File { .. }) {
-        format!(
-            "{} · 第 {} 部分",
-            doc.title.chars().take(48).collect::<String>(),
-            source.part + 1
-        )
+        let label = part_name(db, &source)?;
+        if label == doc.title || !bounded(&label, 20) || label.chars().any(char::is_control) {
+            doc.title.chars().take(64).collect()
+        } else {
+            format!(
+                "{} · {label}",
+                doc.title.chars().take(48).collect::<String>()
+            )
+        }
     } else {
         doc.title.chars().take(64).collect()
     };
     let guide = Guide {
-        layout: Layout::Map,
+        layout,
+        initial_checks,
         format: FORMAT.into(),
         source,
         local: true,
@@ -305,6 +389,7 @@ pub(super) fn note_points(
     source: &Selection,
     indices: &[usize],
     tasks: bool,
+    checked: &[usize],
 ) -> Result<String> {
     if !is_guide(db, id)? || indices.is_empty() || indices.len() > 6 {
         return Err("select reading points".into());
@@ -324,8 +409,14 @@ pub(super) fn note_points(
         "### 伴读要点（AI 生成）"
     }
     .to_owned();
-    let bullet = if tasks { "- [ ]" } else { "-" };
     for &i in indices {
+        let bullet = if !tasks {
+            "-"
+        } else if checked.contains(&i) {
+            "- [x]"
+        } else {
+            "- [ ]"
+        };
         let point = guide.points.get(i).ok_or("unknown point")?;
         if guide.local {
             text.push_str(&format!(
@@ -453,6 +544,7 @@ Choose layout "map" for concepts, "steps" for an ordered process or "checklist" 
         }
         let guide = Guide {
             layout,
+            initial_checks: Vec::new(),
             format: FORMAT.into(),
             source,
             local: false,

@@ -8,7 +8,9 @@ import {
 } from "./sdk";
 import { tokens as t } from "./theme";
 
-export type WritingSeed = { doc: Doc; label: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean };
+export type WritingSeed = {
+  doc: Doc; label: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
+};
 type Confirm = { request: string; plan: ReadingNotePlan; preview: ReadingNotePreview };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const heading = { fontSize: 15, fontWeight: 650, color: t.ink } as const;
@@ -53,6 +55,7 @@ export function ReadingNotes(p: {
   const include = signal(!!p.seed.selected);
   const tasks = signal(guide?.layout === "checklist");
   const points = signal(guide?.points.map((_, i) => i) ?? []);
+  const completed = () => (p.seed.checked ?? []).filter((i) => points().includes(i));
   const confirm = signal<Confirm | undefined>(undefined), saved = signal<Doc | undefined>(undefined);
   const notice = signal(""), discarding = signal(false);
   let editor: InputRef | undefined, selection: { start: number; end: number } | undefined;
@@ -77,6 +80,7 @@ export function ReadingNotes(p: {
       source: linked() ? source : undefined, include_quote: linked() && include(),
       target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
       guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
+      checked: indices.length && tasks() ? completed() : undefined,
     };
     void p.task(async () => {
       notice.set("");
@@ -183,6 +187,9 @@ export function ReadingNotes(p: {
                     </Each>
                     <If when={!!points().length}>
                       <Option text="把要点保存为可勾选的任务" checked={tasks()} disabled={p.busy} toggle={() => tasks.set(!tasks())} />
+                      <If when={tasks() && !!completed().length}>
+                        <Text style={small}>{"其中 " + completed().length + " 项已勾选，保存时会保留完成状态。"}</Text>
+                      </If>
                     </If>
                   </If>
                 </If>

@@ -23,9 +23,11 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
   };
   let saved: ReadingGuide | undefined, active: ReadingSource;
   const shown: string[] = [], sent: string[] = [], writes: string[] = [], previews: string[] = [];
+  const pages: unknown[] = [];
   const chat = { id: "output", book: "b", rev: 1, title: "伴读 · 变量选择", kind: "chat" };
   const generate = (source: ReadingSource, local: boolean): ReadingGuide => ({
     book: "b", id: chat.id, title: "变量选择", local, layout: options.layout, prompt: goal, summary: "学习要点",
+    initial_checks: local && options.layout === "checklist" ? [0] : undefined,
     source: { ...source, title: docs.find((d) => d.id === source.id)!.title },
     points: (source.quote.includes("一模") ? scores : ["bit 保存状态。", "sbit 绑定位地址。"])
       .map((quote, i) => ({ quote, label: "概念" + (i + 1), detail: "要点解释" + (i + 1) })),
@@ -49,6 +51,7 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
         if (req.op === "parts") return { body: options.missingPage ? [] :
           parts[req.id].filter((a) => a.part >= req.offset) };
         if (req.op === "links") return { body: [] };
+        if (req.op === "reading_note_source") return { body: { id: "pdf", rev: 3, part: 1, quote: longPdfText } };
         if (req.op === "reading_guide") return { body: saved };
         if (req.op === "reading_note_preview") {
           previews.push(body!);
@@ -59,12 +62,16 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
         const d = docs.find((item) => item.id === req.id)!;
         return { body: { ...d, content: { kind: d.kind, text: options.text ?? excerpt } } };
       },
-      ["POST " + endpoint + "page"]: ({ body }) => ({ body: {
-        index: JSON.parse(body!).index, pages: 2, width: 600, height: 760, x: 0, y: 0, rotation: 0, src: "",
-        words: [longPdfText, "小结"].map((text, i) => ({
-          text, line: 0, left: 10 + i * 100, top: 20, bottom: 40, right: 90 + i * 100,
-        })),
-      } }),
+      ["POST " + endpoint + "page"]: ({ body }) => {
+        const req = JSON.parse(body!);
+        pages.push(req);
+        return { body: {
+          index: req.index, pages: 2, width: 600, height: 760, x: 0, y: 0, rotation: 0, src: "",
+          words: [longPdfText, "小结"].map((text, i) => ({
+            text, line: 0, left: 10 + i * 100, top: 20, bottom: 40, right: 90 + i * 100,
+          })),
+        } };
+      },
       ["POST " + endpoint + "preview"]: ({ body }) => {
         shown.push(body!);
         const req = JSON.parse(body!);
@@ -93,7 +100,7 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
     },
   });
   await app.waitFor(docs[0].title);
-  return { app, shown, sent, writes, previews };
+  return { app, shown, sent, writes, previews, pages };
 }
 
 test("a real selection preview, approval, single-choice grade, retry and checklist use the host flow", async () => {
@@ -255,6 +262,30 @@ test("an unindexed PDF page, unsaved note and active IME never start generation"
   expect(app.count("id:guide-panel") + sent.length + shown.length + writes.length).toBe(0);
 });
 
+test("a reading note opens its exact PDF page once and keeps a matching split note in place", async () => {
+  const text = "[返回原文](#gewu-reading-12345678-1234-1234-1234-123456789abc)";
+  const { app, pages, shown, sent } = await launch({ docs: [note, file("pdf")], text });
+  await app.press(note.title);
+  await app.press("预览");
+  await app.waitFor("返回原文");
+  await app.press("返回原文");
+  await app.waitFor("2 / 2");
+  expect(pages).toEqual([{ id: "pdf", index: 1, restore: { book: "b", rev: 3 } }]);
+  await app.press("上一页");
+  await app.waitFor("并排写作");
+  await app.press(note.title);
+  await app.waitFor("结束分屏");
+  await app.press("预览");
+  await app.press("返回原文");
+  await app.waitFor("2 / 2");
+  expect(app.count("结束分屏")).toBe(1);
+  expect(app.texts()).toContain("返回原文");
+  expect(pages).toHaveLength(3);
+  await app.press("返回原文");
+  expect(pages).toHaveLength(3);
+  expect(shown.length + sent.length).toBe(0);
+});
+
 test("side-by-side writing previews an exact append, guards unsaved input and skips all model calls", async () => {
   const other = { ...note, title: "周计划", id: "other" };
   const { app, shown, sent, writes, previews } = await launch({ docs: [note, other] });
@@ -313,12 +344,37 @@ test("generated action lists let the reader choose points for a new Markdown tas
   expect(plan.guide).toBe("output");
   expect(plan.points).toEqual([1]);
   expect(plan.tasks).toBe(true);
+  expect(plan.checked).toEqual([1]);
   expect(plan.target).toBe(undefined);
   await app.press("确认保存笔记");
   await app.waitFor("笔记已保存");
   await app.press("继续阅读");
   await app.waitFor("已完成 1 / 2");
   expect(sent).toHaveLength(1);
+});
+
+test("offline checklist starts from the source once, then keeps an explicit zero and selected completions", async () => {
+  const { app, previews, sent, shown } = await launch({ layout: "checklist" });
+  await app.press(note.title);
+  await app.press("交互伴读");
+  await app.press("本地整理并自测");
+  await app.waitFor("已完成 1 / 2");
+  await app.press("id:guide-check-0");
+  await app.waitFor("已完成 0 / 2");
+  await app.press("label:关闭伴读");
+  await app.press("对话");
+  await app.press("历史对话 · 1");
+  await app.press("伴读 · 变量选择 · output");
+  await app.waitFor("已完成 0 / 2");
+  await app.press("id:guide-check-0");
+  await app.press("id:guide-check-1");
+  await app.press("记到笔记");
+  await app.press("label:概念2");
+  await app.waitFor("其中 1 项已勾选，保存时会保留完成状态。");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(previews[0]).plan.checked).toEqual([0]);
+  expect(shown.length + sent.length).toBe(0);
 });
 
 test("ordered steps stay selectable and rejecting a question keeps the reading guide", async () => {

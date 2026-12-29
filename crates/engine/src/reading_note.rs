@@ -24,6 +24,8 @@ pub struct ReadingNote {
     points: Vec<usize>,
     #[serde(default)]
     tasks: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked: Vec<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,7 +65,15 @@ fn anchor(request: Uuid) -> String {
 
 fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepared> {
     active_book(db, plan.book)?;
-    if plan.memo.chars().count() > 32000 || plan.memo.contains('\0') {
+    if plan.memo.chars().count() > 32000
+        || plan.memo.contains('\0')
+        || plan.points.len() > 6
+        || plan.checked.len() > plan.points.len()
+        || (!plan.tasks && !plan.checked.is_empty())
+        || (plan.tasks && plan.points.is_empty())
+        || plan.checked.windows(2).any(|item| item[0] >= item[1])
+        || plan.checked.iter().any(|i| !plan.points.contains(i))
+    {
         return Err("invalid reading note".into());
     }
     let mut sections = Vec::new();
@@ -99,6 +109,7 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
                 source,
                 &plan.points,
                 plan.tasks,
+                &plan.checked,
             )?);
         } else if !plan.points.is_empty() {
             return Err("missing reading guide".into());
@@ -108,11 +119,7 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
         }
         let part = match doc.content {
             Content::File { .. } => {
-                let label: String = db.query_row(
-                    "SELECT label FROM extracted WHERE doc=? AND part=?",
-                    params![doc.id.to_string(), source.part],
-                    |r| r.get(0),
-                )?;
+                let label = guide::part_name(db, source)?;
                 format!(" · {}", literal(&label))
             }
             _ => String::new(),

@@ -130,12 +130,16 @@ def verify(binary, root):
                                                  approval_digest=proof["approval_digest"]))
 
         expect("query", preview(request, plan), CLIENT, 412)
-        for patch in [dict(points=[2]), dict(points=[1, 1]), dict(guide=fresh()),
+        for patch in [dict(points=[2]), dict(points=[1, 1]), dict(guide=fresh()), dict(checked=[0]),
+                      dict(checked=[1, 1]), dict(tasks=False, checked=[1]),
                       dict(source=dict(source, quote="bit")), dict(book=fresh())]:
             expect("query", preview(request, dict(plan, **patch)), h, 409)
         shown_note = expect("query", preview(request, plan), h)
         markdown = shown_note["markdown"]
         assert markdown.count("- [ ]") == 1 and "- [ ] **sbit**" in markdown
+        completed = dict(plan, checked=[1])
+        assert "- [x] **sbit**" in expect("query", preview(request, completed), h)["markdown"]
+        expect("run", commit(request, completed, shown_note), h, 409)
         assert "AI 生成" in markdown and "指定位地址" in markdown and "保存状态" not in markdown
         assert quote in markdown and "private notes" not in markdown and "普通状态变量应使用" not in markdown
         expect("query", dict(op="get", id=request), h, 409)

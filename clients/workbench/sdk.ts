@@ -151,6 +151,7 @@ export type ReadingGuide = {
   book: string;
   local: boolean;
   layout?: "map" | "steps" | "checklist";
+  initial_checks?: number[];
   prompt: string;
   title: string;
   summary: string;
@@ -164,7 +165,7 @@ export type GuidePreview = Omit<OutboundPreview, "payload"> & {
 };
 export type ReadingNotePlan = {
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
-  target?: { id: string; rev: number }; source?: ReadingSource; guide?: string;
+  target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };
 export type ReadingNotePreview = { title: string; markdown: string; approval_digest: string };
 export type Answer = { correct: boolean; answer: unknown; explanation: string };

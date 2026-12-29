@@ -1221,6 +1221,10 @@ function App() {
         const pin = await api.readingNoteSource(scope()!, note()!.id, request);
         const d = docs().find((item) => item.id === pin.id && item.book === scope() && item.rev === pin.rev);
         if (!d) throw Error("笔记来源已移动或更新。");
+        if (paired() && !narrow() && pinned()?.id === d.id && pinned()?.rev === d.rev) {
+          await revealPaperQuote(d, pin.part, pin.quote);
+          return;
+        }
         if (!await openPart(d, pin.part)) return;
         highlightPart(pin.quote);
       });
@@ -1230,7 +1234,7 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc & { exactRevision?: boolean }, loc?: Location, render = false, beside?: Doc,
+  async function read(d: Doc & { exactRevision?: boolean; initialPart?: number }, loc?: Location, render = false, beside?: Doc,
     restore?: SavedPdf, intent = ++readingIntent) {
     const sourceBook = scope(), start = restore?.page;
     // The reviewed head is the last read before opening it. An unrelated
@@ -1251,9 +1255,10 @@ function App() {
     const citations = reviewedLinks ?? await reader.links(d.id);
     let pdf: Page | undefined, pdfFailure: string | undefined;
     if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
+      const index = start ?? d.initialPart;
       try {
-        pdf = start !== undefined && !loc
-          ? await reader.resumePage(d, start)
+        pdf = index !== undefined && !loc
+          ? await reader.resumePage(d, index)
           : await reader.page(d.id, loc?.page_index ?? 0);
       } catch (e) {
         if (e instanceof SessionChanged) throw e;
@@ -1280,6 +1285,17 @@ function App() {
       if (pdfFailure && readable) pdfFailure += " 已显示原有索引文本。";
     }
     if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
+    // A saved layout can resume on a nearby page. A source link must
+    // resolve to exactly the requested part before replacing the reader.
+    let partIndex = 0;
+    if (v.content.kind === "file" && d.initialPart !== undefined) {
+      if (pdf) {
+        if (pdf.index !== d.initialPart) throw Error("原文页码已变化。");
+      } else {
+        partIndex = parts.findIndex((part) => part.part === d.initialPart);
+        if (partIndex < 0) throw Error("来源原文已不可用。");
+      }
+    }
     if (pdfFailure) error.set(pdfFailure);
     if (d.exactRevision && beside) {
       const live = reviewablePaper();
@@ -1302,7 +1318,7 @@ function App() {
     closeGuide();
     clearTextSelection();
     fileParts.set(parts);
-    fileIndex.set(0);
+    fileIndex.set(partIndex);
     note.set({ ...v, kind: v.content.kind });
     body.set(text ?? "");
     focusLink.set("");
@@ -2186,10 +2202,10 @@ function App() {
       }
     });
   }
-  function writeFromGuide(view: ReadingGuide) {
+  function writeFromGuide(view: ReadingGuide, checked: number[]) {
     const seed = guide();
     if (!seed || !leave()) return;
-    writing.set({ doc: seed.doc, label: seed.label, source: seed.source, guide: view });
+    writing.set({ doc: seed.doc, label: seed.label, source: seed.source, guide: view, checked });
   }
   function openWrittenNote(doc: Doc) {
     const beside = width() >= 930 ? reviewablePaper() : undefined;
@@ -2228,16 +2244,18 @@ function App() {
     });
   }
   async function openPart(doc: Doc, part: number) {
-    if (!await read({ ...doc, exactRevision: true })) return false;
-    if (page() && page()?.index !== part) {
-      page.set(await reader.resumePage(doc, part));
-      scrollOrigin = undefined;
-    }
-    if (doc.kind === "file" && !page()) {
-      const i = fileParts().findIndex((item) => item.part === part);
-      if (i < 0) throw Error("来源原文已不可用。");
-      fileIndex.set(i);
-    }
+    if (!await read({ ...doc, exactRevision: true, initialPart: part })) return false;
+    rememberReader();
+    return true;
+  }
+  async function revealPaperQuote(doc: Doc, part: number, quote: string) {
+    const previous = page(), intent = ++readingIntent;
+    const pdf = previous?.index === part ? previous : await reader.resumePage(doc, part);
+    if (intent !== readingIntent || stop.signal.aborted || (pinned() ?? note())?.id !== doc.id) return false;
+    if (pdf.index !== part) throw Error("原文页码已变化。");
+    if (pdf !== previous) scrollOrigin = undefined;
+    page.set(pdf);
+    highlightPart(quote);
     rememberReader();
     return true;
   }
@@ -2278,16 +2296,15 @@ function App() {
       if (!d || d.id !== source.id || d.rev !== source.rev || !source.quote.includes(quote))
         throw Error("伴读来源已变动，请重新打开。");
       if (d.kind === "file" && page()) {
-        const pdf = page()!.index === source.part ? page()! : await reader.resumePage(d, source.part);
-        if (page() !== pdf) scrollOrigin = undefined;
-        page.set(pdf);
-        rememberReader();
-      } else if (d.kind === "file") {
-        const i = fileParts().findIndex((item) => item.part === source.part);
-        if (i < 0) throw Error("来源原文已不可用。");
-        fileIndex.set(i);
+        if (!await revealPaperQuote(d, source.part, quote)) return;
+      } else {
+        if (d.kind === "file") {
+          const i = fileParts().findIndex((item) => item.part === source.part);
+          if (i < 0) throw Error("来源原文已不可用。");
+          fileIndex.set(i);
+        }
+        highlightPart(quote);
       }
-      highlightPart(quote);
       if (guideSolo()) guidePaused.set(true);
     });
   }

@@ -180,6 +180,7 @@ fn file_guide_pins_the_actual_part_and_rechecks_it_on_reveal_and_submit() -> Res
     e.run(create(id, book, &source))?;
     let guide = e.query(Query::ReadingGuide { book, id })?;
     assert_eq!(guide["source"]["part"], 1);
+    assert_eq!(guide["title"], "first.txt · 第 2 页");
     assert_eq!(guide["quiz"]["exercise"], json!({"kind":"flashcard"}));
     assert_eq!(e.query(Query::Activity { id, reveal: true })?["back"], text);
     e.extract(file, None)?;
@@ -199,5 +200,48 @@ fn file_guide_pins_the_actual_part_and_rechecks_it_on_reveal_and_submit() -> Res
         e.query(Query::Progress { book: Some(book) })?["attempts"],
         0
     );
+    Ok(())
+}
+
+#[test]
+fn local_lists_preserve_completed_items_and_only_recognize_explicit_sequences() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut e = Engine::open(root.path().join("lists.db"))?;
+    let book = notebook(&mut e)?;
+    for (text, layout) in [
+        (
+            "## 今日任务\n\n- [ ] 听力练习。及时订正。\n- [x] 复习数学\n* [X] 核对答案",
+            "checklist",
+        ),
+        ("1. 阅读题干\n2. 画受力图\n3. 列方程", "steps"),
+        ("1、梳理资料\n2、提取要点", "steps"),
+        ("1.25 毫米\n2.75 毫米", "map"),
+        ("1. 首项\n3. 漏一项", "map"),
+        ("- [x] 练习\n普通文字", "map"),
+    ] {
+        let source = Selection {
+            id: Uuid::new_v4(),
+            rev: 1,
+            part: 0,
+            quote: Some(text.to_owned()),
+        };
+        e.import(
+            Uuid::new_v4(),
+            source.id,
+            book,
+            "练习.md".into(),
+            text.as_bytes(),
+        )?;
+        let id = Uuid::new_v4();
+        e.run(create(id, book, &source))?;
+        let guide = e.query(Query::ReadingGuide { book, id })?;
+        assert_eq!(guide["layout"], layout);
+        if layout == "checklist" {
+            assert_eq!(guide["points"][0]["quote"], "听力练习。及时订正。");
+            assert_eq!(guide["initial_checks"], json!([1, 2]));
+        } else {
+            assert!(guide.get("initial_checks").is_none());
+        }
+    }
     Ok(())
 }

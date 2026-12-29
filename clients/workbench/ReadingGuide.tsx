@@ -159,7 +159,7 @@ function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean) =
 }
 
 export function GuidePanel(p: {
-  write: (guide: ReadingGuide) => void;
+  write: (guide: ReadingGuide, checked: number[]) => void;
   seed: GuideSeed; model: string | null; busy: boolean; drafts: Draft[]; task: Task;
   refresh: () => Promise<void>; close: () => void; onSource: (guide: ReadingGuide, quote: string) => void;
 }) {
@@ -171,6 +171,7 @@ export function GuidePanel(p: {
   const guide = signal<ReadingGuide | undefined>(saved);
   const created = signal(saved?.id ?? "");
   const expanded = signal(false), sending = signal(false);
+  let checked: number[] = [];
   const request = crypto.randomUUID();
   let scroll: ScrollRef | undefined;
   const scrollTop = () => scroll?.scrollTo({ y: 0, animated: false });
@@ -232,7 +233,7 @@ export function GuidePanel(p: {
         </Text>
         <View style={{ flex: 1 }} />
         <If when={!!guide()} else={<Text style={small}>{preview() ? "核对发送内容" : ""}</Text>}>
-          <View role="button" disabled={p.busy} onPress={() => p.write(guide()!)}
+          <View role="button" disabled={p.busy} onPress={() => p.write(guide()!, checked)}
             style={{ ...row, gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9,
               backgroundColor: t.mistBlueSoft }}>
             <Icon name="square-pen" color={t.mistBlueText} size={14} />
@@ -309,7 +310,7 @@ export function GuidePanel(p: {
             <View style={{ gap: 8 }}>
               <Action label="本地整理并自测" kind={p.model ? undefined : "primary"}
                 icon="layers" press={local} disabled={p.busy} />
-              <Text style={small}>本地模式按原文顺序摘取前六条，生成回忆卡或顺序题，全程离线。</Text>
+              <Text style={small}>离线识别清单、步骤或普通段落，摘取至多六条原文，生成回忆卡或顺序题。</Text>
             </View>
             <Text style={small}>伴读保存在对话历史，练习进入 Studio。AI 题目遵循本册的审核设置。</Text>
           </If>
@@ -341,7 +342,8 @@ export function GuidePanel(p: {
                   <Text style={{ ...title, fontSize: 21, lineHeight: 29 }}>{g().title}</Text>
                   <ReadingText text={g().summary} />
                 </View>
-                <GuideVisuals guide={g()} onSource={(quote) => p.onSource(g(), quote)} />
+                <GuideVisuals guide={g()} onChecks={(items) => { checked = items; }}
+                  onSource={(quote) => p.onSource(g(), quote)} />
                 <View style={{ height: 1, backgroundColor: t.divider }} />
                 <If when={g().state === "pending"}>
                   <Pending draft={p.drafts.find((d) => d.draft === g().id)} busy={p.busy}
