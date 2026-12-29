@@ -36,7 +36,7 @@ export const defaultVisualExperiments: VisualExperiment[] = [
 const sliderProps = () => ({
   trackStyle: { height: 24, justifyContent: "center" as const },
   indicatorStyle: { height: 5, borderRadius: 999, backgroundColor: t.borderStrong },
-  rangeStyle: { borderRadius: 999, backgroundImage: t.brandGradient },
+  rangeStyle: { borderRadius: 999, backgroundColor: t.mistBlue, backgroundImage: t.brandGradient },
   thumbStyle: { width: 16, height: 16, borderRadius: 9, backgroundColor: t.paper,
     borderWidth: 2, borderColor: t.mistBlueText, boxShadow: t.lift },
 });

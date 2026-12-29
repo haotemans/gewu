@@ -101,7 +101,8 @@ export function GuideVisuals(p: {
         <View style={{ paddingTop: 3 }}>
           <View style={{
             alignSelf: "center", maxWidth: "88%", paddingHorizontal: 15, paddingVertical: 8,
-            borderRadius: 10, backgroundImage: t.brandGradientSoft, borderWidth: 1, borderColor: t.lavenderBorder,
+            borderRadius: 10, backgroundColor: t.lavenderSoft, backgroundImage: t.brandGradientSoft,
+            borderWidth: 1, borderColor: t.lavenderBorder,
           }}>
             <Text style={{ fontSize: 14, fontWeight: 650, color: t.lavenderText, numberOfLines: 2, textAlign: "center" }}>
               {p.guide.title}

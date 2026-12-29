@@ -16,7 +16,7 @@ const receipt = "12345678-1234-1234-1234-123456789abc";
 const sourceLink = "[返回原文](#gewu-reading-" + receipt + ")";
 
 async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; missingPage?: boolean;
-  layout?: ReadingGuide["layout"]; link?: ReadingSource; unavailable?: boolean; pdfCitation?: boolean } = {}) {
+  layout?: ReadingGuide["layout"]; link?: ReadingSource; unavailable?: boolean; pdfCitation?: boolean; windows?: boolean } = {}) {
   const docs = options.docs ?? [note];
   const parts: Record<string, Part[]> = {
     pptx: [{ part: 0, label: "Slide 1", text: "第一页引言" }, { part: 1, label: "Slide 3", text: "第二部分" }],
@@ -38,7 +38,7 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
     state: local ? "ready" : "pending", quiz: local ? answer : undefined,
   });
   const app = await open("./App.tsx", {
-    width: 1440, height: 960, clock: {},
+    width: 1440, height: 960, clock: {}, platform: options.windows ? "windows" : undefined,
     network: {
       ["POST " + endpoint + "status"]: { body: { session: "guide", demo: true, model: options.model ? "fixture" : null } },
       ["POST " + endpoint + "changes"]: { open: true },
@@ -194,6 +194,26 @@ test("offline comparison is interactive and an open guide survives a narrow sour
   expect(sent.length + shown.length).toBe(0);
 });
 
+test("Windows guide bars align with their labels after resizing and switching views", async () => {
+  const { app } = await launch({ windows: true, text: scores.join("\n") });
+  await app.press(note.title);
+  await app.press("交互伴读");
+  await app.waitFor("本地整理并自测");
+  await app.press("本地整理并自测");
+  await app.waitFor("id:guide-plot-bar-2");
+  await app.setViewport(390, 844);
+  await app.press("复习清单");
+  expect(app.count("id:guide-plot-bar-2")).toBe(0);
+  await app.press("数值对比");
+  await app.waitFor("id:guide-plot-bar-2");
+  const bar = app.layout("id:guide-plot-bar-2")!;
+  const label = app.layout("label:概念3 81分")!;
+  expect(bar.width).toBeGreaterThan(0);
+  expect(Math.abs((bar.x + bar.width / 2) - (label.x + label.width / 2))).toBeLessThan(2);
+  await app.hover("id:guide-plot-bar-2");
+  await app.waitFor(scores[2]);
+});
+
 test("reading different Office files with the same part number never reuses old cells or stale selections", async () => {
   const { app, shown } = await launch({ model: true, docs: [file("xlsx"), file("docx"), file("pptx")] });
   await app.press("参考.xlsx");
@@ -216,6 +236,31 @@ test("reading different Office files with the same part number never reuses old 
   await app.press("预览发送内容");
   await app.waitFor("确认发送至 fixture");
   expect(JSON.parse(shown[1]).context.sources).toEqual([{ id: "pptx", rev: 3, part: 1, quote: "第二部分" }]);
+});
+
+test("Windows comparison bars stay proportional and hovering never selects a row for sharing", async () => {
+  const { app, shown, sent } = await launch({ windows: true, model: true, docs: [file("xlsx")] });
+  await app.press("参考.xlsx");
+  await app.waitFor("按列对比");
+  await app.press("按列对比");
+  await app.waitFor("id:sheet-plot-bar-1");
+  const spring = app.layout("id:sheet-plot-bar-0")!;
+  const fall = app.layout("id:sheet-plot-bar-1")!;
+  expect(spring.height).toBeGreaterThan(0);
+  expect(Math.abs(fall.height - 2 * spring.height)).toBeLessThan(2);
+  expect(Math.abs(spring.y + spring.height - fall.y - fall.height)).toBeLessThan(2);
+  await app.hover("id:sheet-plot-bar-1");
+  await app.waitUntil(() => app.texts().some((s) => s.startsWith("B3　18")));
+  expect(app.count("已选第 3 行，再点一次取消。")).toBe(0);
+  await app.press("label:秋季 18");
+  await app.waitFor("已选第 3 行，再点一次取消。");
+  await app.hover("id:sheet-plot-bar-0");
+  await app.waitUntil(() => app.texts().some((s) => s.startsWith("B2　9")));
+  await app.press("交互伴读");
+  await app.press("预览发送内容");
+  await app.waitFor("确认发送至 fixture");
+  expect(JSON.parse(shown[0]).context.sources[0].quote).toBe("A3=秋季\tB3=18");
+  expect(sent).toHaveLength(0);
 });
 
 test("chart labels select just the matching sheet row for a note and for the model preview", async () => {
