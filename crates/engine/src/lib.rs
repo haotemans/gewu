@@ -31,7 +31,7 @@ mod reader;
 mod reading_note;
 pub use reading_note::ReadingNote;
 mod research_note;
-pub use gewu_research::office::OfficeToolsUnavailable;
+pub use gewu_research::{local_tool, office::OfficeToolsUnavailable};
 pub use reader::{
     OfficeCache, OfficeRange, OfficeSource, PageRange, PdfToolsUnavailable, PrintRequest,
 };

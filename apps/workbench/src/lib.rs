@@ -439,14 +439,7 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(HOST).await?;
     println!("GEWU http://{HOST}");
     if let Some(ui_exe) = desktop_ui {
-        let mut cmd = tokio::process::Command::new(&ui_exe);
-        if let Some(dir) = ui_exe.parent() {
-            cmd.current_dir(dir);
-        }
-        let mut child = cmd
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("DEEPSEEK_API_KEY")
-            .spawn()?;
+        let mut child = desktop_command(&ui_exe).spawn()?;
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
                 let _ = child.wait().await;
@@ -458,10 +451,29 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
     Ok(())
 }
 
+fn desktop_command(exe: &std::path::Path) -> tokio::process::Command {
+    let mut cmd = gewu_engine::local_tool(exe);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::env;
+
+    #[test]
+    fn desktop_does_not_inherit_model_keys() {
+        let exe = PathBuf::from("runtime").join("gewu-ui.exe");
+        let child = desktop_command(&exe);
+        let cmd = child.as_std();
+        assert_eq!(cmd.get_current_dir(), exe.parent());
+        for name in ["GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"] {
+            assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()));
+        }
+    }
 
     #[test]
     fn rejects_foreign_pages_and_proxy_requests() {

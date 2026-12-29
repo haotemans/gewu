@@ -1,6 +1,6 @@
 //! Offline narrated note overview. Pass user text through files, never through a shell or filter expression.
-use gewu_engine::{Content, Engine, Result, Uuid};
-use std::{fs, path::Path, process::Command};
+use gewu_engine::{Content, Engine, Result, Uuid, local_tool};
+use std::{fs, path::Path};
 pub fn render(engine: &Engine, id: Uuid, voice: &str, target: &Path) -> Result<()> {
     if !matches!(voice, "cmn" | "en" | "en-us" | "yue" | "ja" | "fr" | "de") {
         return Err("unsupported voice".into());
@@ -23,7 +23,7 @@ pub fn render(engine: &Engine, id: Uuid, voice: &str, target: &Path) -> Result<(
         return Err("empty note".into());
     }
     fs::write(dir.join("speech.txt"), format!("{}\n{outline}", doc.title))?;
-    if !Command::new("espeak-ng")
+    if !local_tool("espeak-ng")
         .current_dir(dir)
         .args([
             "-v",
@@ -48,7 +48,7 @@ pub fn render(engine: &Engine, id: Uuid, voice: &str, target: &Path) -> Result<(
                 doc.title.chars().take(36).collect::<String>(),
             )?;
             let filter = "[0:a]showwaves=s=1280x180:mode=cline:colors=0x889aff:r=24,pad=1280:720:0:350:color=0x15213b,drawtext=textfile=title.txt:expansion=none:fontcolor=white:fontsize=40:x=(w-text_w)/2:y=220,format=yuv420p[v]";
-            if !Command::new("ffmpeg")
+            if !local_tool("ffmpeg")
                 .current_dir(dir)
                 .args([
                     "-nostdin",

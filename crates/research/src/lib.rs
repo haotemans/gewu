@@ -2,6 +2,9 @@
 mod docx;
 pub mod office;
 mod office_math;
+mod process;
+use process::document_tool;
+pub use process::local_tool;
 
 use biblatex::{Bibliography, ChunksExt};
 use serde_json::{Value, json};
@@ -80,7 +83,7 @@ fn run(c: &mut Command) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 fn recognize(path: &std::path::Path, lang: &str) -> Result<String> {
-    run(Command::new("tesseract")
+    run(document_tool("tesseract")
         .arg(path)
         .args(["stdout", "-l", lang]))
 }
@@ -88,8 +91,8 @@ fn pdf(data: &[u8], ocr: Option<&str>) -> Result<Vec<Part>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("source.pdf");
     std::fs::write(&path, data)?;
-    let info = run(Command::new("pdfinfo").env("LC_ALL", "C").arg(&path))?;
-    let text = run(Command::new("pdftotext")
+    let info = run(document_tool("pdfinfo").env("LC_ALL", "C").arg(&path))?;
+    let text = run(document_tool("pdftotext")
         .args(["-layout", "-enc", "UTF-8"])
         .arg(&path)
         .arg("-"))?;
@@ -99,7 +102,7 @@ fn pdf(data: &[u8], ocr: Option<&str>) -> Result<Vec<Part>> {
             && page.trim().is_empty()
         {
             let n = (i + 1).to_string();
-            run(Command::new("pdftoppm")
+            run(document_tool("pdftoppm")
                 .args([
                     "-scale-to",
                     "2400",

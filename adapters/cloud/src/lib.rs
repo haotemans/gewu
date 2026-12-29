@@ -21,19 +21,8 @@ fn cli(provider: &str) -> Result<Command> {
         .map(|p| p.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|p| p.is_file())
         .ok_or("install the official CLI first")?;
-    let mut c = Command::new(bin);
+    let mut c = gewu_engine::local_tool(bin);
     c.stdin(Stdio::null());
-    for k in [
-        "GEWU_BACKUP_PASSWORD",
-        "GEWU_WORKSPACE_TOKEN",
-        "GEWU_PROGRESS_TOKEN",
-        "GEWU_API_TOKEN",
-        "OPENAI_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "GEWU_DEVICES",
-    ] {
-        c.env_remove(k);
-    }
     Ok(c)
 }
 fn remote_id(value: &str) -> Result<()> {

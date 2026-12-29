@@ -150,10 +150,8 @@ fn output(cmd: &mut Command) -> Result<String> {
 }
 
 fn tool(name: &str) -> Command {
-    let mut c = Command::new(name);
-    c.env_remove("OPENAI_API_KEY")
-        .env_remove("DEEPSEEK_API_KEY")
-        .env("LC_ALL", "C");
+    let mut c = document_tool(name);
+    c.env("LC_ALL", "C");
     c
 }
 
