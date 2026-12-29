@@ -38,7 +38,7 @@ struct Guide {
     points: Vec<Point>,
 }
 
-fn bounded(s: &str, max: usize) -> bool {
+pub(super) fn bounded(s: &str, max: usize) -> bool {
     !s.trim().is_empty()
         && s.chars().count() <= max
         && !s
@@ -383,6 +383,8 @@ pub(super) fn is_guide(db: &Connection, id: Uuid) -> Result<bool> {
 pub(super) fn check_activity(db: &Connection, id: Uuid) -> Result<()> {
     if is_guide(db, id)? {
         load(db, None, id)?;
+    } else {
+        study::check_activity(db, id)?;
     }
     Ok(())
 }

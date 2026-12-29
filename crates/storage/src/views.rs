@@ -123,16 +123,19 @@ pub fn literature(
 pub fn headers(db: &Connection, book: Option<Uuid>, archived: bool) -> Result<Value> {
     let mut stmt = db.prepare(
         "SELECT h.id,h.book,h.rev,h.title,
-          CASE WHEN h.id=h.book THEN 'book' ELSE json_extract(v.data,'$.content.kind') END
+          CASE WHEN h.id=h.book THEN 'book' ELSE json_extract(v.data,'$.content.kind') END,
+          EXISTS(SELECT 1 FROM study_packs s WHERE s.id=h.id AND s.book=h.book)
          FROM heads h JOIN versions v ON v.id=h.id AND v.rev=h.rev
          WHERE h.book=coalesce(?1,h.id) AND (?1 IS NULL OR h.id!=h.book)
            AND h.archived=?2 ORDER BY h.id",
     )?;
     let rows = stmt.query_map(params![book.map(|b| b.to_string()), archived], |r| {
-        Ok(
-            json!({"id":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,
-            "rev":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?}),
-        )
+        let mut doc = json!({"id":r.get::<_,String>(0)?,"book":r.get::<_,String>(1)?,
+            "rev":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?});
+        if r.get::<_, bool>(5)? {
+            doc["study_pack"] = json!(true);
+        }
+        Ok(doc)
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }

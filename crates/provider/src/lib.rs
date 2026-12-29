@@ -35,6 +35,7 @@ pub struct ChatClient {
     openai: Provider,
     deepseek: Provider,
     gemini: Provider,
+    sensenova: Provider,
     #[cfg(any(windows, test))]
     desktop_keys: Option<DesktopKeys>,
 }
@@ -45,6 +46,7 @@ pub enum Vendor {
     Openai,
     Deepseek,
     Gemini,
+    Sensenova,
 }
 
 impl Vendor {
@@ -53,6 +55,7 @@ impl Vendor {
         match self {
             Self::Openai => "https://api.openai.com/v1/chat/completions",
             Self::Deepseek => "https://api.deepseek.com/chat/completions",
+            Self::Sensenova => "https://token.sensenova.cn/v1/chat/completions",
             Self::Gemini => {
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
             }
@@ -108,9 +111,9 @@ pub fn normalize_endpoint(vendor: Vendor, base_url: Option<&str>) -> Result<Stri
     } else if url.path().ends_with('/') {
         url.set_path(&path);
     }
-    // The dedicated Gemini profile always uses Google's compatibility API.
+    // Dedicated provider profiles pin the endpoint as well as the key.
     // Custom gateways are configured separately under OpenAI-compatible.
-    if vendor == Vendor::Gemini && url.as_str() != vendor.endpoint() {
+    if matches!(vendor, Vendor::Gemini | Vendor::Sensenova) && url.as_str() != vendor.endpoint() {
         return Err(ChatError::InvalidChat);
     }
     Ok(url.to_string())
@@ -171,13 +174,14 @@ impl ChatClient {
             key("OPENAI_API_KEY"),
             key("DEEPSEEK_API_KEY"),
             key("GEMINI_API_KEY"),
+            key("SENSENOVA_API_KEY"),
         )
     }
 
     /// Desktop requests consult only the selected Windows credential on each call.
     #[cfg(any(windows, test))]
     pub fn from_desktop_keys(keys: DesktopKeys) -> Result<Self, reqwest::Error> {
-        let mut client = Self::new(None, None, None)?;
+        let mut client = Self::new(None, None, None, None)?;
         client.desktop_keys = Some(keys);
         Ok(client)
     }
@@ -203,10 +207,12 @@ impl ChatClient {
         let mut openai = Provider::new(Vendor::Openai.endpoint(), None);
         let mut deepseek = Provider::new(Vendor::Deepseek.endpoint(), None);
         let mut gemini = Provider::new(Vendor::Gemini.endpoint(), None);
+        let mut sensenova = Provider::new(Vendor::Sensenova.endpoint(), None);
         match vendor {
             Vendor::Openai => openai = Provider::new(&normalized, effective_key),
             Vendor::Deepseek => deepseek = Provider::new(&normalized, effective_key),
             Vendor::Gemini => gemini = Provider::new(&normalized, effective_key),
+            Vendor::Sensenova => sensenova = Provider::new(&normalized, effective_key),
         }
         Ok(Self {
             #[cfg(any(windows, test))]
@@ -215,6 +221,7 @@ impl ChatClient {
             openai,
             deepseek,
             gemini,
+            sensenova,
         })
     }
 
@@ -222,6 +229,7 @@ impl ChatClient {
         openai: Option<String>,
         deepseek: Option<String>,
         gemini: Option<String>,
+        sensenova: Option<String>,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
             #[cfg(any(windows, test))]
@@ -236,6 +244,7 @@ impl ChatClient {
             openai: Provider::new(Vendor::Openai.endpoint(), openai),
             deepseek: Provider::new(Vendor::Deepseek.endpoint(), deepseek),
             gemini: Provider::new(Vendor::Gemini.endpoint(), gemini),
+            sensenova: Provider::new(Vendor::Sensenova.endpoint(), sensenova),
         })
     }
 
@@ -259,6 +268,7 @@ impl ChatClient {
             Vendor::Openai => &self.openai,
             Vendor::Deepseek => &self.deepseek,
             Vendor::Gemini => &self.gemini,
+            Vendor::Sensenova => &self.sensenova,
         };
         let key = self.resolve_key(input.provider, provider).await?;
         let response = self

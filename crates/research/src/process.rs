@@ -9,6 +9,7 @@ pub fn local_tool(program: impl AsRef<OsStr>) -> Command {
         "OPENAI_API_KEY",
         "DEEPSEEK_API_KEY",
         "GEMINI_API_KEY",
+        "SENSENOVA_API_KEY",
         "GEWU_BACKUP_PASSWORD",
         "GEWU_WORKSPACE_TOKEN",
         "GEWU_PROGRESS_TOKEN",
@@ -44,6 +45,7 @@ mod tests {
             for name in [
                 "OPENAI_API_KEY",
                 "GEMINI_API_KEY",
+                "SENSENOVA_API_KEY",
                 "DEEPSEEK_API_KEY",
                 "GEWU_BACKUP_PASSWORD",
                 "GEWU_WORKSPACE_TOKEN",

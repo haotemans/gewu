@@ -22,7 +22,7 @@ MOCK = r"""
 from pathlib import Path
 import json, os, shutil, sys
 assert not any(os.getenv(k) for k in ("GEWU_BACKUP_PASSWORD", "OPENAI_API_KEY",
-                                     "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GEWU_DEVICES"))
+                                     "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "SENSENOVA_API_KEY", "GEWU_DEVICES"))
 a = sys.argv[1:]
 store = Path(os.environ["MOCK_STORAGE"])
 cli = Path(sys.argv[0]).name
@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(PATH=tmp, GEWU_DEVICES=str(registry),
                MOCK_STORAGE=str(root / "remote"), GEWU_BACKUP_PASSWORD="test-password-only",
                OPENAI_API_KEY="must-not-leak", DEEPSEEK_API_KEY="must-not-leak",
-               GEMINI_API_KEY="must-not-leak")
+               GEMINI_API_KEY="must-not-leak", SENSENOVA_API_KEY="must-not-leak")
     db = root / "本地 记录.sqlite"
 
     def run(*args, data=None):

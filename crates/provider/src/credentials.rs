@@ -8,6 +8,7 @@ pub struct DesktopKeys {
     openai: Arc<Entry>,
     deepseek: Arc<Entry>,
     gemini: Arc<Entry>,
+    sensenova: Arc<Entry>,
 }
 
 impl DesktopKeys {
@@ -24,6 +25,7 @@ impl DesktopKeys {
             openai: slot("GEWU/OpenAI", "openai")?,
             deepseek: slot("GEWU/DeepSeek", "deepseek")?,
             gemini: slot("GEWU/Gemini", "gemini")?,
+            sensenova: slot("GEWU/SenseNova", "sensenova")?,
         })
     }
 
@@ -38,6 +40,7 @@ impl DesktopKeys {
             openai: slot(),
             deepseek: slot(),
             gemini: slot(),
+            sensenova: slot(),
         }
     }
 
@@ -46,6 +49,7 @@ impl DesktopKeys {
             Vendor::Openai => self.openai.clone(),
             Vendor::Deepseek => self.deepseek.clone(),
             Vendor::Gemini => self.gemini.clone(),
+            Vendor::Sensenova => self.sensenova.clone(),
         }
     }
 

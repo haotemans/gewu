@@ -4,12 +4,31 @@ import { FileBadge } from "./LibraryControls";
 import { Icon } from "./Art";
 import { Tool, rail, toolFocus } from "./ReaderControls";
 import { excerptLimit, partLabel } from "./passages";
-import { filePassages } from "./office";
-import { api, type Doc, type Part, type ReadingSource } from "./sdk";
+import { filePassages, officeOrder, tabLabel } from "./office";
+import { api, type Doc, type Part, type ReadingSource, type StudyPack, type StudySelection } from "./sdk";
 import { tokens as t } from "./theme";
 
-export type Clip = { doc: Doc; label: string; source: ReadingSource };
-export type AgentSeed = { key: string; doc: Doc; clips: Clip[]; goal: string; diagram?: boolean; warning?: string };
+export type Clip = { doc: Doc; label: string; source: ReadingSource; selected?: boolean };
+export type AgentSeed = {
+  key: string; doc: Doc; clips: Clip[]; goal: string; diagram?: boolean; warning?: string;
+  study?: boolean; pack?: StudyPack; selection?: StudySelection;
+};
+
+// Preserve the server's source numbering. A display label never changes
+// the original part key, including a reordered slide deck or workbook.
+export async function sourceClips(docs: Doc[], sources: ReadingSource[]): Promise<Clip[]> {
+  const labels = new Map<string,string>();
+  const ids = new Set(sources.map((s) => s.id));
+  for (const doc of docs.filter((d) => ids.has(d.id) && d.kind === "file")) {
+    for (const tab of await officeOrder(doc)) labels.set(doc.id+"/"+tab.part, tabLabel(doc.title,tab));
+  }
+  return sources.map(({ id, rev, part, quote }) => {
+    const doc = docs.find((d) => d.id === id && d.rev === rev);
+    if (!doc) throw Error("部分资料已经更新，请重新选择。");
+    const label = doc.kind === "note" ? "正文" : labels.get(id+"/"+part) ?? partLabel(doc.title,part);
+    return { doc, label, source: { id, rev, part, quote } };
+  });
+}
 
 const small = () => ({ color: t.secondary, fontSize: 12.5, lineHeight: 19 });
 const title = () => ({ fontWeight: 600, color: t.ink, fontSize: 14 } as const);
@@ -35,8 +54,10 @@ export function clipId(clip: Clip) {
 
 export function AgentSources(p: {
   book: string; docs: Doc[]; clips: Clip[]; onChange: (items: Clip[]) => void;
-  capture: () => Promise<Clip>; disabled: boolean;
+  capture: () => Promise<Clip>; disabled: boolean; study?: boolean;
 }) {
+  const limit = () => p.study ? 64 : 16;
+  const visible = signal(3);
   const filter = signal(""), notice = signal(""), picking = signal(false);
   const doc = signal<Doc | undefined>(undefined), parts = signal<Part[]>([]), offset = signal(0);
   const edit = signal<Clip | undefined>(undefined), quote = signal(""), working = signal(false);
@@ -63,7 +84,7 @@ export function AgentSources(p: {
   function add(item: Clip) {
     if (closed) return;
     if (p.clips.some((old) => clipId(old) === clipId(item))) return notice.set("已添加这段原文。");
-    if (p.clips.length >= 16) return notice.set("一次最多选择 16 段。");
+    if (p.clips.length >= limit()) return notice.set("一次最多选择 " + limit() + " 段。");
     if (!item.source.quote || Array.from(item.source.quote).length > excerptLimit)
       return notice.set("请选择 1 至 8000 字的连续原文。");
     p.onChange([...p.clips, item]);
@@ -89,7 +110,7 @@ export function AgentSources(p: {
   return (
     <View style={{ gap: 9 }}>
       <View style={{ ...rail, flexWrap: "wrap" }}>
-        <Text style={{ ...title(), flexGrow: 1 }}>{"引用原文  " + p.clips.length + " / 16"}</Text>
+        <Text style={{ ...title(), flexGrow: 1 }}>{"引用原文  " + p.clips.length + " / " + limit()}</Text>
         <Toolbar accessibilityLabel="添加原文" style={rail}>
           <Tool icon="quote" label="加入当前选文" onPress={() => void act(async () => add(await p.capture()))}
             disabled={working() || p.disabled || picking()} tip="在左侧划选文字或选中段落后添加" />
@@ -152,7 +173,7 @@ export function AgentSources(p: {
         </View>
       </If>
       <If when={!!notice()}><Text style={{ ...small(), color: t.creamText }}>{notice()}</Text></If>
-      <Each of={p.clips} key={clipId}>
+      <Each of={p.clips.slice(0,visible())} key={clipId}>
         {(item, i) => (
           <View style={{ ...rail, padding: 10, gap: 10, borderRadius: 10, backgroundColor: t.paperSubtle }}>
             <View style={{ borderRadius: 7, backgroundColor: t.mistBlueSoft, width: 26, height: 26, justifyContent: "center", alignItems: "center" }}>
@@ -167,6 +188,16 @@ export function AgentSources(p: {
           </View>
         )}
       </Each>
+      <If when={p.clips.length > 3}>
+        <View style={{...rail,flexWrap:"wrap"}}>
+          <If when={visible() < p.clips.length}>
+            <Tool icon="chevron-down" label={"更多选段 · 余 " + (p.clips.length - visible())}
+              onPress={() => visible.set(visible()+8)} disabled={p.disabled} />
+          </If>
+          <If when={visible()>3}><Tool label="收起选段" onPress={() => visible.set(3)} /></If>
+          <Tool label="清空选段" disabled={p.disabled} onPress={() => { p.onChange([]); reset(); visible.set(3); }} />
+        </View>
+      </If>
     </View>
   );
 }

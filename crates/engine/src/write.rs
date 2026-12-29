@@ -297,6 +297,15 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
                 reading_note::save(db, key, plan, approval_digest)?,
             ));
         }
+        CreateStudyPack { book, sources } => {
+            return Ok(("study_pack", study::local(db, key, book, sources)?));
+        }
+        SetStudyChecks {
+            book,
+            id,
+            revision,
+            checked,
+        } => study::update(db, book, id, revision, checked)?,
         CreateGuide { book, source } => return Ok(("guide", guide::local(db, key, book, source)?)),
         ReviewActivity { draft, approve } => {
             if approve {

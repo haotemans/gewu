@@ -3,6 +3,29 @@
 use super::*;
 
 impl Job {
+    pub(super) fn is_study_pack(&self) -> bool {
+        matches!(
+            self.task,
+            Task::Dialogue {
+                study_pack: true,
+                ..
+            }
+        )
+    }
+
+    // The preview, its approval digest, and the dispatched payload share
+    // this exact instruction. The ordinary dialogue protocol is unchanged.
+    pub(super) fn dialogue_payload(&self, mut evidence: Value) -> Value {
+        if self.is_study_pack()
+            && let Some(sources) = evidence["sources"].as_array_mut()
+        {
+            for (i, row) in sources.iter_mut().enumerate() {
+                row["n"] = json!(i + 1);
+            }
+        }
+        json!({"instruction":self.prompt,"evidence":evidence})
+    }
+
     pub fn is_reader_agent(&self) -> bool {
         self.approval.is_some() && matches!(self.task, Task::Dialogue { review: true, .. })
     }
@@ -16,7 +39,8 @@ impl Engine {
         let mut rows = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT j.id,j.state,j.created,substr(json_extract(j.body,'$.prompt'),1,80)
+                "SELECT j.id,j.state,j.created,substr(json_extract(j.body,'$.prompt'),1,80),
+                    json_extract(j.body,'$.task.study_pack')
                  FROM jobs j JOIN heads src ON src.id=json_extract(j.body,'$.source')
                  WHERE src.book=?1 AND (?2 IS NULL OR j.id=?2)
                    AND json_type(j.body,'$.approval')='object'
@@ -33,6 +57,9 @@ impl Engine {
                 let id: Uuid = row.get_ref(0)?.as_str()?.parse()?;
                 let mut item = json!({"id":id,"state":row.get::<_,String>(1)?,
                     "created":row.get::<_,i64>(2)?,"prompt":row.get::<_,String>(3)?});
+                if row.get::<_, Option<bool>>(4)? == Some(true) {
+                    item["study_pack"] = json!(true);
+                }
                 if request.is_some() {
                     item["steps"] = gewu_agent::steps::trace(&tx, id)?;
                 }

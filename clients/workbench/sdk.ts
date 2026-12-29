@@ -1,5 +1,5 @@
 import type { OfficeView, OfficeTab } from "./office";
-export type Doc = { id: string; book: string; rev: number; title: string; kind: string };
+export type Doc = { study_pack?: boolean; id: string; book: string; rev: number; title: string; kind: string };
 export type RecordDoc = Doc & {
   archived?: boolean;
   reading_guide?: boolean;
@@ -60,7 +60,7 @@ export type Config = {
   research_publication?: boolean; learning_adjustment?: boolean; ai_config?: boolean;
 };
 export type AiConfig = {
-  provider: "deepseek" | "openai" | "gemini";
+  provider: "deepseek" | "openai" | "gemini" | "sensenova";
   model: string;
   base_url: string;
   endpoint: string;
@@ -146,7 +146,22 @@ export type Part = {
   } | null;
 };
 export type ReadingSource = Source & { quote: string };
-export type ReadingLink = Source & { request: string };
+export type ReadingLink = Source & { request: string; pack?: string };
+export type StudyCoverage = { id: string; parts: number; included: number; chars: number; used: number };
+export type StudySelection = { sources: ReadingSource[]; coverage: StudyCoverage[]; budget: number };
+export type StudyItem = { source: number; label: string; quote: string };
+export type StudyChart = { title: string; unit: string; items: (StudyItem & { number: string })[] };
+export type StudyQuestion = {
+  id: string; point: number; prompt: string; choices: string[];
+  state: "pending" | "ready" | "rejected"; last?: Answer & { picked: number[] };
+};
+export type StudyPack = {
+  id: string; book: string; title: string; local: boolean; summary: string; revision: number;
+  sources: (ReadingSource & { title: string })[];
+  layout: "map" | "steps"; points: (StudyItem & { detail: string; parent: number })[];
+  chart?: StudyChart | null; chart_omitted: boolean;
+  checklist: { task: string; point: number }[]; checked: number[]; questions: StudyQuestion[];
+};
 export type GuidePoint = { label: string; detail: string; quote: string };
 export type ReadingGuide = {
   id: string;
@@ -164,18 +179,20 @@ export type ReadingGuide = {
 };
 export type AgentPreview = Omit<OutboundPreview, "payload"> & {
   ready?: boolean;
+  study_roles?: string[];
   max_calls: number; max_tools: number; request_bytes: number;
   payload: { instruction: string; evidence: { sources: (Source & { title: string; text: string })[] } };
 };
 export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
   state: "running" | "done" | "interrupted" | "uncertain"; started: number; ended?: number };
-export type AgentSummary = { id: string; prompt: string; created: number;
+export type AgentSummary = { study_pack?: boolean; id: string; prompt: string; created: number;
   state: "queued" | "running" | "done" | "cancelled" | "failed" };
 export type AgentStatus = AgentSummary & { steps: AgentStep[] };
 export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
 export type ReadingNotePlan = {
+  pack?: { id: string; revision: number; answers: boolean };
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };
@@ -223,6 +240,14 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
       throw new Error("此版式暂无法解析，已保留原文阅读。");
     if (op === "preview" && input.guide)
       throw new Error("无法预览伴读请求，请核对资料版本、选文长度和模型设置。");
+    if (action === "study_sources")
+      throw new Error("无法读取所选资料，请核对资料版本和笔记本。");
+    if (action === "study_pack" || action === "reading_note_pack")
+      throw new Error("学习包或引用的资料已变化，请核对原文后重新生成。已存的笔记仍可阅读。");
+    if (action === "create_study_pack")
+      throw new Error("无法生成摘录，请检查资料版本，保留可读的连续原文并缩短选段。");
+    if (action === "set_study_checks")
+      throw new Error("清单未保存。请刷新学习包，核对其他窗口的修改。");
     if (action === "reading_note_source")
       throw new Error("无法核对笔记来源。请检查原文版本、索引和笔记本位置。");
     if (action === "reading_note_preview" || action === "save_reading_note")
@@ -325,14 +350,29 @@ export const api = {
     query<ReadingNotePreview>("reading_note_preview", { request, plan }),
   saveReadingNote: (request: string, plan: ReadingNotePlan, approval_digest: string) =>
     run<{ id: string; book: string; rev: number }>({ op: "save_reading_note", plan, approval_digest }, request),
-  readingNoteSource: (book: string, note: string, request: string) =>
-    query<ReadingSource>("reading_note_source", { book, note, request }),
+  readingNoteSource: (book: string, note: string, token: string) => {
+    const ref = /^([a-f0-9-]{36})-([1-9][0-9]?)$/i.exec(token);
+    return query<ReadingSource>("reading_note_source", { book, note, request: ref?.[1] ?? token, index: ref ? Number(ref[2]) : undefined });
+  },
+  readingNotePack: (book: string, note: string, request: string) =>
+    query<{ id: string }>("reading_note_pack", { book, note, request }),
   readingNoteLinks: ({ book, id, rev }: Doc) =>
     query<ReadingLink[]>("reading_note_links", { book, note: id, rev }),
   readingGuide: (book: string, id: string) => query<ReadingGuide>("reading_guide", { book, id }),
+  study: {
+    select: (book: string, docs: Doc[], focus: string, limit = 64) =>
+      query<StudySelection>("study_sources", { book, documents: docs.map(({id, rev}) => ({id, rev})), focus, limit }),
+    get: (book: string, id: string) => query<StudyPack>("study_pack", { book, id }),
+    local: (book: string, sources: ReadingSource[]) =>
+      run<{ id: string }>({ op: "create_study_pack", book, sources }),
+    check: (pack: StudyPack, checked: number[]) =>
+      run<{ revision: number; checked: number[] }>({
+        op: "set_study_checks", id: pack.id, book: pack.book, revision: pack.revision, checked,
+      }),
+  },
   agent: {
-    preview: (book: string, sources: ReadingSource[], prompt: string) =>
-      post<AgentPreview>("agent-preview", { book, prompt, context: { sources, global: false } }),
+    preview: (book: string, sources: ReadingSource[], prompt: string, study = false) =>
+      post<AgentPreview>("agent-preview", { book, prompt, context: { sources, global: false }, study_pack: study || undefined }),
     start: (request: string) => post<{ id: string; state: "queued" }>("agent-start", { request, allow_cloud: true }),
     status: (book: string, request: string) => post<AgentStatus>("agent-status", { book, request }),
     list: (book: string) => post<AgentSummary[]>("agent-list", { book }),

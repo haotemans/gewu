@@ -1,0 +1,235 @@
+import { expect,open,test } from "nsh/test";
+import { endpoint,type Doc,type StudyPack } from "./sdk";
+import { branches } from "./StudyVisuals";
+
+const book={id:"book",book:"book",rev:1,title:"考研资料",kind:"book"};
+const note={...book,id:"chapter",title:"考纲",kind:"note"};
+const file={...book,id:"handout",title:"第二讲.docx",kind:"file"};
+const outline="抽样误差随样本量变化。";
+const quote="实验甲组 37 人，乙组 61 人。";
+const sources=[{id:note.id,part:0,rev:1,quote:outline},{id:file.id,part:1,rev:1,quote}];
+const task="比较两个样本的大小";
+function sample():StudyPack {
+  return {
+    book:book.id,id:"result",local:false,title:"抽样实验",summary:"两组样本有差异。",revision:1,layout:"map",checked:[],
+    sources:sources.map((s,i) => ({...s,title:[note,file][i].title})),
+    points:[{label:"样本量",quote:outline,source:1,detail:"讨论抽样大小的关系。",parent:0},
+      {label:"两组数据",quote,source:2,detail:"乙组样本更大。",parent:1}],
+    checklist:[{task:"复习考纲",point:1},{task,point:2}],
+    chart:{title:"参与人数",unit:"人",items:[{label:"甲组",number:"37",source:2,quote:"甲组 37 人"},
+      {label:"乙组",number:"61",source:2,quote:"乙组 61 人"}]},chart_omitted:false,
+    questions:[{id:"q1",state:"pending",point:2,prompt:"哪组样本更大？",choices:["甲组","乙组","一样大"]},
+      {id:"q2",state:"ready",point:1,prompt:"选文提到哪项误差？",choices:["读数误差","抽样误差"]}],
+  };
+}
+
+async function launch(online=true,windows=false) {
+  const pack=sample();
+  const entries:Doc[]=[note,file];
+  const saved={...note,id:"saved",title:"复习笔记"};
+  const link="12000000-4111-4444-8888-1234567890ab";
+  const requests:string[]=[],previews:string[]=[],commands:string[]=[],starts:string[]=[],notes:string[]=[];
+  const add=() => entries.push({...book,id:pack.id,kind:"chat",title:"学习包 · "+pack.title,study_pack:true});
+  let lastNote="";
+  const app=await open("./App.tsx",{width:1400,height:910,clock:{},platform:windows?"windows":undefined,network:{
+    ["POST "+endpoint+"status"]:{body:{session:"s",demo:true,model:online?"offline-test":null,ai_config:true}},
+    ["POST "+endpoint+"checkpoint"]:{body:[]},
+    ["POST "+endpoint+"layout"]:{body:{book:null,layout:null,generation:0}},
+    ["POST "+endpoint+"changes"]:{open:true},
+    ["POST "+endpoint+"list"]:{body:[book]},
+    ["POST "+endpoint+"snapshot"]:()=>({body:{cursor:"1",books:[book],items:entries,plan:[],
+      progress:{attempts:0,earned:0,possible:0},drafts:pack.questions.filter((q)=>q.state==="pending").map((q) => ({
+        draft:q.id,activity:{topic:"实验",prompt:q.prompt,exercise:{kind:"multiple",choices:q.choices,answers:[1]},explanation:"人数更多。"}
+      }))}}),
+    ["POST "+endpoint+"query"]:({body})=>{
+      const req=JSON.parse(body!);
+      requests.push(body!);
+      switch(req.op) {
+        case "study_sources": {
+          const rows=sources.filter((s) => req.documents.some((d:Doc) => d.id===s.id));
+          return {body:{sources:rows,budget:12000,coverage:rows.map((s) => ({id:s.id,parts:1,included:1,chars:15,used:15}))}};
+        }
+        case "study_pack":return {body:pack};
+        case "reading_note_preview":
+          notes.push(body!);
+          lastNote="[打开交互学习包](#gewu-study-"+link+")\n\n[返回原文](#gewu-reading-"+link+"-2)";
+          return {body:{title:saved.title,markdown:lastNote,approval_digest:"shown"}};
+        case "reading_note_links":return {body:[{id:file.id,rev:1,part:1,request:link+"-2",pack:pack.id}]};
+        case "reading_note_pack":return {body:{id:pack.id}};
+        case "parts":return {body:[{part:0,text:"前言",label:"Paragraph 1"},{part:1,text:quote,label:"Paragraph 2"}]};
+        case "links":return {body:[]};
+        case "get": {
+          const doc=entries.find((d) => d.id===req.id);
+          return {body:{...doc,content:{kind:doc?.kind,text:req.id===note.id?outline:lastNote}}};
+        }
+      }
+      return {body:[]};
+    },
+    ["POST "+endpoint+"office"]:{body:{kind:"word",part:1,assets:[],paragraphs:[],outline:[],omitted:0}},
+    ["POST "+endpoint+"ai-config"]:({body})=>{
+      const request=JSON.parse(body!);
+      if (request.op==="save") commands.push(body!);
+      return {body:{provider:request.provider??"openai",model:request.model??"",has_key:false,key_source:"none",
+        base_url:request.base_url??"http://localhost:8000/v1",endpoint:request.provider==="sensenova"?
+          "https://token.sensenova.cn/v1/chat/completions":"http://localhost:8000/v1/chat/completions"}};
+    },
+    ["POST "+endpoint+"agent-preview"]:({body})=>{
+      previews.push(body!);
+      const req=JSON.parse(body!);
+      return {body:{request:pack.id,provider:"openai",model:"fixture",ready:true,max_calls:4,expires:4000000000,
+        endpoint:"http://localhost:8080/v1/chat/completions",study_roles:["复核输出格式"],payload:{instruction:req.prompt,
+        evidence:{sources:pack.sources.map((s)=>({...s,text:s.quote}))}}}};
+    },
+    ["POST "+endpoint+"agent-start"]:({body})=>{
+      starts.push(body!);add();return {body:{id:pack.id,state:"queued"}};
+    },
+    ["POST "+endpoint+"agent-status"]:{body:{id:pack.id,study_pack:true,prompt:"出题",created:100,state:"done",steps:[]}},
+    ["POST "+endpoint+"run"]:({body})=>{
+      commands.push(body!);
+      const {command:c}=JSON.parse(body!);
+      if(c.op==="create_study_pack") {
+        add();pack.local=true;pack.questions[0].state="ready";return {body:{id:pack.id}};
+      }
+      if(c.op==="set_study_checks") {
+        pack.checked=c.checked;pack.revision++;
+        return {body:{revision:pack.revision,checked:pack.checked}};
+      }
+      if(c.op==="review_activity") pack.questions[0].state=c.approve?"ready":"rejected";
+      if(c.op==="submit") {
+        const q=pack.questions.find((v)=>v.id===c.activity)!;
+        q.last={answer:[1],picked:c.reply,explanation:"人数更多。",correct:c.reply[0]===1};
+        return {body:q.last};
+      }
+      if(c.op==="save_reading_note"){entries.push(saved);return {body:saved};}
+      return {body:{}};
+    },
+  }});
+  await app.waitFor("id:studio-generate");
+  return {app,pack,previews,starts,commands,requests,notes};
+}
+
+test("the Studio shelf starts a scoped model review and opens a live multi-source result",async()=>{
+  const {app,previews,starts,pack}=await launch();
+  await app.press("id:studio-generate");
+  await app.waitFor("从资料生成学习包");
+  await app.waitFor("引用原文  2 / 64");
+  await app.clear("id:agent-question");
+  await app.type("id:agent-question","比较实验数据");
+  await app.press("按新问题重选");
+  await app.waitFor("预览 Agent 任务");
+  await app.press("预览 Agent 任务");
+  await app.waitFor("核对附加的生成要求");
+  await app.press("核对附加的生成要求");
+  await app.waitFor("复核输出格式");
+  expect(starts).toHaveLength(0);
+  const input=JSON.parse(previews[0]);
+  expect(input.study_pack).toBe(true);
+  expect(input.prompt).toBe("比较实验数据");
+  expect(input.context.sources).toEqual(sources);
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:study-chart");
+  expect(JSON.parse(starts[0])).toEqual({request:pack.id,allow_cloud:true});
+  await app.press("设为基准");
+  await app.press("label:乙组 61人");
+  await app.waitFor("相对 甲组　+24人（本地计算）");
+  await app.press("折线");
+  await app.press("表格");
+  await app.press("label:查看数据 甲组");
+  await app.waitFor("甲组 37 人");
+  await app.press("id:pack-map");
+  await app.press("id:study-node-1");
+  await app.waitFor("乙组样本更大。");
+  await app.press("label:定位来源 2");
+  await app.waitFor("label:选择第 2 段");
+  expect(app.count("id:pack-save")).toBe(1);
+  expect(starts).toHaveLength(1);
+});
+
+test("checklist, draft approval, grading, save and reopen keep the original pack",async()=>{
+  const {app,pack,commands,notes,starts}=await launch();
+  await app.press("根据资料生成");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-list");
+  await app.press("id:pack-list");
+  await app.press("id:pack-check-1");
+  await app.waitFor("1 / 2 已完成");
+  expect(pack.checked).toEqual([1]);
+  await app.press("id:pack-quiz");
+  await app.waitFor("加入学习活动");
+  expect(app.count("人数更多。")).toBe(0);
+  await app.press("加入学习活动");
+  await app.waitFor("id:pack-choice-0");
+  expect(app.enabled("提交答案")).toBe(false);
+  await app.press("id:pack-choice-0");
+  await app.press("提交答案");
+  await app.waitFor("人数更多。");
+  await app.press("再练一次");
+  await app.press("id:pack-choice-1");
+  await app.press("提交答案");
+  await app.waitFor("回答正确　B. 乙组");
+  await app.press("下一题");
+  await app.waitFor("选文提到哪项误差？");
+  await app.press("id:pack-save");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[0]).plan.pack).toEqual({id:pack.id,revision:2,answers:true});
+  await app.press("确认保存笔记");
+  await app.press("打开已保存的笔记");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:study-chart");
+  await app.press("id:pack-list");
+  await app.waitFor("1 / 2 已完成");
+  expect(commands.filter((s)=>JSON.parse(s).command.op==="submit")).toHaveLength(2);
+  expect(starts).toHaveLength(1);
+});
+
+test("choosing whole files locally replaces only confirmed selections and never contacts a model",async()=>{
+  const {app,commands,requests,previews,starts}=await launch(false,true);
+  await app.press("id:studio-generate");
+  await app.press("选择整份资料");
+  await app.press("清空");
+  expect(app.enabled("本地摘录")).toBe(false);
+  expect(app.enabled("设置模型")).toBe(false);
+  await app.press("label:整份选择 第二讲.docx");
+  await app.press("按问题选取原文");
+  await app.waitFor("引用原文  1 / 64");
+  expect(JSON.parse(requests.filter((s)=>JSON.parse(s).op==="study_sources").pop()!).documents).toEqual([{id:file.id,rev:1}]);
+  await app.press("本地摘录");
+  await app.waitFor("本地摘录 · 未调用模型");
+  expect(JSON.parse(commands[0]).command.sources).toEqual([sources[1]]);
+  await app.waitFor("id:study-chart-bar-1");
+  await app.setViewport(392,730);
+  await app.press("id:pack-quiz");
+  await app.waitFor("提交答案");
+  const box=app.layout("提交答案")!;
+  expect(box.x+box.width<=392).toBe(true);
+  expect(previews).toHaveLength(0);
+  expect(starts).toHaveLength(0);
+});
+
+test("the SenseNova profile has an isolated endpoint and returns to the study draft",async()=>{
+  const {app,commands,previews}=await launch(false);
+  await app.press("id:studio-generate");
+  await app.press("设置模型");
+  await app.waitFor("id:ai-key-input");
+  await app.type("id:ai-key-input","unused-fixture");
+  await app.press("商汤日日新");
+  await app.waitFor("SenseNova · 中国区 Token Plan");
+  expect(app.value("id:ai-model-input")).toBe("sensenova-6.8-flash-lite");
+  expect(app.count("id:ai-baseurl-input")).toBe(0);
+  await app.press("保存模型配置");
+  await app.waitFor("模型配置已保存，立即生效");
+  expect(JSON.parse(commands[0])).toEqual({op:"save",provider:"sensenova",model:"sensenova-6.8-flash-lite",base_url:"",clear_key:false});
+  await app.press("label:关闭工作空间设置");
+  await app.waitFor("引用原文  2 / 64");
+  expect(previews).toHaveLength(0);
+});
+
+test("map navigation exposes only children of the chosen branch",()=>{
+  const {points}=sample();
+  points.push({...points[0],label:"另一项"});
+  expect(branches(points,0).map((r)=>r.children.map((c)=>c.i))).toEqual([[0,2],[1]]);
+  expect(branches(points,2).map((r)=>r.parent)).toEqual([-1]);
+});

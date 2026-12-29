@@ -18,7 +18,13 @@ pub enum Query {
         request: Uuid,
         plan: ReadingNote,
     },
+    ReadingNotePack {
+        book: Uuid,
+        note: Uuid,
+        request: Uuid,
+    },
     ReadingNoteSource {
+        index: Option<usize>,
         book: Uuid,
         note: Uuid,
         request: Uuid,
@@ -27,6 +33,17 @@ pub enum Query {
         book: Uuid,
         note: Uuid,
         rev: i64,
+    },
+    StudySources {
+        book: Uuid,
+        documents: Vec<StudyDocument>,
+        #[serde(default)]
+        focus: String,
+        limit: Option<usize>,
+    },
+    StudyPack {
+        book: Uuid,
+        id: Uuid,
     },
     ReadingGuide {
         book: Uuid,
@@ -212,12 +229,25 @@ impl Engine {
                 preview
             }
             ReadingNotePreview { request, plan } => reading_note::preview(db, request, plan)?,
+            ReadingNotePack {
+                book,
+                note,
+                request,
+            } => reading_note::pack(db, book, note, request)?,
             ReadingNoteSource {
                 book,
                 note,
                 request,
-            } => reading_note::resolve(db, book, note, request)?,
+                index,
+            } => reading_note::resolve(db, book, note, request, index)?,
             ReadingNoteLinks { book, note, rev } => reading_note::links(db, book, note, rev)?,
+            StudySources {
+                book,
+                documents,
+                focus,
+                limit,
+            } => study::sources(db, book, documents, focus, limit.unwrap_or(64))?,
+            StudyPack { book, id } => study::read(db, book, id)?,
             ReadingGuide { book, id } => guide::read(db, book, id)?,
             Drafts { book } => adaptive::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,
@@ -323,6 +353,9 @@ impl Engine {
             Get { id, version } => {
                 let d = document(db, id, version)?;
                 let mut item = json!(d);
+                if matches!(d.content, Content::Chat { .. }) && study::exists(db, d.book, id)? {
+                    item["study_pack"] = json!(true);
+                }
                 if matches!(d.content, Content::Chat { .. }) && guide::is_guide(db, id)? {
                     item["reading_guide"] = json!(true);
                 }

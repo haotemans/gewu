@@ -80,6 +80,7 @@ fn env_provider() -> Vendor {
     {
         "deepseek" => Vendor::Deepseek,
         "gemini" => Vendor::Gemini,
+        "sensenova" => Vendor::Sensenova,
         _ => Vendor::Openai,
     }
 }
@@ -97,6 +98,7 @@ fn env_key(vendor: Vendor) -> Option<String> {
         Vendor::Openai => "OPENAI_API_KEY",
         Vendor::Deepseek => "DEEPSEEK_API_KEY",
         Vendor::Gemini => "GEMINI_API_KEY",
+        Vendor::Sensenova => "SENSENOVA_API_KEY",
     };
     env::var(var)
         .ok()
@@ -135,6 +137,8 @@ struct StoredSecrets {
     deepseek: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gemini: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sensenova: Option<String>,
 }
 
 #[cfg(not(windows))]
@@ -156,6 +160,7 @@ fn save_secret_at(dir: &Path, vendor: Vendor, key: String) -> Result<()> {
         Vendor::Openai => secrets.openai = Some(trimmed.to_owned()),
         Vendor::Deepseek => secrets.deepseek = Some(trimmed.to_owned()),
         Vendor::Gemini => secrets.gemini = Some(trimmed.to_owned()),
+        Vendor::Sensenova => secrets.sensenova = Some(trimmed.to_owned()),
     }
     write_atomic(
         &dir.join(SECRETS_FILE),
@@ -171,8 +176,13 @@ fn remove_secret_at(dir: &Path, vendor: Vendor) -> Result<()> {
         Vendor::Openai => secrets.openai = None,
         Vendor::Deepseek => secrets.deepseek = None,
         Vendor::Gemini => secrets.gemini = None,
+        Vendor::Sensenova => secrets.sensenova = None,
     }
-    if secrets.openai.is_none() && secrets.deepseek.is_none() && secrets.gemini.is_none() {
+    if secrets.openai.is_none()
+        && secrets.deepseek.is_none()
+        && secrets.gemini.is_none()
+        && secrets.sensenova.is_none()
+    {
         let path = dir.join(SECRETS_FILE);
         if path.exists() {
             fs::remove_file(path)?;
@@ -193,6 +203,7 @@ fn read_secret_at(dir: &Path, vendor: Vendor) -> Option<String> {
         Vendor::Openai => secrets.openai,
         Vendor::Deepseek => secrets.deepseek,
         Vendor::Gemini => secrets.gemini,
+        Vendor::Sensenova => secrets.sensenova,
     }
     .filter(|s| !s.trim().is_empty())
 }
@@ -351,6 +362,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         save_secret_at(dir, Vendor::Openai, "test-other".into())?;
+        save_secret_at(dir, Vendor::Sensenova, "test-dedicated".into())?;
         let update = |base_url| AiConfigUpdate {
             provider: Vendor::Gemini,
             model: "fixture".into(),
@@ -375,6 +387,11 @@ mod tests {
             Some("test-only")
         );
         remove_secret_at(dir, Vendor::Gemini)?;
+        assert_eq!(
+            read_secret_at(dir, Vendor::Sensenova).as_deref(),
+            Some("test-dedicated")
+        );
+        remove_secret_at(dir, Vendor::Sensenova)?;
         assert!(!dir.join(SECRETS_FILE).exists());
         Ok(())
     }

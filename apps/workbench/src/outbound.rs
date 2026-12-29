@@ -55,12 +55,17 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
     if ctx.global || ctx.sources.is_empty() {
         return Err("choose notebook sources".into());
     }
+    let study_pack = match input.get("study_pack") {
+        None => false,
+        Some(Value::Bool(enabled)) if agent => *enabled,
+        _ => return Err("study packs require a reader review".into()),
+    };
     if agent
         && (input.get("guide").is_some()
             || input.get("topic").is_some()
             || ctx.parent.is_some()
             || !ctx.memories.is_empty()
-            || ctx.sources.len() > 16
+            || ctx.sources.len() > if study_pack { 64 } else { 16 }
             || ctx.sources.iter().any(|s| s.quote.is_none()))
     {
         return Err("choose only explicit reading excerpts".into());
@@ -74,7 +79,7 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
         (
             source.id,
             source.rev,
-            json!({"role":"dialogue","context":ctx,"digest":preview["digest"],"review":true}),
+            json!({"role":"dialogue","context":ctx,"digest":preview["digest"],"review":true, "study_pack":study_pack}),
         )
     } else if input.get("guide").is_some() {
         if input["guide"] != true

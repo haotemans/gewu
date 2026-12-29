@@ -22,7 +22,9 @@
 
 打开 Word、PowerPoint、Excel、PDF 或 Markdown 后，可以点段号、文本框或单元格选取原文。用「写笔记」保留出处、插入公式和清单，用「交互伴读」生成可点击的图解和自测题。阅读和本地自测无需模型。[阅读器与笔记使用说明](docs/WORKBENCH.md#从阅读到笔记和自测)
 
-需要跨资料核对时，按 `Alt+A` 或点「Agent」，选择原文和问题，先预览，再确认调用。支持 Gemini、DeepSeek、OpenAI 和兼容接口。任务会依次规划、并行查证与讲解、复核。可在「任务记录」中查看进度或停止。[配置模型与调用 Agent](docs/WORKBENCH.md#调用阅读器-agent)
+勾选自己的资料，点「Studio → 根据资料生成」。Agent 能把原文整理成可展开的知识图、数据图表、行动清单和单选题，结果可连同出处保存到笔记。也可以选「本地摘录」离线练习。[从多份资料生成交互学习包](docs/WORKBENCH.md#从多份资料生成交互学习包)
+
+需要跨资料核对时，按 `Alt+A` 或点「Agent」，选择原文和问题，先预览，再确认调用。支持 Gemini、DeepSeek、商汤日日新中国区 Token Plan、OpenAI 和兼容接口。任务会依次规划、并行查证与讲解、复核。可在「任务记录」中查看进度或停止。[配置模型与调用 Agent](docs/WORKBENCH.md#调用阅读器-agent)
 
 - [P0–P5 后端功能、使用示例和验收范围](docs/BACKEND-P0-P5.md)
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)

@@ -32,7 +32,8 @@ def model_server():
                 gate.wait(8)
                 content = "```json\n" + json.dumps(dict(steps=["compare"], tools=[dict(name="find", text="flag")])) + "\n```"
             elif role == "reviewer":
-                content = "flag 保存运行状态，可以用 bit。"
+                review = getattr(self.server, "review", None)
+                content = review(payload["request"]) if review else "flag 保存运行状态，可以用 bit。"
             else:
                 content = "private " + role + " draft"
             frame = dict(choices=[dict(delta=dict(content=content), finish_reason="stop")])

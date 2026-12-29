@@ -3,16 +3,19 @@ import { Button, Input, Toolbar } from "nsh/base";
 import { Icon } from "./Art";
 import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReference } from "./agentBoard";
 import { GuideVisuals } from "./GuideVisuals";
-import { AgentSources, type AgentSeed, type Clip } from "./AgentSources";
+import { AgentSources, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
+import { StudyIntake, studyGoal } from "./StudyIntake";
+import { StudyPackView } from "./StudyPackView";
 import { ReadingText } from "./IndexedReader";
 import { Meter, Tool, toolFocus, rail } from "./ReaderControls";
 import { ResearchPublication } from "./ResearchPublication";
-import { api, query, type AgentPreview, type AgentStatus, type AgentSummary, type Doc, type ReadingSource, type ResearchReceipt } from "./sdk";
+import { api, query, type AgentPreview, type AgentStatus, type AgentSummary, type Doc, type Draft, type ReadingSource, type ResearchReceipt, type StudyPack, type StudyItem } from "./sdk";
 import { officeOrder, tabLabel } from "./office";
 import { partLabel } from "./passages";
 import { tabularNums, tokens as t, ui } from "./theme";
 
 export const objectives = [
+  { label: "交互学习包", icon: "sparkles", value: studyGoal },
   { label: "考点辨析", icon: "graduation-cap", value: "请用中文梳理选文的核心考点，对照易混概念，给出一道自测题和解析。标明依据和不确定之处。" },
   { label: "图解清单", icon: "network", value: diagramGoal },
   { label: "交叉核对", icon: "layers", value: "请逐项对照这些材料的事实、数据与结论。列出一致之处、矛盾和仍需核实的问题，并标明各自来源。" },
@@ -79,9 +82,11 @@ export function ReaderAgent(p: {
   returnToReader?: () => void; capture: () => Promise<Clip>; publish: boolean; onOpen: (receipt: ResearchReceipt) => Promise<void>;
   onLocate: (clip: Clip) => void; write: (clip: Clip, answer: AgentReference) => void;
   refresh: () => Promise<void>; offline: () => void;
+  drafts: Draft[]; savePack: (pack: StudyPack) => void;
 }) {
   const book = p.seed.doc.book;
-  const clips = signal<Clip[]>(p.seed.clips), question = signal(p.seed.goal || objectives[0].value);
+  const study = signal(!!p.seed.study), selection = signal(p.seed.selection), pack = signal(p.seed.pack);
+  const clips = signal<Clip[]>(p.seed.clips), question = signal(p.seed.goal || (study() ? studyGoal : objectives[1].value));
   const diagram = signal(!!p.seed.diagram), checked = signal<number[]>([]);
   const prompt = () => question().trim() + (diagram() ? diagramFormat : "");
   const preview = signal<AgentPreview | undefined>(undefined), run = signal<AgentStatus | undefined>(undefined);
@@ -90,8 +95,10 @@ export function ReaderAgent(p: {
   const interrupted = signal(false), expired = signal(false), writingIndex = signal(0);
   const locations = signal(new Map<string,string>());
   const selectedQuote = signal(""), completeText = signal(false), showGoal = signal(false);
-  const preparing = () => !recent() && !preview() && !run() && !publishing();
+  const preparing = () => !pack() && !recent() && !preview() && !run() && !publishing();
+  const showFormat = signal(false), choosing = signal(false);
   const total = () => clips().reduce((n, c) => n + Array.from(c.source.quote).length, 0);
+  const tooMany = () => clips().length > (study()?64:16) || total() > (selection()?.budget ?? 120000);
   const docOf = (s: ReadingSource) => p.docs.find((d) => d.id === s.id && d.book === book && d.rev === s.rev);
   const sourceLabel = (s: { id: string; rev: number; part: number }, title: string) =>
     clips().find(({source}) => source.id === s.id && source.rev === s.rev && source.part === s.part)?.label ??
@@ -112,6 +119,9 @@ export function ReaderAgent(p: {
   function reset() {
     stopPolling();
     run.set(undefined);
+    pack.set(undefined);
+    showFormat.set(false);
+    choosing.set(false);
     publishing.set(false);
     answer.set(undefined);
     checked.set([]);
@@ -146,12 +156,77 @@ export function ReaderAgent(p: {
   }
   function configure() {
     if (composing) return notice.set("请先确认正在输入的文字。");
-    p.configure?.({ ...p.seed, goal:question(), diagram:diagram(), clips:clips() });
+    p.configure?.({ ...p.seed, goal:question(), diagram:diagram(), clips:clips(), study:study(), selection:selection(), pack:undefined });
+  }
+  function chooseObjective(value: string) {
+    if (choosing()) return;
+    if (value===studyGoal) {
+      if (objectives.some((o) => o.value===question()) || !question().trim()) question.set(value);
+      const current = clips()[0];
+      const useDocument = !study() && !selection() && clips().length === 1 &&
+        current?.selected === false && current === p.seed.clips[0];
+      study.set(true);
+      // From the reader use the whole indexed document only when there
+      // was no text selection. Never broaden a hand-picked excerpt.
+      if (useDocument) selectFiles([current.doc], () => {});
+    } else {
+      study.set(false);
+      question.set(value);
+    }
+    diagram.set(value===diagramGoal);
+  }
+  function selectFiles(docs: Doc[], done: () => void) {
+    if (composing) return notice.set("请先确认正在输入的文字。");
+    act(async () => {
+      const picked=await api.study.select(book,docs,question()===studyGoal?"":question().trim());
+      const parts=await sourceClips(docs,picked.sources);
+      if (closed) return;
+      clips.set(parts);
+      selection.set(picked);
+      done();
+    });
+  }
+  function locate(item: StudyItem) {
+    const source=pack()?.sources[item.source-1];
+    if (!source || !source.quote.includes(item.quote)) return;
+    const clip=toClip({...source,quote:item.quote});
+    if (clip) p.onLocate(clip);
+    else notice.set("来源已更新或移出本册，请重新核对。");
+  }
+  function packName(number: number) {
+    const s=pack()?.sources[number-1];
+    return s ? s.title+" · "+sourceLabel(s,s.title) : "来源不可用";
+  }
+  async function present(value: StudyPack,epoch: number) {
+    if (value.book!==book || closed || generation!==epoch) return;
+    const parts=await sourceClips(p.docs,value.sources);
+    if (closed || generation!==epoch) return;
+    locations.set(new Map(parts.map((c) => [c.source.id+"/"+c.source.part,c.label])));
+    pack.set(value);
+    scroll?.scrollTo({y:0});
+    await p.refresh();
+  }
+  function local() {
+    act(async () => {
+      const epoch=generation;
+      const result=await api.study.local(book,clips().map((c) => c.source));
+      await present(await api.study.get(book,result.id),epoch);
+    });
+  }
+  function reuse() {
+    const current=pack();
+    if (!current) return;
+    const chosen=current.sources.map(({id,rev,part,quote})=>toClip({id,rev,part,quote}));
+    if (chosen.some((c) => !c)) return notice.set("来源版本不可用，请重新选择。");
+    reset();
+    clips.set(chosen as Clip[]);
+    selection.set(undefined);
+    if (!study()) chooseObjective(studyGoal);
   }
   function inspect() {
     if (composing) return notice.set("请先确认正在输入的文字。");
     act(async () => {
-      const shown = await api.agent.preview(book, clips().map((c) => c.source), prompt());
+      const shown = await api.agent.preview(book, clips().map((c) => c.source), prompt(),study());
       if (closed) return;
       preview.set(shown);
       scroll?.scrollTo({ y: 0 });
@@ -170,6 +245,10 @@ export function ReaderAgent(p: {
       if (activeRun(info)) {
         timer = setTimeout(() => { void watch(id, epoch); }, 750);
       } else if (info.state === "done") {
+        if (info.study_pack) {
+          await present(await api.study.get(book,id),epoch);
+          return;
+        }
         const [doc, thread] = await Promise.all([
           api.get(id), query<{ id: string; context: { sources: ReadingSource[] } }[]>("thread", { id }),
         ]);
@@ -274,14 +353,14 @@ export function ReaderAgent(p: {
         <View style={{ borderRadius: 9, width: 29, height: 29, alignItems: "center", justifyContent: "center", backgroundColor: t.mistBlueSoft }}>
           <Icon name="network" color={t.mistBlueText} size={17} />
         </View>
-        <Text style={{ ...title(), flex: 1 }}>{"Agent" + (publishing() ? " · 笔记" : recent() ? " · 任务记录" : " · 研读")}</Text>
+        <Text style={{ ...title(), flex: 1 }}>{pack() ? "交互学习包" : "Agent" + (publishing() ? " · 笔记" : recent() ? " · 任务记录" : study() ? " · 学习包" : " · 研读")}</Text>
         <Toolbar accessibilityLabel="Agent 任务" style={rail}>
           <If when={preparing() && !!p.model && !!p.configure}>
-            <Tool name="更改 Agent 模型" icon="settings" disabled={pending()} onPress={configure} />
+            <Tool name="更改 Agent 模型" icon="settings" disabled={pending() || choosing()} onPress={configure} />
           </If>
           <If when={!publishing()}>
             <Tool name={recent() ? "新建任务" : "任务记录"} label={recent() ? "新建任务" : "任务记录"}
-              icon={recent() ? "plus" : "clock"} disabled={pending()} onPress={showTasks} />
+              icon={recent() ? "plus" : "clock"} disabled={pending() || choosing()} onPress={showTasks} />
           </If>
           <Tool icon="x" name="关闭 Agent" disabled={pending()} onPress={p.close} />
         </Toolbar>
@@ -289,23 +368,28 @@ export function ReaderAgent(p: {
       <Scroll ref={scroll} style={{ flex: 1 }}>
         <View style={{ padding: 18, gap: 16 }}>
           <If when={preparing()}>
-            <Timeline />
+            <If when={!study()} else={
+              <View style={{gap:6}}>
+                <Text style={{...title(),fontSize:20}}>从资料生成学习包</Text>
+                <Text style={small()}>把原文整理成交互图解、清单和自测。选文中有可比数字时，另生成图表。</Text>
+              </View>
+            }><Timeline /></If>
             <If when={!!p.returnToReader}>
               <Tool icon="book-open" label="回到原文继续选段" kind="subtle" onPress={() => p.returnToReader?.()} disabled={pending()} />
               <Text style={small()}>选好后点「返回 Agent」，再点「加入当前选文」。</Text>
             </If>
-            <AgentSources clips={clips()} onChange={(items) => { clips.set(items); notice.set(""); }}
-              book={book} docs={p.docs} capture={p.capture} disabled={pending()} />
+            <If when={!study()}>
+              <AgentSources clips={clips()} onChange={(items) => { clips.set(items); selection.set(undefined); notice.set(""); }}
+                book={book} docs={p.docs} capture={p.capture} disabled={pending()} />
+              <If when={clips().length>16}><Text style={{...small(),color:t.creamText}}>常规任务最多引用 16 段，请减少选段或选择交互学习包。</Text></If>
+            </If>
             <View style={{ gap: 9 }}>
               <Text style={{ ...title(), fontSize: 14 }}>想让 Agent 帮你做什么？</Text>
               <Toolbar accessibilityLabel="研读目标" style={{ ...rail, flexWrap: "wrap" }}>
                 <Each of={objectives} key={(item) => item.label}>
                   {(item) => <Tool label={item().label} icon={item().icon} kind="quiet"
-                    selected={diagram() ? item().value === diagramGoal : question() === item().value} disabled={pending()}
-                    onPress={() => {
-                      diagram.set(item().value === diagramGoal);
-                      question.set(item().value);
-                    }} />}
+                    selected={study() ? item().value===studyGoal : diagram() ? item().value === diagramGoal : question() === item().value}
+                    disabled={pending() || choosing()} onPress={() => chooseObjective(item().value)} />}
                 </Each>
               </Toolbar>
               <Input testID="agent-question" multiline maxLength={2000 - (diagram() ? diagramFormat.length : 0)} value={question()} readonly={pending()}
@@ -320,7 +404,13 @@ export function ReaderAgent(p: {
                 </View>
               </If>
             </View>
-            <If when={!p.model}>
+            <If when={study()}>
+              <StudyIntake current={p.seed.doc} docs={p.docs} clips={clips()} selection={selection()} disabled={pending()}
+                choosing={(value) => choosing.set(value)} apply={selectFiles} />
+              <AgentSources study clips={clips()} onChange={(items) => { clips.set(items); selection.set(undefined); notice.set(""); }}
+                book={book} docs={p.docs} capture={p.capture} disabled={pending() || choosing()} />
+            </If>
+            <If when={!p.model && !study()}>
               <View style={{ ...group(), backgroundColor: t.paperSubtle }}>
                 <Text style={title()}>连接模型后可启动 Agent</Text>
                 <Text style={small()}>在工作空间设置中保存模型名称、接口和密钥。每次任务都会先展示要发送的原文。</Text>
@@ -339,7 +429,7 @@ export function ReaderAgent(p: {
                   hoverStyle={{ backgroundColor: t.paperSubtle }} onPress={() => open(item())}>
                   <Icon name={item().state === "done" ? "circle-check" : "clock"} color={t.mistBlueText} />
                   <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={{ ...title(), fontSize: 14, numberOfLines: 2 }}>{item().prompt.split("\n\n用一行 # 总标题")[0]}</Text>
+                    <Text style={{ ...title(), fontSize: 14, numberOfLines: 2 }}>{(item().study_pack?"学习包 · ":"")+item().prompt.split("\n\n用一行 # 总标题")[0]}</Text>
                     <Text style={{ ...small(), ...tabularNums }}>{new Date(item().created*1000).toLocaleString()}</Text>
                   </View>
                   <Text style={small()}>{labels[item().state]}</Text>
@@ -365,6 +455,11 @@ export function ReaderAgent(p: {
             </If>
             <Text style={title()}>问题</Text>
             <Text style={{ fontSize: 15, lineHeight: 23, color: t.ink }}>{preview()?.payload.instruction}</Text>
+            <If when={study()}>
+              <Text style={small()}>最终复核仅返回结构化内容。生成的题目将按本册策略加入待审核或学习活动，笔记由你另行确认。</Text>
+              <Tool icon="file-text" label={showFormat()?"收起格式说明":"核对附加的生成要求"} kind="quiet" onPress={() => showFormat.set(!showFormat())} />
+              <If when={showFormat()}><Text style={small()}>{preview()?.study_roles?.join("\n\n")}</Text></If>
+            </If>
             <Each of={preview()?.payload.evidence.sources ?? []} key="index">
               {(s,i) => (
                 <View style={group()}>
@@ -375,7 +470,13 @@ export function ReaderAgent(p: {
               )}
             </Each>
           </If>
-          <If when={!!run() && !publishing()}>
+          <Each of={pack() ? [pack()!] : []} key={(item) => item.id}>
+            {(item) => (
+              <StudyPackView pack={item()} drafts={p.drafts} busy={pending()} act={act} update={(value) => { if (!closed) pack.set(value); }}
+                refresh={p.refresh} locate={locate} name={packName} />
+            )}
+          </Each>
+          <If when={!!run() && !publishing() && !pack()}>
             <Timeline run={run()} />
             <If when={!!board()} else={
               <Text style={{...title(),lineHeight:24}}>{(answer()?.question ?? run()?.prompt ?? "").split("\n\n用一行 # 总标题")[0]}</Text>
@@ -393,7 +494,9 @@ export function ReaderAgent(p: {
               <Text style={small()}>任务已停止，没有写入回答。已发送的请求无法撤回。</Text>
             </If>
             <If when={run()?.state === "failed"}>
-              <Text style={small()}>任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。</Text>
+              <Text style={small()}>{run()?.study_pack && run()?.steps.filter((s) => s.state==="done").length===4
+                ? "学习包未通过结构或原文校验，没有保存练习。可缩短选段或换模型后重新预览。"
+                : "任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。"}</Text>
               <If when={!!p.configure}><Tool label="检查模型配置" icon="settings" kind="quiet" onPress={configure} /></If>
             </If>
             <If when={!!answer()}>
@@ -451,8 +554,21 @@ export function ReaderAgent(p: {
               <Text style={{ ...small(), ...tabularNums, flex: 1 }}>{clips().length + " 段  ·  " + total() + " 字"}</Text>
               <Text style={{ ...small(), flexShrink: 1, numberOfLines: 1 }}>{p.model || "未配置模型"}</Text>
             </View>
-            <Tool icon="arrow-right" label="预览 Agent 任务" kind="solid" testID="agent-preview" onPress={inspect}
-              disabled={!p.model || !clips().length || !question().trim() || pending()} />
+            <If when={study()}>
+              <Text style={small()}>{choosing() ? "先点「按问题选取原文」应用新范围，或取消本次选择。" :
+                p.model ? "Agent 最多请求模型 4 次，预览后再确认。本地摘录只用原句和表格。" :
+                "连接模型可用 Agent 生成。也可以先试本地摘录，资料留在本机。"}</Text>
+            </If>
+            <View style={{ ...rail, flexWrap:"wrap", gap:7 }}>
+              <If when={study()}>
+                <Tool icon="file-text" label="本地摘录" kind="quiet" disabled={pending() || choosing() || !clips().length || tooMany()} onPress={local} />
+                <If when={!p.model && !!p.configure}><Tool label="设置模型" kind="brand" icon="settings" grow onPress={configure} disabled={pending() || choosing()} /></If>
+              </If>
+              <If when={!study() || !!p.model}>
+                <Tool icon="arrow-right" label="预览 Agent 任务" kind="solid" testID="agent-preview" grow onPress={inspect}
+                  disabled={!p.model || choosing() || !clips().length || !question().trim() || pending() || tooMany()} />
+              </If>
+            </View>
           </If>
           <If when={!!preview()}>
             <If when={expired()}><Text style={{ ...small(), color: t.creamText }}>本次预览已过期，请返回修改后重新预览。</Text></If>
@@ -467,7 +583,15 @@ export function ReaderAgent(p: {
               </If>
             </View>
           </If>
-          <If when={!!run() && !publishing()}>
+          <If when={!!pack()}>
+            <View style={{...rail,gap:7,flexWrap:"wrap"}}>
+              <Tool icon="rotate-ccw" name="刷新学习包" disabled={pending()}
+                onPress={() => act(async () => { pack.set(await api.study.get(book,pack()!.id)); await p.refresh(); })} />
+              <Tool icon="sparkles" label="再次生成" kind="subtle" disabled={pending()} onPress={reuse} />
+              <Tool icon="notebook-text" label="保存到笔记" kind="solid" testID="pack-save" grow disabled={pending()} onPress={() => p.savePack(pack()!)} />
+            </View>
+          </If>
+          <If when={!!run() && !publishing() && !pack()}>
             <If when={!!answer() && !!writingSource() && (answer()?.sources.length ?? 0) > 1}>
               <Text style={{ ...small(), numberOfLines: 2 }}>
                 {"写笔记将引用来源 " + (writingIndex()+1) + " · " + writingSource()?.label +

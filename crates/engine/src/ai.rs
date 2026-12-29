@@ -66,6 +66,8 @@ pub enum Task {
         digest: String,
         #[serde(default)]
         review: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        study_pack: bool,
     },
     Lesson,
     Study,
@@ -86,6 +88,9 @@ impl Engine {
     pub fn enqueue(&mut self, job: &Job) -> Result<Value> {
         if !job.allow_cloud || job.model.trim().is_empty() {
             return Err("select a model and authorize the job".into());
+        }
+        if job.is_study_pack() && !job.is_reader_agent() {
+            return Err("study packs require a reviewed preview".into());
         }
         let d = document(&self.db, job.source, None)?;
         if let Task::Guide { source } = &job.task {
@@ -281,13 +286,21 @@ impl Engine {
         F: Fn(Chat) -> Fut,
         Fut: std::future::Future<Output = Result<String>>,
     {
-        let context = json!({"instruction":job.prompt,"evidence":evidence});
+        let context = job.dialogue_payload(evidence);
         let invoke = |instruction: &'static str, payload: Value| async {
             let payload = payload;
             dispatch(&self.db, &job, lease, d.book, instruction, &payload, &send).await
         };
         let response = if matches!(&job.task, Task::Dialogue { review: true, .. }) {
-            orchestrator::review(&self.db, job.request, lease, context, invoke).await?
+            orchestrator::review(
+                &self.db,
+                job.request,
+                lease,
+                context,
+                job.is_study_pack(),
+                invoke,
+            )
+            .await?
         } else {
             invoke(ANSWER, context).await?
         };
@@ -367,6 +380,26 @@ impl Engine {
                 result["follow_up"] = json!(child);
                 (result, "lesson")
             }
+            Task::Dialogue {
+                context,
+                digest,
+                review: true,
+                study_pack: true,
+            } if job.approval.is_some() => (
+                study::model::commit(
+                    &tx,
+                    id,
+                    d.book,
+                    &context.sources,
+                    digest,
+                    job.prompt,
+                    &response,
+                )?,
+                "study_pack",
+            ),
+            Task::Dialogue {
+                study_pack: true, ..
+            } => return Err("missing study review".into()),
             Task::Tutor | Task::Dialogue { .. } => (
                 write::apply(
                     &tx,
@@ -742,6 +775,7 @@ mod tests {
                 context,
                 digest: preview["digest"].as_str().unwrap().to_string(),
                 review: true,
+                study_pack: false,
             },
             ..job(true)
         };

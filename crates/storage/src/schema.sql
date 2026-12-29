@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY,activity TEXT,body TEXT
 CREATE INDEX IF NOT EXISTS responses_by_activity ON responses(activity,id,created,correct);
 CREATE TABLE IF NOT EXISTS skills_log(id TEXT PRIMARY KEY,book TEXT,topic TEXT,correct INTEGER,created INTEGER);
 CREATE TABLE IF NOT EXISTS activity_drafts(id TEXT PRIMARY KEY,book TEXT,data TEXT,state TEXT);
+-- The Chat stays readable as Markdown. Its interactive projection has no
+-- answer keys. Only the checklist changes after generation.
+CREATE TABLE IF NOT EXISTS study_packs(
+ id TEXT PRIMARY KEY REFERENCES heads(id), book TEXT NOT NULL, data TEXT NOT NULL,
+ evidence_digest TEXT NOT NULL, checked TEXT NOT NULL DEFAULT '[]', revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS study_questions(
+ id TEXT PRIMARY KEY, pack TEXT NOT NULL REFERENCES study_packs(id)
+);
 CREATE INDEX IF NOT EXISTS skills_time ON skills_log(created);
 -- Keep causal IDs, never prior memory values. Empty name denotes workspace or book settings.
 CREATE TABLE IF NOT EXISTS preference_changes(scope TEXT,name TEXT,request TEXT,PRIMARY KEY(scope,name,request));

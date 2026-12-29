@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Real import, local selection, loopback four-role review and persistent study pack."""
+import http.client
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+from test_office_reader import upload
+from test_pdf_citation import make_pdf
+from test_reader_agent import model_server
+from test_workbench_layout import CLIENT, HOST, PORT, credentials, expect, fresh, profile, workbench
+
+
+def documents(book, h, root):
+    doc = upload(book, "notes.docx", h, {
+        "word/document.xml": "<document><body>" +
+        "".join(f"<p><r><t>主题 {i} 的摘要</t></r></p>" for i in range(30)) +
+        "<p><r><t>抽样误差与样本量有关。</t></r></p></body></document>",
+    })
+    ppt = upload(book, "lesson.pptx", h, {
+        "ppt/slides/slide1.xml": "<sld><p><t>导入</t></p></sld>",
+        "ppt/slides/slide2.xml": "<sld><p><t>对照试验需要控制变量。</t></p></sld>",
+    })
+    xls = upload(book, "observations.xlsx", h, {
+        "xl/workbook.xml": '<workbook xmlns:r="r"><sheets><sheet name="目录" r:id="s1"/>'
+                           '<sheet name="实验班" r:id="s2"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="s1" Target="worksheets/sheet1.xml"/>'
+                                      '<Relationship Id="s2" Target="worksheets/sheet2.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": '<worksheet><row><c r="A1"><v>目录</v></c></row></worksheet>',
+        "xl/worksheets/sheet2.xml": '<worksheet><sheetData>' +
+        "".join(f'<row><c r="A{i}"><v>{a}</v></c><c r="B{i}"><v>{b}</v></c></row>'
+                for i, (a, b) in enumerate([("小组", "人数"), ("甲组", 37), ("乙组", 61)], 1)) +
+        '</sheetData></worksheet>',
+    })
+    path = root / "paper.pdf"
+    make_pdf(path)
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
+    try:
+        conn.request("POST", f"/ui/import/{book}/paper.pdf", path.read_bytes(),
+                     {**h, "Content-Type": "application/octet-stream"})
+        data = json.loads(conn.getresponse().read())
+        assert data["indexed"], data
+        return [doc, ppt, xls, data["id"]]
+    finally:
+        conn.close()
+
+
+def review(request):
+    """Derive all citations from the actual request. Includes later pages and sheets."""
+    rows = request["evidence"]["sources"]
+
+    def number(suffix):
+        return max(i for i, row in enumerate(rows, 1) if row["title"].endswith(suffix))
+
+    def point(label, suffix):
+        n = number(suffix)
+        row = rows[n - 1]
+        return dict(label=label, source=n, quote=row["text"], detail="依据 " + row["title"])
+
+    chart = [dict(label=row.split("=")[1].split("\t")[0], source=number("xlsx"), quote=row.strip(),
+                  number=row.split("=")[-1].strip())
+             for row in rows[number("xlsx") - 1]["text"].splitlines()[1:]]
+    pack = dict(title="实验小组与抽样", summary="取自本次研究资料。", layout="map",
+                points=[point("抽样", "docx"), point("控制变量", "pptx"), point("组别", "xlsx"),
+                        point("标准误", "pdf")],
+                chart=dict(title="参与人数", unit="", items=chart),
+                checklist=[dict(point=1, task="复述抽样误差与样本量的关系"),
+                           dict(point=2, task="核对 [变量](#gewu-reading-forged)")],
+                questions=[dict(point=3, prompt="甲组人数是多少？", choices=["61", "37", "98"], answer=1,
+                                explanation="实验班 B2 是 37。"),
+                           dict(point=2, prompt="对照试验需要什么？", choices=["控制变量", "改变全部条件"],
+                                answer=0, explanation="参见第二张幻灯片。")])
+    goal = request["instruction"].splitlines()[0]
+    if goal == "sheet column":
+        pack["chart"] = dict(source=number("xlsx"), column="B")
+        for p in pack["points"]:
+            del p["quote"]
+    elif goal == "bad data":
+        chart[0]["number"] = "7"
+    elif goal == "bad source":
+        pack["points"][0]["source"] = 999
+    elif goal == "bad quote":
+        pack["points"][0]["quote"] = "不存在的原文"
+    elif goal == "bad quiz":
+        pack["questions"][0]["answer"] = 8
+    return "```json\n" + json.dumps(pack, ensure_ascii=False) + "\n```"
+
+
+def verify(binary, root):
+    db, env = root / "pack.sqlite", profile(root / "profile")
+    book = fresh()
+    with model_server() as (server, calls, _), workbench(binary, db, env) as session:
+        server.review = review
+        h = credentials(session)
+        expect("ai-config", dict(op="save", provider="openai", model="fixture",
+                                 base_url=f"http://{HOST}:{server.server_port}/v1"), h)
+
+        def run(status=200, **command):
+            return expect("run", dict(request=fresh(), command=command), h, status)
+
+        def apply(**change):
+            return run(op="apply", change=change)
+
+        apply(op="create", book=book, id=book, title="测试", content=dict(kind="book"))
+        ids = documents(book, h, root)
+        secret = fresh()
+        apply(op="create", book=book, id=secret, title="private", content=dict(kind="note", text="unsent"))
+        query = dict(op="study_sources", book=book, documents=[dict(id=i, rev=1) for i in ids])
+        expect("query", query, CLIENT, 412)
+        expect("query", dict(query, book=fresh()), h, 409)
+        selected = query["documents"]
+        for invalid in [[selected[0]] * 2, [dict(id=ids[2], rev=2)], selected * 5]:
+            expect("query", dict(query, documents=invalid), h, 409)
+        expect("query", dict(query, limit=3), h, 409)
+        expect("query", dict(query, limit=65), h, 409)
+        selection = expect("query", query, h)
+        sources = selection["sources"]
+        assert [v["included"] for v in selection["coverage"]] == [31, 2, 2, 2], selection
+        assert len(sources) == 37 and not calls
+        assert "抽样误差" in sources[30]["quote"] and "对照试验" in sources[32]["quote"]
+        assert "乙组" in sources[34]["quote"] and "sample size" in sources[36]["quote"]
+        assert len(expect("query", dict(query, limit=16), h)["sources"]) <= 16
+        reduced = expect("query", dict(query, limit=4, focus="抽样误差"), h)
+        assert reduced["sources"][0]["part"] == 30
+        body = dict(book=book, context=dict(sources=sources), prompt="基于四份资料对比小组", study_pack=True)
+        expect("preview", body, h, 409)
+        expect("agent-preview", dict(body, study_pack=False), h, 409)
+        # Dedicated providers must never receive a key originally saved
+        # under a custom endpoint, or permit endpoint replacement.
+        sn = dict(op="save", provider="sensenova", model="sensenova-6.8-flash-lite")
+        expect("ai-config", dict(sn, base_url="https://example.org/v1"), h, 409)
+        status = expect("ai-config", sn, h)
+        shown = expect("agent-preview", body, h)
+        assert shown["endpoint"] == status["endpoint"] == "https://token.sensenova.cn/v1/chat/completions"
+        assert shown["ready"] == status["has_key"] and "api_key" not in str(shown)
+        expect("ai-config", dict(op="save", provider="openai", model="fixture",
+                                 base_url=f"http://{HOST}:{server.server_port}/v1"), h)
+        expect("agent-start", dict(request=shown["request"], allow_cloud=True), h, 409)
+        assert not calls
+
+        def generate(goal, state="done"):
+            start = len(calls)
+            shown = expect("agent-preview", dict(body, prompt=goal), h)
+            assert "checklist" in shown["study_roles"][-1] and "checklist" not in shown["study_roles"][0]
+            assert shown["payload"]["instruction"] == goal and len(calls) == start
+            n = len(body["context"]["sources"])
+            assert [s["n"] for s in shown["payload"]["evidence"]["sources"]] == list(range(1, n + 1))
+            job = shown["request"]
+            confirm = dict(request=job, allow_cloud=True)
+            expect("agent-start", dict(confirm, study_pack=False), h, 409)
+            expect("agent-start", confirm, h)
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                status = expect("agent-status", dict(book=book, request=job), h)
+                if status["state"] not in ("queued", "running"):
+                    break
+                time.sleep(.05)
+            assert status["state"] == state and status["study_pack"], status
+            assert len(calls) == start + 4 and calls[-1][1]["request"] == shown["payload"]
+            assert "unsent" not in str(calls)
+            return dict(op="study_pack", book=book, id=job)
+
+        for bad in ["bad quote", "bad source", "bad quiz"]:
+            rejected = generate(bad, "failed")
+            expect("query", rejected, h, 409)
+            expect("query", dict(op="get", id=rejected["id"]), h, 409)
+        assert expect("query", dict(op="drafts", book=book), h) == []
+        result = generate(body["prompt"])
+        uid = result["id"]
+        expect("query", result, CLIENT, 412)
+        expect("query", dict(result, book=fresh()), h, 409)
+        pack = expect("query", result, h)
+        assert not pack["local"] and pack["chart"]["items"][1]["number"] == "61"
+        assert [p["source"] for p in pack["points"]] == [31, 33, 35, 37]
+        chat = expect("query", dict(op="get", id=uid), h)
+        assert chat["study_pack"] and "实验班 B2" not in str(chat)
+        assert all(q["state"] == "pending" and "answer" not in q for q in pack["questions"])
+        first, second = [q["id"] for q in pack["questions"]]
+        run(409, op="submit", activity=first, reply=[1])
+        run(op="review_activity", draft=first, approve=True)
+        run(op="review_activity", draft=second, approve=False)
+        assert not run(op="submit", activity=first, reply=[0])["correct"]
+        assert run(op="submit", activity=first, reply=[1])["correct"]
+        change = dict(op="set_study_checks", book=book, id=uid, revision=1, checked=[1])
+        run(409, **dict(change, checked=[2]))
+        assert run(**change)["revision"] == 2
+        run(409, **change)
+        pack = expect("query", result, h)
+        assert pack["checked"] == [1] and pack["questions"][0]["last"]["picked"] == [1]
+        assert pack["questions"][1]["state"] == "rejected"
+        note = fresh()
+        plan = dict(book=book, title="复习提纲", memo="本周计划", include_quote=False,
+                    pack=dict(id=uid, revision=2, answers=True))
+        preview = dict(op="reading_note_preview", request=note, plan=plan)
+        proof = expect("query", preview, h)
+        md = proof["markdown"]
+        assert "实验班 B2 是 37" in md and "对照试验需要什么" not in md
+        assert md.count("](#gewu-reading-") == 4 and "- [x] 核对" in md and "实验班" in md
+        assert "| 乙组 | 61 |" in md and "](#gewu-study-" in md
+        commit = dict(request=note, command=dict(op="save_reading_note", plan=plan,
+                                                approval_digest=proof["approval_digest"]))
+        changed = dict(plan, pack=dict(id=uid, revision=2, answers=False))
+        assert "实验班 B2" not in expect("query", dict(preview, plan=changed), h)["markdown"]
+        expect("run", dict(commit, command=dict(commit["command"], plan=changed)), h, 409)
+        saved = expect("run", commit, h)
+        assert saved["id"] == note and expect("run", commit, h) == saved
+        links = dict(op="reading_note_links", note=note, book=book, rev=1)
+        refs = expect("query", links, h)
+        assert [r["id"] for r in refs] == ids and all(r["pack"] == uid for r in refs)
+        for i, ref in enumerate(refs, 1):
+            source = dict(op="reading_note_source", book=book, note=note, request=note, index=i)
+            assert expect("query", source, h) == sources[pack["points"][i - 1]["source"] - 1]
+        reopen = dict(op="reading_note_pack", book=book, note=note, request=note)
+        copy = fresh()
+        apply(op="create", id=copy, book=book, title="copy", content=dict(kind="note", text=md))
+        expect("query", dict(reopen, note=copy), h, 409)
+        assert expect("query", dict(links, note=copy), h) == []
+        append = fresh()
+        plan["target"] = dict(id=note, rev=1)
+        shown = expect("query", dict(preview, request=append), h)
+        change_plan = dict(commit["command"], plan=plan, approval_digest=shown["approval_digest"])
+        assert expect("run", dict(request=append, command=change_plan), h)["rev"] == 2
+        assert len(expect("query", dict(links, rev=2), h)) == 8
+        omitted = expect("query", generate("bad data"), h)
+        assert omitted["chart_omitted"] and not omitted["chart"] and len(omitted["points"]) == 4
+        # Even an uncited source must remain immutable. The AI references
+        # four files but the approved context also included a fifth note.
+        extra = fresh()
+        apply(op="create", id=extra, book=book, title="预习", content=dict(kind="note", text="对照原文"))
+        body["context"]["sources"] = sources + [dict(id=extra, rev=1, part=0, quote="对照原文")]
+        selected = expect("query", generate("sheet column"), h)
+        assert selected["points"][0]["quote"] == sources[30]["quote"]
+        assert [b["number"] for b in selected["chart"]["items"]] == ["37", "61"]
+        snapshot = dict(plan, target=dict(id=extra, rev=1), pack=dict(id=selected["id"], revision=1, answers=False))
+        expect("query", dict(preview, request=fresh(), plan=snapshot), h, 409)
+        count = len(calls)
+        local = run(op="create_study_pack", book=book, sources=sources)
+        offline = expect("query", dict(result, id=local["id"]), h)
+        assert offline["local"] and offline["questions"] and len(calls) == count
+        assert offline["chart"]["items"][0]["number"] == "37"
+    with workbench(binary, db, env) as session:
+        h = credentials(session)
+        assert expect("query", reopen, h)["id"] == uid
+        assert expect("query", result, h) == pack
+        items = expect("snapshot", dict(book=book), h)["items"]
+        assert next(d for d in items if d["id"] == uid)["study_pack"]
+        apply(op="archive", id=ids[0], rev=1, archived=True)
+        expect("query", result, h, 409)
+        run(409, op="submit", activity=first, reply=[1])
+        expect("query", dict(preview, request=fresh()), h, 409)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        verify(Path(sys.argv[1]).resolve(), Path(tmp))
+    print("PASS: four real document formats, reviewed study packs, charts, quizzes, notes and restart")

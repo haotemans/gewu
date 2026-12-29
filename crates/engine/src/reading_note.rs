@@ -12,7 +12,18 @@ pub struct NoteTarget {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PackSnapshot {
+    id: Uuid,
+    revision: i64,
+    #[serde(default)]
+    answers: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadingNote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pack: Option<PackSnapshot>,
     book: Uuid,
     source: Option<Selection>,
     target: Option<NoteTarget>,
@@ -42,6 +53,7 @@ struct Prepared {
     title: String,
     markdown: String,
     pin: Option<Pin>,
+    pins: Vec<Pin>,
     target: Option<(NoteTarget, String)>,
     approval: String,
 }
@@ -66,6 +78,27 @@ fn anchor(request: Uuid) -> String {
     format!("{ANCHOR}{request})")
 }
 
+fn pack_link(request: Uuid) -> String {
+    format!("[打开交互学习包](#gewu-study-{request})")
+}
+
+fn pin_excerpt(db: &Connection, book: Uuid, source: &Selection) -> Result<(Document, Pin)> {
+    let (doc, text) = guide::excerpt(db, book, source)?;
+    let body = gewu_context::passage(db, &doc, source.part)?;
+    let start = body.find(text).ok_or("excerpt changed")?;
+    Ok((
+        doc,
+        Pin {
+            id: source.id,
+            rev: source.rev,
+            part: source.part,
+            part_digest: digest(body.as_bytes()),
+            start,
+            end: start + text.len(),
+        },
+    ))
+}
+
 fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepared> {
     active_book(db, plan.book)?;
     if plan.memo.chars().count() > 32000
@@ -84,18 +117,46 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
         sections.push(plan.memo.clone());
     }
     let mut pin = None;
-    if let Some(source) = &plan.source {
-        let (doc, text) = guide::excerpt(db, plan.book, source)?;
-        let body = gewu_context::passage(db, &doc, source.part)?;
-        let start = body.find(text).ok_or("excerpt changed")?;
-        pin = Some(Pin {
-            id: source.id,
-            rev: source.rev,
-            part: source.part,
-            part_digest: digest(body.as_bytes()),
-            start,
-            end: start + text.len(),
-        });
+    let mut pins = vec![];
+    if let Some(pack) = &plan.pack {
+        if plan.source.is_some()
+            || plan.guide.is_some()
+            || plan.include_quote
+            || !plan.points.is_empty()
+        {
+            return Err("choose a study pack or an excerpt".into());
+        }
+        let (text, sources) = study::snapshot(
+            db,
+            plan.book,
+            pack.id,
+            pack.revision,
+            pack.answers,
+            plan.target.as_ref().map(|t| t.id),
+        )?;
+        sections.push(pack_link(request));
+        sections.push(text);
+        let mut links = String::from("### 资料来源\n");
+        for (i, source) in sources {
+            let (doc, pin) = pin_excerpt(db, plan.book, &source)?;
+            let label = if matches!(doc.content, Content::File { .. }) {
+                format!(" · {}", literal(&guide::part_name(db, &doc, &source)?))
+            } else {
+                String::new()
+            };
+            pins.push(pin);
+            links.push_str(&format!(
+                "\n- 来源 {i}　{}{label} · 版本 {}　{ANCHOR}{request}-{})",
+                literal(&doc.title),
+                doc.rev,
+                pins.len()
+            ));
+        }
+        sections.push(links);
+    } else if let Some(source) = &plan.source {
+        let (doc, verified) = pin_excerpt(db, plan.book, source)?;
+        let text = source.quote.as_deref().ok_or("missing excerpt")?;
+        pin = Some(verified);
         if plan.include_quote {
             sections.push(
                 text.lines()
@@ -152,6 +213,7 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
                 || doc.archived
                 || doc.rev != target.rev
                 || plan.source.as_ref().is_some_and(|s| s.id == doc.id)
+                || pins.iter().any(|p| p.id == doc.id)
             {
                 return Err("target note changed".into());
             }
@@ -171,14 +233,21 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
         }
     };
     let markdown = sections.join("\n\n");
-    let approval = digest(&serde_json::to_vec(&(
-        request, plan, &title, &markdown, &pin,
-    ))?);
+    let approval = if pins.is_empty() {
+        digest(&serde_json::to_vec(&(
+            request, plan, &title, &markdown, &pin,
+        ))?)
+    } else {
+        digest(&serde_json::to_vec(&(
+            request, plan, &title, &markdown, &pins,
+        ))?)
+    };
     Ok(Prepared {
         title,
         markdown,
         target,
         pin,
+        pins,
         approval,
     })
 }
@@ -220,6 +289,10 @@ pub(super) fn save(
     };
     let mut result = write::apply(db, request, change)?;
     result["pin"] = json!(p.pin);
+    if let Some(pack) = plan.pack {
+        result["pack"] = json!(pack.id);
+        result["pins"] = json!(p.pins);
+    }
     Ok(result)
 }
 
@@ -239,11 +312,10 @@ pub(super) fn links(db: &Connection, book: Uuid, note: Uuid, rev: i64) -> Result
     let mut positions = std::collections::HashMap::new();
     for (pos, _) in text.match_indices(ANCHOR) {
         let start = pos + ANCHOR.len();
-        if let Some(id) = text
-            .get(start..start + 37)
-            .and_then(|s| s.strip_suffix(')'))
+        if let Some(n) = text[start..].bytes().take(40).position(|b| b == b')')
+            && (36..=39).contains(&n)
         {
-            positions.entry(id).or_insert(pos);
+            positions.entry(&text[start..start + n]).or_insert(pos);
         }
     }
     let mut result = Vec::new();
@@ -251,7 +323,7 @@ pub(super) fn links(db: &Connection, book: Uuid, note: Uuid, rev: i64) -> Result
         // versions is keyed by (id, rev), events has a unique request index.
         // A pasted link from a different note cannot introduce a new source.
         let mut stmt = tx.prepare(
-            "SELECT e.request,json_extract(e.result,'$.pin')
+            "SELECT e.request,json_extract(e.result,'$.pin'),json_extract(e.result,'$.pins'),json_extract(e.result,'$.pack')
              FROM versions v JOIN events e ON e.request=v.request
              WHERE v.id=?1 AND e.actor='reading_note'
                AND json_extract(e.result,'$.id')=?1 AND json_extract(e.result,'$.book')=?2",
@@ -259,6 +331,22 @@ pub(super) fn links(db: &Connection, book: Uuid, note: Uuid, rev: i64) -> Result
         let mut rows = stmt.query(params![note.to_string(), book.to_string()])?;
         while let Some(row) = rows.next()? {
             let request: String = row.get(0)?;
+            if let Some(raw) = row.get::<_, Option<String>>(2)? {
+                let pins: Vec<Pin> = serde_json::from_str(&raw)?;
+                let pack = row.get::<_, String>(3)?;
+                let linked = text.contains(&pack_link(request.parse()?));
+                for (i, pin) in pins.iter().enumerate() {
+                    let token = format!("{request}-{}", i + 1);
+                    if let Some(&pos) = positions.get(token.as_str()) {
+                        let mut value =
+                            json!({"request":token,"id":pin.id,"rev":pin.rev,"part":pin.part});
+                        if linked {
+                            value["pack"] = json!(pack);
+                        }
+                        result.push((pos, value));
+                    }
+                }
+            }
             if let Some(&pos) = positions.get(request.as_str())
                 && let Some(raw) = row.get::<_, Option<String>>(1)?
             {
@@ -279,20 +367,34 @@ pub(super) fn links(db: &Connection, book: Uuid, note: Uuid, rev: i64) -> Result
     ))
 }
 
-pub(super) fn resolve(db: &Connection, book: Uuid, note: Uuid, request: Uuid) -> Result<Value> {
+pub(super) fn resolve(
+    db: &Connection,
+    book: Uuid,
+    note: Uuid,
+    request: Uuid,
+    index: Option<usize>,
+) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
     active_book(&tx, book)?;
     let d = document(&tx, note, None)?;
     let Content::Note { text } = d.content else {
         return Err("expected note".into());
     };
-    if d.book != book || d.archived || !text.contains(&anchor(request)) {
+    let link = index.map_or_else(|| anchor(request), |i| format!("{ANCHOR}{request}-{i})"));
+    if d.book != book || d.archived || !text.contains(&link) {
         return Err("unavailable note or link".into());
     }
     let result: String = tx.query_row(
         "SELECT result FROM events WHERE request=? AND actor='reading_note' AND json_extract(result,'$.id')=? AND json_extract(result,'$.book')=?",
         params![request.to_string(),note.to_string(),book.to_string()], |r| r.get(0))?;
-    let pin: Pin = serde_json::from_value(serde_json::from_str::<Value>(&result)?["pin"].take())?;
+    let mut receipt: Value = serde_json::from_str(&result)?;
+    let pin: Pin = serde_json::from_value(match index {
+        Some(i) => receipt["pins"]
+            .get_mut(i.checked_sub(1).ok_or("unknown pin")?)
+            .ok_or("unknown pin")?
+            .take(),
+        None => receipt["pin"].take(),
+    })?;
     let source = document(&tx, pin.id, None)?;
     if source.book != book || source.archived || source.rev != pin.rev {
         return Err("reading source changed".into());
@@ -306,4 +408,23 @@ pub(super) fn resolve(db: &Connection, book: Uuid, note: Uuid, request: Uuid) ->
         .ok_or("invalid reading range")?;
     tx.commit()?;
     Ok(json!({"id":pin.id,"rev":pin.rev,"part":pin.part,"quote":quote}))
+}
+
+pub(super) fn pack(db: &Connection, book: Uuid, note: Uuid, request: Uuid) -> Result<Value> {
+    let tx = db.unchecked_transaction()?;
+    active_book(&tx, book)?;
+    let d = document(&tx, note, None)?;
+    if d.book != book
+        || d.archived
+        || !matches!(d.content,Content::Note{text} if text.contains(&pack_link(request)))
+    {
+        return Err("unavailable study link".into());
+    }
+    let id=tx.query_row(
+        "SELECT json_extract(e.result,'$.pack') FROM events e JOIN versions v ON v.request=e.request
+         WHERE e.request=?1 AND e.actor='reading_note' AND v.id=?2
+            AND json_extract(e.result,'$.id')=?2 AND json_extract(e.result,'$.book')=?3",
+        params![request.to_string(),note.to_string(),book.to_string()],|r|r.get::<_,String>(0))?;
+    tx.commit()?;
+    Ok(json!({"id":id}))
 }

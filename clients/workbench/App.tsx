@@ -24,7 +24,8 @@ import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePan
 import { ActivityRow, FileBadge, StudioTabs, StudioTool, formatOf } from "./LibraryControls";
 import { Meter, Modes, Tool, hint, rail, toolFocus } from "./ReaderControls";
 import { ReaderAgent } from "./ReaderAgent";
-import { excerpt as agentClip, passages as agentPassages, type AgentSeed, type Clip } from "./AgentSources";
+import { passages as agentPassages, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
+import { StudyShelf } from "./StudyShelf";
 import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
 import { ReadingNotes, type WritingSeed } from "./ReadingNotes";
 import { noteSources, NoteSources } from "./NoteSources";
@@ -53,6 +54,8 @@ import {
   type Recovery,
   type ResearchReceipt,
   type ResearchSourcePin,
+  type StudyPack,
+  type StudySelection,
   type Doc,
   type NoteVersion,
   type Activity,
@@ -147,7 +150,7 @@ function App() {
     focusQuote = signal("");
   let selectedText = "", selectionIssue = "";
   const settingsAgent = signal<AgentSeed | undefined>(undefined);
-  const providers = { deepseek: "DeepSeek", openai: "OpenAI / 兼容", gemini: "Gemini" } as const;
+  const providers = { deepseek: "DeepSeek", openai: "OpenAI / 兼容", gemini: "Gemini", sensenova: "商汤日日新" } as const;
   const aiProvider = signal<AiConfig["provider"]>("deepseek"),
     aiModel = signal(""),
     aiBaseUrl = signal(""),
@@ -169,7 +172,7 @@ function App() {
       aiKeyInput.set("");
       aiNotice.set("");
       aiBaseUrl.set(stored?.base_url ?? "");
-      aiModel.set(stored?.model ?? "");
+      aiModel.set(stored?.model ?? (id === "sensenova" ? "sensenova-6.8-flash-lite" : ""));
       aiEndpoint.set(stored?.endpoint ?? "");
       aiHasKey.set(!!stored?.has_key);
       aiKeySource.set(stored?.key_source ?? "none");
@@ -511,7 +514,7 @@ function App() {
       batch(() => {
         mode.set("阅读");
         settingsAgent.set(undefined);
-        agent.set({ ...resume, clips, warning: clips.length === resume.clips.length ? resume.warning : "已移除版本发生变化的资料，请重新选取。" });
+        agent.set({ ...resume, clips, selection: clips.length === resume.clips.length ? resume.selection : undefined, warning: clips.length === resume.clips.length ? resume.warning : "已移除版本发生变化的资料，请重新选取。" });
       });
       return;
     }
@@ -1253,7 +1256,16 @@ function App() {
     edited(updated);
   }
   function followLink(url: string) {
-    const request = /^#gewu-reading-([a-f0-9-]{36})$/i.exec(url)?.[1];
+    const saved = /^#gewu-study-([a-f0-9-]{36})$/i.exec(url)?.[1];
+    if (saved && note() && scope()) {
+      if (!leave()) return;
+      void safe(async () => {
+        const pack = await api.readingNotePack(scope()!,note()!.id,saved);
+        await reopenPack(pack.id);
+      });
+      return;
+    }
+    const request = /^#gewu-reading-([a-f0-9-]{36}(?:-[1-9][0-9]?)?)$/i.exec(url)?.[1];
     if (request && note() && scope()) {
       if (!leave()) return;
       void safe(async () => {
@@ -2130,6 +2142,10 @@ function App() {
     revealContent();
     void safe(async () => {
       const v = await api.get(d.id);
+      if (v.study_pack) {
+        await reopenPack(v.id);
+        return;
+      }
       if (v.reading_guide) {
         await reopenGuide(v.id);
         return;
@@ -2166,6 +2182,15 @@ function App() {
   const visualDoneCount = () =>
     defaultVisualExperiments.filter((ex) => !!visualUnderstood()[ex.id]).length;
   const completionPct = () => Math.round(100 * doneActivities() / Math.max(1,activities().length));
+  const packs = computed(() => threads().filter((d) => d.study_pack && d.book===scope()));
+  const savedPacks = computed(() => {
+    const ids=new Set<string>();
+    return noteLinks.rows().flatMap((link) => {
+      if (!link.pack || ids.has(link.pack)) return [];
+      ids.add(link.pack);
+      return [{ id:link.pack, request:link.request.slice(0,36), title:packs().find((d) => d.id===link.pack)?.title }];
+    });
+  });
   const studioFilteredActivities = () => {
     const f = studioFilter();
     if (f === "all") return activities();
@@ -2270,7 +2295,25 @@ function App() {
     });
     if (config().ai_config) void loadAiSettings();
   }
-  function beginAgent(fromComposer = false, fromPaper = false) {
+  async function reopenPack(id: string) {
+    const book = scope();
+    if (!book || archived()) return;
+    const value = await api.study.get(book,id);
+    const clips = await sourceClips(docs(),value.sources);
+    const first = clips[value.points[0].source-1];
+    if (!first || scope()!==book || !await openPart(first.doc,first.source.part))
+      throw Error("请检查学习包的原文是否仍在本册。");
+    revealContent();
+    highlightPart(value.points[0].quote);
+    agent.set({key:crypto.randomUUID(),doc:first.doc,clips,goal:"",study:true,pack:value});
+    guidePaused.set(false);
+  }
+  function writePack(pack: StudyPack) {
+    const current=agent();
+    if (!current || !leave() || pack.book!==scope()) return;
+    writing.set({doc:current.doc,label:pack.title,pack});
+  }
+  function beginAgent(fromComposer = false, fromPaper = false, study = false) {
     if (!leave()) return;
     if (agent()) {
       guidePaused.set(false);
@@ -2278,21 +2321,30 @@ function App() {
     }
     const book = scope();
     const current = fromPaper ? pinned() : note();
-    const items = fromComposer ? selected() : current ? [current] : [];
+    const available = docs().filter((d) => d.book===book && (d.kind==="file" || d.kind==="note"));
+    const items = fromComposer ? (selected().length ? selected() : study ? available.slice(0,1) : []) : current ? [current] : [];
     if (!book || !items.length || archived()) return;
+    const goal=fromComposer ? question().trim().slice(0,2000) : "";
     void safe(async () => {
-      const clips: Clip[] = [];
+      let clips: Clip[] = [];
       let warning = "";
+      let selection: StudySelection | undefined;
       if (fromComposer) {
-        if (!await read({ ...items[0], exactRevision: true })) return;
-        rememberReader();
-        for (const d of items.slice(0,16)) {
-          const first = (await agentPassages(d)).find((v) => v.text.trim());
-          if (!first) continue;
-          const clip = agentClip(d,first);
-          if (Array.from(clip.source.quote).length <= excerptLimit) clips.push(clip);
+        // A document is a collection of addressable parts. Pick a bounded,
+        // reviewable set across all the selected files, including later pages.
+        if (selected().length>0 && items.length<=16) {
+          selection=await api.study.select(book,items,goal,study?64:16);
+          clips=await sourceClips(items,selection.sources);
+          if (!study && selection.coverage.some((s) => s.used<s.chars || !s.used))
+            warning="已在各份资料中选取部分原文。请核对选段，也可切换到交互学习包。";
+        } else if (items.length>16) {
+          warning="一次最多自动取材 16 份。请从本册选择要用的资料。";
+        } else {
+          warning="请先选择要用的资料或手动加入原文。";
         }
-        warning = "每份资料预选第一段可读原文，最多 16 份。篇幅过长或无文字的资料请手动选段。";
+        const initial=clips[0]?.doc ?? items[0];
+        if (!await read({ ...initial, exactRevision:true, initialPart:clips[0]?.source.part })) return;
+        rememberReader();
       } else {
         try { clips.push(await captureSource(items[0])); }
         catch (e) {
@@ -2301,9 +2353,10 @@ function App() {
         }
       }
       const opened = fromPaper ? pinned() : note();
-      if (!availableReader() || scope() !== book || opened?.id !== items[0].id || opened.rev !== items[0].rev) return;
+      const first=clips[0]?.doc ?? items[0];
+      if (!availableReader() || scope() !== book || opened?.id !== first.id || opened.rev !== first.rev) return;
       closeGuide();
-      agent.set({ key: crypto.randomUUID(), doc: opened, goal: fromComposer ? question().trim() : "", clips, warning });
+      agent.set({ key: crypto.randomUUID(), doc: opened, goal, clips, warning, selection, study });
     });
   }
   async function showAgentSource({ doc, source }: Clip) {
@@ -2357,7 +2410,7 @@ function App() {
   function openWrittenNote(doc: Doc) {
     const beside = width() >= 930 ? reviewablePaper() : undefined;
     void safe(async () => {
-      if (await read({ ...doc, exactRevision: true }, undefined, false, beside)) {
+      if (await read({ ...doc, exactRevision: true }, undefined, !!writing()?.pack, beside)) {
         writing.set(undefined);
         rememberReader();
       }
@@ -2463,6 +2516,8 @@ function App() {
     const actions: WorkspaceAction[] = [];
     if (!archived()) {
       if (availableReader() || (scope() && selected().length)) {
+        if (selected().length) actions.push({ id:"study-pack",label:"从已选资料生成交互学习包",icon:"sparkles",
+          keywords:["图解","题目","清单","图表","学习包"],run:() => beginAgent(true,false,true) });
         actions.push({ id: "agent", label: "Agent 研读", icon: "network", keywords: ["智能体","研读","分析"],
           shortcut: availableReader() ? "alt+a" : undefined, run: () => beginAgent(!availableReader(), paired() && !!range().length) });
         actions.push({ id: "guide", label: "交互伴读", icon: "sparkles", keywords: ["自测","清单","练习"],
@@ -2481,7 +2536,7 @@ function App() {
     }
     if (scope()) actions.push({ id: "library", label: "全部笔记本", icon: "library", run: () => change() });
     actions.push({ id: "create", label: "新建笔记本", icon: "notebook-text", run: () => form("新建笔记本") });
-    actions.push({ id: "settings", label: "工作空间设置", icon: "settings", keywords: ["模型", "Gemini", "API"], run: () => configureModel() });
+    actions.push({ id: "settings", label: "工作空间设置", icon: "settings", keywords: ["模型", "Gemini", "API", "商汤", "SenseNova"], run: () => configureModel() });
     return actions;
   }
   const documentHeading = () => mode() === "阅读" && !reviewingReader() && note()?.kind === "file" && !singlePage();
@@ -2490,6 +2545,10 @@ function App() {
     return (
       <If when={availableReader() && !writing() && !printMode()}>
         <Toolbar accessibilityLabel="阅读工具" style={{ ...rail, flexWrap: "wrap" }}>
+          <Each of={savedPacks()} key={(s) => s.id}>
+            {(s) => <Tool label={savedPacks().length>1?s().title?.slice(0,13):"打开学习包"} name={"打开交互学习包 "+(s().title??"")}
+              tip={s().title} icon="network" kind="subtle" onPress={() => followLink("#gewu-study-"+s().request)} />}
+          </Each>
           <Tool icon="square-pen" label="写笔记" name="边读边写" tip={"边读边写 · " + keymap.label("alt+n")} onPress={() => writeBeside()} />
           <Tool icon="sparkles" label={guidePaused() && guide() ? "返回伴读" : guide() ? "重新选文" : "交互伴读"}
             tip="生成要点图、清单与自测题" kind="subtle" onPress={() => beginGuide()} />
@@ -3186,13 +3245,14 @@ function App() {
                                 placeholder={
                                   aiProvider() === "deepseek"
                                     ? "例如：deepseek-chat"
+                                    : aiProvider() === "sensenova" ? "填写 Token Plan 可用的模型 ID"
                                     : aiProvider() === "gemini" ? "填写 Google AI Studio 中可用的模型 ID"
                                       : "例如：gpt-4o-mini / qwen2.5:14b"
                                 }
                               />
                             </View>
 
-                            <If when={aiProvider() === "gemini"} else={
+                            <If when={aiProvider() === "gemini" || aiProvider() === "sensenova"} else={
                               <View style={{ gap: 5 }}>
                                 <Text style={{ ...small(), fontWeight: 600 }}>自定义接口地址（Base URL，可选）</Text>
                                 <Input
@@ -3219,9 +3279,9 @@ function App() {
                               </View>
                             }>
                               <View style={{ gap: 5, padding: 10, borderRadius: 9, backgroundColor: tokens.paperSubtle }}>
-                                <Text style={{ ...small(), fontWeight: 600 }}>Google Gemini · 官方兼容接口</Text>
-                                <Text style={{ ...small(), lineHeight: 19 }}>https://generativelanguage.googleapis.com/v1beta/openai/chat/completions</Text>
-                                <Text style={{ ...small(), lineHeight: 19 }}>使用独立的 Gemini API Key。保存后可在阅读器里预览任务。</Text>
+                                <Text style={{ ...small(), fontWeight: 600 }}>{aiProvider()==="sensenova" ? "SenseNova · 中国区 Token Plan" : "Google Gemini · 官方兼容接口"}</Text>
+                                <Text style={{ ...small(), lineHeight: 19 }}>{aiProvider()==="sensenova" ? "https://token.sensenova.cn/v1/chat/completions" : "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"}</Text>
+                                <Text style={{ ...small(), lineHeight: 19 }}>{aiProvider()==="sensenova" ? "填写此套餐的独立密钥。可按控制台权限更改模型，保存后预览任务。" : "使用独立的 Gemini API Key。保存后可在阅读器里预览任务。"}</Text>
                               </View>
                             </If>
 
@@ -3524,7 +3584,7 @@ function App() {
                   returnToReader={guideSolo() && !paired() ? () => guidePaused.set(true) : undefined}
                   configure={config().ai_config ? configureModel : undefined} offline={() => beginGuide()}
                   capture={() => captureSource(a().doc)} publish={canReviewResearch()} onOpen={openAgentNote}
-                  onLocate={locateAgentSource} write={writeFromAgent} />
+                  onLocate={locateAgentSource} write={writeFromAgent} drafts={drafts()} savePack={writePack} />
               </View>
             )}
           </Each>
@@ -3707,6 +3767,10 @@ function App() {
                     <View style={{ ...row, paddingVertical: 2 }}>
                       <Text role="header" style={{ ...ui.section, flex: 1 }}>交互式学习 Studio</Text>
                     </View>
+                    <If when={!!scope() && !archived() && (studioFilter()==="all" || studioFilter()==="visual")}>
+                      <StudyShelf items={packs()} count={selected().length} busy={busy()} available={!!docs().length}
+                        all={studioFilter()==="visual"} open={openThread} start={() => beginAgent(true,false,true)} upload={createSource}/>
+                    </If>
                     <If when={studioFilter() !== "visual"}>
                       <View style={{ gap: 7 }}>
                         {[0, 2, 4].map((n) => (
@@ -3734,7 +3798,7 @@ function App() {
                       </View>
                     </If>
                     <View style={{ ...row, marginTop: 8, borderTopWidth: 1, borderColor: tokens.hairline, paddingTop: 14 }}>
-                      <Text role="header" style={{ ...ui.section, flex: 1 }}>{studioFilter() === "visual" ? "图解实验" : "学习活动"}</Text>
+                      <Text role="header" style={{ ...ui.section, flex: 1 }}>{studioFilter() === "visual" ? "内置图解示例" : "学习活动"}</Text>
                       <Text style={{ ...ui.caption, ...tabularNums }}>
                         {(studioFilter() === "visual" ? defaultVisualExperiments.length : studioFilteredActivities().length) + " 项"}
                       </Text>
@@ -3751,6 +3815,7 @@ function App() {
                       ))}
                     </ToggleGroup>
                     <If when={studioFilter() === "visual"}>
+                      <Text style={ui.caption}>以下示例用于体验交互，不会读取你的资料。生成的学习包保存在上方。</Text>
                       <StudioVisualLab lab={visualLab}
                         understood={visualUnderstood}
                         toggleUnderstood={(id) =>

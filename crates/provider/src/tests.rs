@@ -70,6 +70,10 @@ async fn client(deepseek_enabled: bool) -> ChatClient {
             url: format!("{url}/gemini"),
             key: Some("key-gemini".into()),
         },
+        sensenova: Provider {
+            url: format!("{url}/sensenova"),
+            key: Some("key-sensenova".into()),
+        },
         deepseek: Provider {
             url: format!("{url}/deepseek"),
             key: deepseek_enabled.then(|| "key-deepseek".into()),
@@ -80,7 +84,7 @@ async fn client(deepseek_enabled: bool) -> ChatClient {
 #[tokio::test]
 async fn embedded_chat_without_server_token() {
     let client = client(true).await;
-    for vendor in ["openai", "deepseek", "gemini"] {
+    for vendor in ["openai", "deepseek", "gemini", "sensenova"] {
         let request = serde_json::from_value(
             json!({"provider":vendor,"model":vendor,"messages":[{"role":"user","content":"你好"}]}),
         )
@@ -124,7 +128,7 @@ mod http {
     #[tokio::test]
     async fn routes_and_normalizes_all_providers() {
         let url = setup(true).await;
-        for vendor in ["openai", "deepseek", "gemini"] {
+        for vendor in ["openai", "deepseek", "gemini", "sensenova"] {
             let response = request(&url, vendor, vendor)
                 .bearer_auth("gewu-test")
                 .send()
@@ -286,7 +290,7 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
 
 #[tokio::test]
 async fn oversized_request_is_rejected_before_not_configured_or_network() {
-    let client = ChatClient::new(None, None, None).unwrap();
+    let client = ChatClient::new(None, None, None, None).unwrap();
     let request = Chat {
         provider: Vendor::Openai,
         model: "model".into(),
@@ -312,6 +316,11 @@ fn normalizes_and_validates_custom_endpoints() {
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     );
     assert!(normalize_endpoint(Vendor::Gemini, Some("https://example.org/v1")).is_err());
+    assert_eq!(
+        normalize_endpoint(Vendor::Sensenova, Some("https://token.sensenova.cn/v1/")).unwrap(),
+        "https://token.sensenova.cn/v1/chat/completions"
+    );
+    assert!(normalize_endpoint(Vendor::Sensenova, Some("https://example.org/v1")).is_err());
     assert_eq!(
         normalize_endpoint(Vendor::Deepseek, None).unwrap(),
         Vendor::Deepseek.endpoint()

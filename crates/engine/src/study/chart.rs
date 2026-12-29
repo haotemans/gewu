@@ -1,0 +1,212 @@
+use super::*;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Chart {
+    pub title: String,
+    pub unit: String,
+    pub items: Vec<Bar>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Bar {
+    pub label: String,
+    #[serde(deserialize_with = "decimal")]
+    pub number: String,
+    pub source: usize,
+    pub quote: String,
+}
+
+fn decimal<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(s) => Ok(s),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(serde::de::Error::custom("expected a decimal")),
+    }
+}
+
+pub(super) fn valid_decimal(value: &str) -> bool {
+    let bare = value.strip_prefix('-').unwrap_or(value);
+    let each = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    value.len() <= 18
+        && bare
+            .split_once('.')
+            .map_or_else(|| each(bare), |(a, b)| each(a) && each(b))
+        && value.parse::<f64>().is_ok_and(|n| n.abs() <= 1e14)
+}
+
+// Check boundaries against the *whole* approved excerpt, not just the
+// returned quote. "8" inside "-18.5", a cell address or an exponent is not
+// evidence for an eight. Numeric cells may get a unit from a column header.
+fn matches_number(text: &str, start: usize, number: &str, unit: &str) -> bool {
+    let before = &text[..start];
+    let after = &text[start + number.len()..];
+    let mut left = before.chars().rev();
+    let mut right = after.chars();
+    let prev = left.next();
+    let next = right.next();
+    if prev.is_some_and(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '−' | '.' | '/' | '_')
+    }) || next.is_some_and(|c| c.is_ascii_digit() || matches!(c, '=' | '/' | '_'))
+        || (prev == Some(',') && left.next().is_some_and(|c| c.is_ascii_digit()))
+        || (matches!(next, Some('.' | ',')) && right.next().is_some_and(|c| c.is_ascii_digit()))
+        || (matches!(next, Some('E' | 'e'))
+            && after[1..].starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-'))
+    {
+        return false;
+    }
+    let suffix = after.trim_start_matches([' ', '\t', '\u{a0}']);
+    if !unit.is_empty() && (suffix.starts_with(unit) || before.trim_end().ends_with(unit)) {
+        return true;
+    }
+    let bare = after.starts_with(char::is_whitespace)
+        || after.is_empty()
+        || after.starts_with(['，', '。', '；', ',', ';', '、', ')', '）', '.', '|']);
+    if unit.is_empty() {
+        return bare && !suffix.starts_with(['%', '％', '‰']);
+    }
+    if !bare {
+        return false;
+    }
+    let cell = before.rsplit(['\n', '\t']).next().unwrap_or_default();
+    let col = cell
+        .strip_suffix('=')
+        .unwrap_or_default()
+        .trim_end_matches(|c: char| c.is_ascii_digit());
+    if col.is_empty() || !col.chars().all(|c| c.is_ascii_uppercase()) {
+        return false;
+    }
+    before
+        .lines()
+        .take(4)
+        .flat_map(|row| row.split('\t'))
+        .any(|header| {
+            header.split_once('=').is_some_and(|(address, value)| {
+                address.trim_end_matches(|c: char| c.is_ascii_digit()) == col
+                    && value.contains(unit)
+            })
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Series {
+    source: usize,
+    column: String,
+}
+
+impl Chart {
+    // An unsupported chart is omitted as a whole. Dropping individual
+    // categories could turn a partial series into a misleading comparison.
+    pub fn checked(raw: Value, sources: &[Selection]) -> Option<Self> {
+        let chart = if raw.get("column").is_some() {
+            let choice: Series = serde_json::from_value(raw).ok()?;
+            let source = at(sources, choice.source).ok()?.quote.as_deref()?;
+            extract::table(source, choice.source, Some(&choice.column))?
+        } else {
+            serde_json::from_value::<Self>(raw).ok()?
+        };
+        if !single_line(&chart.title, 90)
+            || !(2..=8).contains(&chart.items.len())
+            || (!chart.unit.is_empty()
+                && (!single_line(&chart.unit, 16) || chart.unit.trim() != chart.unit))
+        {
+            return None;
+        }
+        let mut labels = HashSet::new();
+        let mut positions = HashSet::new();
+        for bar in &chart.items {
+            let text = cited(sources, bar.source, &bar.quote).ok()?;
+            if !single_line(&bar.label, 40)
+                || !bar.quote.contains(&bar.label)
+                || !labels.insert(bar.label.trim())
+                || !valid_decimal(&bar.number)
+            {
+                return None;
+            }
+            let source = at(sources, bar.source).ok()?;
+            let mut matched = false;
+            for (offset, _) in text.match_indices(&bar.quote) {
+                for (n, _) in bar.quote.match_indices(&bar.number) {
+                    let row = bar.quote[..n].rfind('\n').map_or(0, |i| i + 1);
+                    let end = bar.quote[n..].find('\n').map_or(bar.quote.len(), |i| i + n);
+                    if !bar.quote[row..end].contains(&bar.label) {
+                        continue;
+                    }
+                    if matches_number(text, offset + n, &bar.number, &chart.unit)
+                        && positions.insert((source.id, source.part, &source.quote, offset + n))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched {
+                    break;
+                }
+            }
+            if !matched {
+                return None;
+            }
+        }
+        Some(chart)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn column_selection_is_bound_to_the_actual_sheet() {
+        let sources = [Selection {
+            id: Uuid::new_v4(),rev: 1,part: 2,
+            quote: Some("A1=组别\tB1=样本量\tC1=标准误\t\nA2=甲组\tB2=25\tC2=2.4\t\nA3=乙组\tB3=100\tC3=1.2".into()),
+        }];
+        let chart = |column| Chart::checked(json!({"source":1, "column":column}), &sources);
+        let selected = chart("C").unwrap();
+        assert_eq!(selected.title, "标准误（选段）");
+        assert_eq!(selected.items[0].number, "2.4");
+        assert_eq!(selected.items[1].label, "乙组");
+        assert_eq!(chart("B").unwrap().items[1].number, "100");
+        for invalid in ["C2", "A", "Z", "B1=样本量"] {
+            assert!(chart(invalid).is_none());
+        }
+        assert!(Chart::checked(json!({"source":1,"column":"C","items":[]}), &sources).is_none());
+        assert!(Chart::checked(json!({"source":2,"column":"C"}), &sources).is_none());
+    }
+
+    #[test]
+    fn bars_need_real_labels_and_complete_signed_values_on_the_same_line() {
+        let source = Selection {
+            id: Uuid::new_v4(),
+            rev: 1,
+            part: 0,
+            quote: Some(
+                "A1=学科\tB1=分数（分）\nA2=数学\tB2=83.5\nA3=英语\tB3=-18\nA4=物理\tB4=8%".into(),
+            ),
+        };
+        let chart = |s: &str, n: &str, unit: &str| {
+            Chart::checked(
+                json!({
+                "title":"成绩","unit":unit,"items":[
+                    {"label":"数学","source":1,"quote":"A2=数学\tB2=83.5","number":"83.5"},
+                    {"label":"英语","source":1,"quote":s,"number":n}
+                ]}),
+                std::slice::from_ref(&source),
+            )
+        };
+        assert!(chart("英语\tB3=-18", "-18", "分").is_some());
+        assert!(chart("英语\tB3=-18", "18", "分").is_none());
+        assert!(chart("英语\tB3=-18", "3", "分").is_none());
+        assert!(chart("英语\tB3=-18", "-18", "万元").is_none());
+        assert!(chart("英语\tB3=-18\nA4=物理\tB4=8%", "8", "").is_none());
+        for value in [
+            "-18.2", "1,800", "8%", "8e5", "A8=2", "8小时", "8/10", "8.2",
+        ] {
+            assert!(
+                !matches_number(value, value.find('8').unwrap(), "8", ""),
+                "{value}"
+            );
+        }
+    }
+}

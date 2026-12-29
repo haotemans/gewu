@@ -163,6 +163,8 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                     | Command::Answer { .. }
                     | Command::CreateActivity { .. }
                     | Command::CreateGuide { .. }
+                    | Command::CreateStudyPack { .. }
+                    | Command::SetStudyChecks { .. }
                     | Command::SaveReadingNote { .. }
                     | Command::ReviewActivity { .. }
                     | Command::SetLearningGoal { .. }
@@ -223,7 +225,10 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
                 serde_json::from_slice(&body),
                 Ok(Query::LearningAdjustmentPreview { .. }
                     | Query::ReadingGuide { .. }
+                    | Query::StudySources { .. }
+                    | Query::StudyPack { .. }
                     | Query::ReadingNotePreview { .. }
+                    | Query::ReadingNotePack { .. }
                     | Query::ReadingNoteLinks { .. }
                     | Query::ReadingNoteSource { .. })
             ),
@@ -232,6 +237,8 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
                 Ok(Request {
                     command: Command::ApplyLearningAdjustment { .. }
                         | Command::CreateGuide { .. }
+                        | Command::CreateStudyPack { .. }
+                        | Command::SetStudyChecks { .. }
                         | Command::SaveReadingNote { .. },
                     ..
                 })
@@ -471,7 +478,12 @@ mod tests {
         let child = desktop_command(&exe);
         let cmd = child.as_std();
         assert_eq!(cmd.get_current_dir(), exe.parent());
-        for name in ["GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"] {
+        for name in [
+            "GEMINI_API_KEY",
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "SENSENOVA_API_KEY",
+        ] {
             assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()));
         }
     }

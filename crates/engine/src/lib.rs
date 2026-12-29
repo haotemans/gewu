@@ -31,11 +31,13 @@ mod reader;
 mod reading_note;
 pub use reading_note::ReadingNote;
 mod research_note;
+mod study;
 pub use gewu_research::{local_tool, office::OfficeToolsUnavailable};
 pub use reader::{
     OfficeCache, OfficeRange, OfficeSource, PageRange, PdfToolsUnavailable, PrintRequest,
 };
 pub use research_note::ResearchReviewCursor;
+pub use study::StudyDocument;
 mod write;
 
 pub use gewu_document::{Change, Content, Document};
@@ -46,6 +48,16 @@ pub enum Command {
     SaveReadingNote {
         plan: ReadingNote,
         approval_digest: String,
+    },
+    CreateStudyPack {
+        book: Uuid,
+        sources: Vec<Selection>,
+    },
+    SetStudyChecks {
+        book: Uuid,
+        id: Uuid,
+        revision: i64,
+        checked: Vec<usize>,
     },
     CreateGuide {
         book: Uuid,

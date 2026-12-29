@@ -33,6 +33,7 @@ python3 -B scripts/test_research_publication.py "${CARGO_TARGET_DIR:-target}/deb
 python3 -B scripts/test_workbench_outbound.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_reading_guide.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_reader_agent.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
+python3 -B scripts/test_study_pack.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_office_reader.py "${CARGO_TARGET_DIR:-target}/debug/gewu-workbench"
 python3 -B scripts/test_passage_hits.py "${CARGO_TARGET_DIR:-target}/debug/gewu-engine"
 

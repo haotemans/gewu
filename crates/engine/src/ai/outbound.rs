@@ -46,9 +46,13 @@ fn preflight(
     chat: &Chat,
 ) -> Result<gewu_chat::CheckedRequest> {
     if matches!(job.task, Task::Dialogue { .. }) {
+        // assemble() separately enforces the user's excerpt budget. A pack
+        // also carries up to 64 source descriptors, the schema, bounded tool
+        // results and two drafts. The provider's byte cap still applies.
+        let envelope = if job.is_study_pack() { 48 * 1024 } else { 4096 };
         let max_chars = library::settings(db, Some(book))?
             .context_chars
-            .saturating_add(4096);
+            .saturating_add(envelope);
         let payload_chars: usize = chat
             .messages
             .iter()
@@ -86,6 +90,7 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
         context,
         digest: expected,
         review: true,
+        study_pack,
     } = &job.task
     else {
         return Err("expected a review".into());
@@ -93,7 +98,7 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
     if context.global
         || context.parent.is_some()
         || !context.memories.is_empty()
-        || !(1..=16).contains(&context.sources.len())
+        || !(1..=if *study_pack { 64 } else { 16 }).contains(&context.sources.len())
         || job.model.trim().is_empty()
         || job.prompt.trim().is_empty()
         || job.prompt.chars().count() > 2000
@@ -106,10 +111,10 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
         guide::excerpt(db, book, selection)?;
     }
     let evidence = checked(db, book, context, expected)?;
-    let payload = json!({"instruction":job.prompt,"evidence":evidence});
+    let payload = job.dialogue_payload(evidence);
     let mut protocol = vec![];
     let mut preview = Value::Null;
-    for (role, instruction) in orchestrator::protocol() {
+    for (role, instruction) in orchestrator::protocol(*study_pack) {
         let chat = chat_request(job.provider, &job.model, instruction, &payload);
         let request = preflight(db, job, book, &chat)?;
         protocol.push((role, fingerprint(job, book, expires, &request)?));
@@ -119,6 +124,9 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
                 "request_bytes":request.bytes().len(),"max_request_bytes":request.limit(),
                 "max_calls":4, "max_tools":4});
         }
+    }
+    if *study_pack {
+        preview["study_roles"] = json!(study::model::ROLES);
     }
     let scope = digest(&serde_json::to_vec(&("gewu.reader.review.v1", protocol))?);
     Ok((preview, scope))
@@ -168,6 +176,7 @@ impl Engine {
                     context,
                     digest,
                     review: false,
+                    study_pack: false,
                 },
                 Content::Note { .. } | Content::File { .. },
             ) if matches!(d.content, Content::Note { .. }) || job.file_question_source(&d) => {
@@ -244,7 +253,7 @@ where
     let request = preflight(db, job, book, &chat)?;
     if job.is_reader_agent() {
         check_agent(db, job, book)?;
-        orchestrator::reserved(db, job.request, instruction, payload)?;
+        orchestrator::reserved(db, job.request, job.is_study_pack(), instruction, payload)?;
     } else if let Some(approval) = &job.approval
         && (!approval.current()
             || approval.digest != fingerprint(job, book, approval.expires, &request)?)
@@ -312,6 +321,7 @@ mod tests {
                 context,
                 digest: preview["digest"].as_str().unwrap().into(),
                 review,
+                study_pack: false,
             },
         })
     }
@@ -584,6 +594,7 @@ mod tests {
             context,
             digest: evidence["digest"].as_str().unwrap().into(),
             review: true,
+            study_pack: false,
         };
         assert!(engine.preview_outbound(&mut job).is_err());
         let plan = engine.preview_agent(&mut job)?;
