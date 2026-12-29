@@ -1,4 +1,4 @@
-import { Canvas, Image, Path2D, View } from "nsh";
+import { token, Canvas, Image, Path2D, View } from "nsh";
 import gewuIcon from "./assets/gewu.png";
 import { paths } from "./paths";
 import { tokens } from "./theme";
@@ -30,9 +30,9 @@ export function Logo(p: { size?: number }) {
         borderCurve: "continuous",
         overflow: "hidden",
         borderWidth: 1,
-        borderColor: "rgba(118, 134, 174, 0.20)",
-        backgroundColor: "#FFFFFF",
-        boxShadow: "0 1px 4px rgba(42, 58, 102, 0.10)",
+        borderColor: tokens.borderSubtle,
+        backgroundColor: token("brand-on"),
+        boxShadow: tokens.lift,
         pointerEvents: "none",
       }}
     >
@@ -41,101 +41,44 @@ export function Logo(p: { size?: number }) {
   );
 }
 
-export function Landscape() {
+// A small ink illustration for the library, drawn at the renderer's own scale.
+export function OpenBook() {
+  const ink = tokens.illustration;
   return (
-    <Canvas
-      style={{ height: 132 }}
-      draw={(c, { width, height }) => {
-        const h = 192,
-          scale = height / h,
-          w = width / scale;
-        c.scale(scale, scale);
-        const g = c.createLinearGradient(0, 0, w, h);
-        g.addColorStop(0, "#EEF4FF");
-        g.addColorStop(0.52, "#F3F0FF");
-        g.addColorStop(1, "#FDF2F8");
-        c.fillStyle = g;
-        c.fillRect(0, 0, w, h);
-        c.lineWidth = 0.7;
-        c.strokeStyle = "#ffffffaa";
-        c.beginPath();
-        for (let i = 0; i < w; i += 28) {
-          c.moveTo(i, 0);
-          c.lineTo(i, h);
-        }
-        for (let i = 0; i < h; i += 28) {
-          c.moveTo(0, i);
-          c.lineTo(w, i);
-        }
-        c.stroke();
-        function orb(x: number, y: number, r: number, color: string) {
-          const p = c.createRadialGradient(x - r * 0.4, y - r * 0.5, 0, x, y, r);
-          p.addColorStop(0, "#ffffff");
-          p.addColorStop(0.75, color);
-          p.addColorStop(1, "#ffffff00");
-          c.fillStyle = p;
-          c.beginPath();
-          c.arc(x, y, r, 0, Math.PI * 2);
-          c.fill();
-        }
-        orb(w * 0.74, 62, 42, "#9A86F266");
-        orb(w * 0.20, 88, 22, "#5E8CF255");
-        orb(w * 0.87, 38, 11, "#F6D673AA");
-        c.strokeStyle = "#ffffffdd";
-        c.lineWidth = 1.6;
-        c.beginPath();
-        c.ellipse(0.74 * w, 62, 66, 13, -0.34, 0, Math.PI * 2);
-        c.stroke();
-        c.font = "italic 32px Georgia";
-        c.fillStyle = "#6F58D999";
-        c.fillText("∫", w * 0.31, 60);
-        c.fillText("π", w * 0.84, 110);
-        c.font = "italic 20px Georgia";
-        c.fillText("f (x)", w * 0.50, 46);
-        for (const [x, y, r] of [
-          [0.12, 48, 7],
-          [0.44, 76, 4.5],
-          [0.60, 58, 6.5],
-          [0.91, 80, 4],
-          [0.25, 33, 4],
-        ]) {
-          c.save();
-          c.translate(w * x, y);
-          c.scale(r, r);
-          c.fillStyle = r > 6 ? "#F6D673" : "#9A86F2";
-          c.fill(new Path2D("M0 -1Q0 0 1 0Q0 0 0 1Q0 0 -1 0Q0 0 0 -1"));
-          c.restore();
-        }
-        for (let layer = 0; layer < 2; layer++) {
-          const y = (u: number, v: number) =>
-            126 +
-            layer * 22 +
-            v * 80 +
-            (layer ? 34 : 44) * Math.sin(u * 7 + v * 3.4 + layer * 3.4) +
-            13 * Math.cos(u * 11 - v * 4);
-          const ink = c.createLinearGradient(0, 0, w, 0);
-          ink.addColorStop(0, layer ? "#5E8CF2CC" : "#5E8CF288");
-          ink.addColorStop(0.55, layer ? "#9A86F2CC" : "#9A86F299");
-          ink.addColorStop(1, layer ? "#F3A6C0BB" : "#9A86F266");
-          c.fillStyle = ink;
-          c.beginPath();
-          c.moveTo(0, h);
-          for (let i = 0; i <= 100; i++) c.lineTo((w * i) / 100, y(i / 100, 0));
-          c.lineTo(w, h);
-          c.fill();
-          c.strokeStyle = "#ffffff88";
-          c.lineWidth = 0.7;
-          c.beginPath();
-          for (let j = 0; j < 20; j++)
-            for (let i = 0; i <= 72; i++) {
-              const x = (w * i) / 72,
-                b = y(i / 72, j / 19);
-              if (!i) c.moveTo(x, b);
-              else c.lineTo(x, b);
-            }
-          c.stroke();
-        }
-      }}
-    />
+    <Canvas style={{ width: 180, height: 98, pointerEvents: "none" }} draw={(c) => {
+      const fill = (shape: string, color: string) => {
+        c.fillStyle = color;
+        c.fill(new Path2D(shape));
+      };
+      c.lineJoin = "round";
+      c.lineCap = "round";
+      c.fillStyle = ink.lineLight;
+      for (let i=0; i<16; i++) for (let j=0; j<7; j++) {
+        const x = 8+i*11, y = 15+j*11;
+        if ((x-90)**2 / 7900 + (y-47)**2 / 1800 < 1) c.fillRect(x,y,1.6,1.6);
+      }
+      fill("M18 67 L86 48 L166 68 L99 92 Z",ink.lineLight);
+      fill("M23 61 L81 40 L159 63 L102 85 Q97 89 91 86 L23 66 Z",ink.spine);
+      fill("M23 61 L82 37 L159 59 L159 63 L101 82 Q97 86 91 83 Z",ink.cover);
+      fill("M28 57 L82 34 L153 56 L153 60 L99 80 Q96 83 92 81 L28 62 Z",ink.edge);
+      fill("M31 57 Q51 42 80 43 L131 22 L150 56 Q121 57 95 78 Z",ink.shade);
+      fill("M31 56 L79 36 Q101 27 113 43 L95 78 Q70 60 31 56 Z",ink.page);
+      fill("M33 54 L79 35 Q101 26 113 43 Q133 26 149 28 L95 78 Q72 59 33 54 Z",ink.line);
+      fill("M33 52 L83 31 Q113 32 120 54 L95 77 Q72 57 33 52 Z",token("document"));
+      fill("M95 77 Q97 51 77 34 L126 16 Q145 27 151 54 Q123 56 95 77 Z",ink.page);
+      fill("M95 77 Q98 50 77 34 L126 16 Q117 26 123 40 Q122 57 95 77 Z",ink.shade);
+      fill("M95 77 Q99 46 131 17 L151 54 Q126 52 95 77 Z",token("document"));
+      c.strokeStyle = ink.line;
+      c.lineWidth = 1;
+      c.stroke(new Path2D("M31 52 L79 31 Q100 31 110 43 M95 77 Q101 43 131 17 L151 54 Q124 52 95 77 M95 77 Q71 57 31 52"));
+      for (let i=0; i<5; i++) {
+        const d=i*4;
+        c.stroke(new Path2D("M"+(49+d*1.8)+" "+(49-d*0.7)+" q14 1 31 10"));
+        c.stroke(new Path2D("M"+(109+d*1.1)+" "+(58-d*1.45)+" q13 -10 21 -12"));
+      }
+      fill("M118 62 L124 59 L132 71 L127 70 L124 75 Z",ink.ribbon);
+      fill("M40 14 Q41 23 49 24 Q41 25 40 34 Q38 25 31 24 Q38 23 40 14 M151 9 Q152 15 157 16 Q152 17 151 23 Q150 17 145 16 Q150 15 151 9",ink.cover);
+      fill("M63 9 Q64 14 68 15 Q64 16 63 21 Q62 16 58 15 Q62 14 63 9",ink.ribbon);
+    }} />
   );
 }

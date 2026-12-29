@@ -1,137 +1,99 @@
-import type { TextStyle, ViewStyle } from "nsh";
+import { token, type TextStyle, type ViewStyle } from "nsh";
 
+// The NSH theme is the source of truth for TSX, Canvas and nsh/base classes.
+// Read tokens at render time so a system change never remounts an open editor.
 export const tokens = {
-  // Surfaces
-  canvas: "#F5F7FC",
-  paper: "#FFFFFF",
-  paperSubtle: "#F8FAFE",
-  glass: "rgba(246, 248, 254, 0.76)",
-  glassHeader: "rgba(246, 248, 254, 0.82)",
-  glassStrong: "rgba(255, 255, 255, 0.90)",
-  glassTint: "rgba(246, 248, 254, 0.42)",
-  // Borders
-  borderSubtle: "rgba(118, 134, 174, 0.16)",
-  borderStrong: "rgba(118, 134, 174, 0.22)",
-  divider: "rgba(118, 134, 174, 0.14)",
-  // Typography
-  ink: "#1C2130",
-  secondary: "#5B647A",
-  tertiary: "#8B94AA",
-  // Brand accents
-  mistBlue: "#5E8CF2",
-  mistBlueText: "#3B6CE0",
-  mistBlueSoft: "rgba(94, 140, 242, 0.12)",
-  mistBlueHover: "rgba(94, 140, 242, 0.20)",
-  mistBlueBorder: "rgba(94, 140, 242, 0.25)",
-  lavender: "#9A86F2",
-  lavenderText: "#6F58D9",
-  lavenderSoft: "rgba(154, 134, 242, 0.13)",
-  lavenderBorder: "rgba(154, 134, 242, 0.28)",
-  // Functional accents
-  creamYellow: "#F6D673",
-  creamSoft: "rgba(246, 214, 115, 0.34)",
-  creamText: "#9A7214",
-  blushPink: "#F3A6C0",
-  blushSoft: "rgba(243, 166, 192, 0.22)",
-  blushText: "#B84A73",
-  emerald: "#34D399",
-  emeraldText: "#1F7A5A",
-  dangerBg: "rgba(243, 166, 192, 0.20)",
-  dangerText: "#A63D5B",
-  // Gradients
-  brandGradient: "linear-gradient(95deg, #5E8CF2 0%, #9A86F2 100%)",
-  brandGradientSoft: "linear-gradient(120deg, rgba(94, 140, 242, 0.12) 0%, rgba(154, 134, 242, 0.14) 100%)",
-  ambientAura:
-    "radial-gradient(circle at 12% 8%, rgba(94, 140, 242, 0.12) 0%, transparent 52%), " +
-    "radial-gradient(circle at 88% 12%, rgba(154, 134, 242, 0.13) 0%, transparent 50%), " +
-    "radial-gradient(circle at 78% 92%, rgba(243, 166, 192, 0.09) 0%, transparent 48%), " +
-    "radial-gradient(circle at 18% 88%, rgba(246, 214, 115, 0.09) 0%, transparent 50%)",
+  get canvas() { return token("background"); },
+  get paper() { return token("card"); },
+  get paperSubtle() { return token("muted"); },
+  get glass() { return token("glass"); },
+  get glassStrong() { return token("glass-strong"); },
+  get glassTint() { return token("cover-sheen"); },
+  get sidebar() { return token("sidebar"); },
+  get inspector() { return token("inspector"); },
+  get titlebar() { return token("titlebar"); },
+  get hairline() { return token("border"); },
+  get track() { return token("secondary"); },
+  get hover() { return token("hover"); },
+  get pressed() { return token("pressed"); },
+  get selected() { return token("accent"); },
+  get selectionText() { return token("accent-foreground"); },
+  get focusHalo() { return "0 0 0 2px " + token("focus"); },
+  get raised() { return "0 2px 4px " + token("shadow") + ", 0 12px 40px " + token("shadow-modal"); },
+  get lift() { return "0 1px 3px " + token("shadow"); },
+  get pageShadow() { return "0 2px 12px " + token("shadow"); },
+  get scrim() { return token("scrim"); },
+  get night() { return token("strong"); },
+  get borderSubtle() { return token("border-subtle"); },
+  get borderStrong() { return token("border-strong"); },
+  get divider() { return token("divider"); },
+  get ink() { return token("foreground"); },
+  get secondary() { return token("muted-foreground"); },
+  get tertiary() { return token("tertiary"); },
+  get mistBlue() { return token("brand"); },
+  get mistBlueText() { return token("primary"); },
+  get mistBlueSoft() { return token("accent-soft"); },
+  get mistBlueHover() { return token("accent-hover"); },
+  get mistBlueBorder() { return token("accent-border"); },
+  get lavender() { return token("violet"); },
+  get lavenderText() { return token("violet-text"); },
+  get lavenderSoft() { return token("violet-soft"); },
+  get lavenderBorder() { return token("violet-border"); },
+  get creamYellow() { return token("warning"); },
+  get creamSoft() { return token("warning-soft"); },
+  get creamText() { return token("warning-text"); },
+  get blushPink() { return token("rose"); },
+  get blushSoft() { return token("rose-soft"); },
+  get blushText() { return token("rose-text"); },
+  get emerald() { return token("success"); },
+  get emeraldText() { return token("success-text"); },
+  get dangerBg() { return token("danger-soft"); },
+  get dangerText() { return token("destructive"); },
+  get illustration() {
+    return {
+      spine: token("book-spine"), cover: token("book-cover"), edge: token("book-edge"), page: token("book-page"),
+      line: token("book-line"), lineLight: token("book-line-light"), shade: token("book-shade"), ribbon: token("book-ribbon"),
+    };
+  },
+  get bindings() { return [token("book-blue"),token("book-green"),token("book-purple"),token("book-copper"),token("book-baltic")]; },
+  get brandGradient() { return "linear-gradient(95deg, " + tokens.mistBlue + ", " + tokens.lavender + ")"; },
+  get brandGradientSoft() { return "linear-gradient(120deg, " + tokens.mistBlueSoft + ", " + tokens.lavenderSoft + ")"; },
 } as const;
 
-export const tabularNums: TextStyle = {
-  fontVariant: ["tabular-nums"],
-};
+export const tabularNums: TextStyle = { fontVariant: ["tabular-nums"] };
 
-export const glassPanelStyle: ViewStyle = {
-  backgroundColor: tokens.glass,
-  glassEffect: "regular",
-  glassTintColor: tokens.glassTint,
-  backdropFilter: "blur(22px) saturate(165%)",
-  borderWidth: 1,
-  borderColor: tokens.borderSubtle,
-  borderRadius: 16,
-  borderCurve: "continuous",
-  boxShadow:
-    "inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 8px 30px rgba(42, 58, 102, 0.06), 0 1px 2px rgba(42, 58, 102, 0.04)",
-  overflow: "hidden",
-};
+export const ui = {
+  paneBar: 48, inset: 16, gap: 8, radius: 8, field: 34, icon: 16,
+  get caption() { return { fontSize: 12, lineHeight: 18, color: tokens.secondary }; },
+  get text() { return { fontSize: 13.5, lineHeight: 20, color: tokens.ink }; },
+  get section() { return { fontSize: 14, lineHeight: 21, fontWeight: 650, color: tokens.ink } as const; },
+  get pane() { return { flex: 1, minWidth: 0, overflow: "hidden", backgroundColor: tokens.paper } as const; },
+  get sidebar() { return { ...ui.pane, backgroundColor: tokens.sidebar }; },
+  get panelHeader() {
+    return {
+      flexDirection: "row", alignItems: "center", minHeight: ui.paneBar, paddingHorizontal: ui.inset,
+      borderBottomWidth: 1, borderColor: tokens.divider, gap: ui.gap,
+    } as const;
+  },
+} as const;
 
-export const glassStrongStyle: ViewStyle = {
-  backgroundColor: tokens.glassStrong,
-  glassEffect: "regular",
-  glassTintColor: "rgba(255, 255, 255, 0.65)",
-  backdropFilter: "blur(26px) saturate(180%)",
-  borderWidth: 1,
-  borderColor: tokens.borderStrong,
-  borderRadius: 16,
-  borderCurve: "continuous",
-  boxShadow:
-    "inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 14px 36px rgba(34, 48, 86, 0.14), 0 2px 6px rgba(34, 48, 86, 0.06)",
-};
+export const glassStrongStyle = (): ViewStyle => ({
+  backgroundColor: tokens.glassStrong, glassEffect: "regular", glassTintColor: tokens.glass,
+  backdropFilter: "blur(26px) saturate(180%)", borderWidth: 1, borderColor: tokens.borderStrong,
+  borderRadius: 16, borderCurve: "continuous", boxShadow: tokens.raised,
+});
 
-export const paperCardStyle: ViewStyle = {
-  backgroundColor: tokens.paper,
-  borderWidth: 1,
-  borderColor: "rgba(118, 134, 174, 0.13)",
-  borderRadius: 16,
-  borderCurve: "continuous",
-  boxShadow: "0 2px 12px rgba(34, 48, 86, 0.04)",
-  overflow: "hidden",
-};
+export const segmentedTrackStyle = (): ViewStyle => ({
+  flexDirection: "row", alignItems: "center", padding: 3, borderRadius: 9,
+  backgroundColor: tokens.track, borderWidth: 1, borderColor: tokens.divider, gap: 2,
+});
 
-export const segmentedTrackStyle: ViewStyle = {
-  flexDirection: "row",
-  alignItems: "center",
-  padding: 3,
-  borderRadius: 999,
-  backgroundColor: "rgba(118, 134, 174, 0.11)",
-  borderWidth: 1,
-  borderColor: "rgba(118, 134, 174, 0.09)",
-  gap: 2,
-};
+export const segmentedActiveStyle = (): ViewStyle => ({
+  backgroundColor: tokens.paper, boxShadow: tokens.lift,
+});
 
-export const segmentedActiveStyle: ViewStyle = {
-  backgroundColor: "#FFFFFF",
-  boxShadow: "0 2px 8px rgba(34, 48, 86, 0.09), 0 0 0 0.5px rgba(118, 134, 174, 0.12)",
-};
-
-export const citePillStyle: ViewStyle = {
-  flexDirection: "row",
-  alignItems: "center",
-  gap: 5,
-  paddingHorizontal: 10,
-  paddingVertical: 4,
-  borderRadius: 999,
-  backgroundColor: tokens.mistBlueSoft,
-  borderWidth: 1,
-  borderColor: "rgba(94, 140, 242, 0.24)",
-  alignSelf: "flex-start",
-};
-
-export const notebookAccents = [
-  tokens.mistBlue,
-  tokens.lavender,
-  tokens.blushPink,
-  "#47A68F",
-  "#E5A93B",
-  "#6B7FF5",
-] as const;
-
-export const notebookSoftTints = [
-  tokens.mistBlueSoft,
-  tokens.lavenderSoft,
-  tokens.blushSoft,
-  "rgba(71, 166, 143, 0.13)",
-  tokens.creamSoft,
-  "rgba(107, 127, 245, 0.13)",
-] as const;
+export const citePillStyle = (): ViewStyle => ({
+  flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, paddingVertical: 4,
+  borderRadius: 999, backgroundColor: tokens.mistBlueSoft, borderWidth: 1,
+  borderColor: tokens.mistBlueBorder, alignSelf: "flex-start",
+});

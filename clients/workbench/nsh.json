@@ -5,7 +5,8 @@
   "singleInstance": true,
   "build": 1,
   "icon": "./assets/gewu.png",
-  "appearance": "light",
+  "appearance": "system",
+  "theme": "./gewu.theme.json",
   "window": {
     "title": "格物 · 工作空间",
     "titleBar": { "style": "hidden", "height": 48 }

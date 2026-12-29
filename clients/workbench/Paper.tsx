@@ -1,4 +1,4 @@
-import { effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
+import { token, effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
 import type { Box, Page, PdfScrollPosition } from "./sdk";
 import { capturePdfPosition, revealPdf } from "./pdfReveal";
 import { tokens } from "./theme";
@@ -96,8 +96,8 @@ export function Paper(props: {
           style={{
             width: props.page.width * scale(),
             height: props.page.height * scale(),
-            backgroundColor: tokens.paper,
-            boxShadow: "0 4px 18px rgba(34, 48, 86, 0.08)",
+            backgroundColor: token("document"),
+            boxShadow: tokens.pageShadow,
           }}
           onPress={(e) => {
             if (e.clickCount === 2) {
@@ -118,9 +118,9 @@ export function Paper(props: {
             draw={(c) => {
               c.scale(scale(), scale());
               for (const b of props.highlights) {
-                c.fillStyle = "rgba(246, 214, 115, 0.40)";
+                c.fillStyle = token("annotation-highlight");
                 c.fillRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
-                c.fillStyle = "rgba(94, 140, 242, 0.55)";
+                c.fillStyle = token("annotation-selected");
                 c.fillRect(b.left, b.bottom - 1.5, b.right - b.left, 1.5);
               }
             }}

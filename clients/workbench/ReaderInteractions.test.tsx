@@ -378,3 +378,39 @@ test("multi-source diagram, checklist, exact slide jump and note are one complet
   expect(JSON.parse(notes[0]).plan.source).toEqual({id:"pptx",rev:3,part:1,quote:"事件"});
   expect(started).toHaveLength(1);
 });
+
+test("command palette opens Word from a narrow window, cancels and launches Agent without sending",async()=>{
+  const {app,previews,started,prints}=await launch();
+  await app.setViewport(390,720);
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:搜索命令或标题");
+  await app.type("label:搜索命令或标题","Excel");
+  await app.keyboard.press("escape");
+  expect(app.value("label:搜索命令或标题")).toBe("");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:搜索命令或标题",{state:"gone"});
+  await app.press("label:搜索资料或执行操作");
+  expect(app.value("label:搜索命令或标题")).toBe("");
+  await app.type("label:搜索命令或标题","word");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:选择第 2 段");
+  await app.press("label:选择第 2 段");
+  await app.keyboard.press("mod+k");
+  await app.type("label:搜索命令或标题","Agent");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:agent-question");
+  expect(app.texts()).toContain("讲义.docx · 第 2 段");
+  expect([...started,...previews,...prints]).toHaveLength(0);
+});
+
+test("the native resize handle moves the document boundary without losing a selection",async()=>{
+  const {app,started}=await launch();
+  await app.press("讲义.docx");
+  await app.press("label:选择第 2 段");
+  const before=app.layout("id:source-navigation")!.width;
+  await app.drag("label:调整工作区分栏 >> nth=0",{x:56,y:0});
+  expect(app.layout("id:source-navigation")!.width).toBeGreaterThan(before+32);
+  await app.press("label:边读边写");
+  await app.waitFor("讲义.docx · 第 2 段");
+  expect(started).toHaveLength(0);
+});

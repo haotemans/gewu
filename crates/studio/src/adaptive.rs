@@ -50,6 +50,11 @@ pub struct Activity {
 impl Activity {
     fn preview(&self) -> Value {
         let mut value = json!(self);
+        // Let the reader choose a radio group without exposing the key or
+        // the number of correct choices on a multiple-answer question.
+        if let Exercise::Multiple { answers, .. } = &self.exercise {
+            value["single_choice"] = json!(answers.len() == 1);
+        }
         for k in ["answers", "back", "accepted"] {
             value["exercise"].as_object_mut().unwrap().remove(k);
         }

@@ -8,7 +8,7 @@ import { printedMatch } from "./office";
 import { partLabel } from "./passages";
 import { tabularNums, tokens as t } from "./theme";
 
-const small = { fontSize: 12.5, color: t.secondary, lineHeight: 20 };
+const small = () => ({ fontSize: 12.5, color: t.secondary, lineHeight: 20 });
 export function OfficePrint(p: {
   doc: Doc; parts: Part[]; close: () => void; locate: (index: number, text: string) => void;
 }) {
@@ -47,7 +47,7 @@ export function OfficePrint(p: {
           <Toolbar accessibilityLabel="预览页导航" style={{ ...rail, flexGrow: 1, justifyContent: "center" }}>
             <Tool name="上一预览页" icon="chevron-left" disabled={busy() || !page()?.index}
               onPress={() => void show(page()!.index - 1)} />
-            <Text style={{ ...small, ...tabularNums }}>{(page()!.index+1) + " / " + page()!.pages}</Text>
+            <Text style={{ ...small(), ...tabularNums }}>{(page()!.index+1) + " / " + page()!.pages}</Text>
             <Tool name="下一预览页" icon="chevron-right" disabled={busy() || page()!.index+1 >= page()!.pages}
               onPress={() => void show(page()!.index+1)} />
           </Toolbar>
@@ -61,16 +61,16 @@ export function OfficePrint(p: {
         </If>
       </View>
       <If when={busy()}><Meter label="正在生成本地预览" value={0} pending /></If>
-      <If when={!!issue()}><Text style={{ ...small, color: t.creamText }}>{issue()}</Text></If>
+      <If when={!!issue()}><Text style={{ ...small(), color: t.creamText }}>{issue()}</Text></If>
       <If when={!!page()} else={
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 12 }}>
           <View style={{ maxWidth: 425, gap: 14, alignItems: "center" }}>
             <Icon name="file-text" size={32} color={t.mistBlueText} />
             <Text style={{ fontSize: 19, fontWeight: 650, color: t.ink }}>打印预览</Text>
-            <Text style={{ ...small, fontSize: 14, lineHeight: 22 }}>
+            <Text style={{ ...small(), fontSize: 14, lineHeight: 22 }}>
               格物会调用这台电脑上的 LibreOffice 和 Poppler，按页显示排版。请只预览你信任的文件。原件保持不变，转换结果仅在本机临时使用。
             </Text>
-            <Text style={small}>分页受本机字体和打印设置影响。带外链、宏或公式等动态内容的文件请用内置阅读器。</Text>
+            <Text style={small()}>分页受本机字体和打印设置影响。带外链、宏或公式等动态内容的文件请用内置阅读器。</Text>
             <Tool label={busy() ? "正在生成…" : "生成本地预览"} kind="solid" icon="maximize-2" disabled={busy()}
               onPress={() => void show(0)} />
           </View>
@@ -80,7 +80,7 @@ export function OfficePrint(p: {
           viewOrigin={() => ({})} moved={() => undefined} didReveal={() => undefined}
           highlights={words()} pick={(i) => range.set(i < 0 ? [] : range().length === 1 ? [range()[0],i] : [i])} />
         <View style={rail}>
-          <Text style={{ ...small, flex: 1, numberOfLines: 2 }}>
+          <Text style={{ ...small(), flex: 1, numberOfLines: 2 }}>
             {range().length ? target()?.quote ?? "未找到唯一原文。可缩短选区，或回到阅读模式选取。" :
               "点选首尾文字可在原文中查找。预览页码仅用于翻页。"}
           </Text>

@@ -61,7 +61,7 @@ test("top progress capsule popover and Studio interactive visual lab work with l
   expect(app.count("拖动参数或点击节点，直观理解底层机制")).toBe(0);
 
   // Switch right panel between 对话 and Studio
-  await app.press("对话 >> nth=1");
+  await app.press("label:侧栏对话");
   await app.waitFor("当前为本地优先模式，输入关键词即可在已选资料中快速检索；配置模型后可开启流式问答。");
   await app.press("Studio");
   await app.waitFor("交互式学习 Studio");

@@ -1,10 +1,16 @@
 // Lucide, see LUCIDE-LICENSE
 export const paths: Record<string, string> = {
+  sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.4 1.4 M17.6 17.6 19 19 M5 19l1.4-1.4 M17.6 6.4 19 5",
+  moon: "M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z",
+  monitor: "M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Z M12 17v4 M8 21h8",
   "book-open":
     "M12 5v16 M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z",
   library: "m16 6 4 14 M12 6v14 M8 8v12 M4 4v16",
   "notebook-text":
     "M2 6h4 M2 10h4 M2 14h4 M2 18h4 M6.0 2.0h12.0q2 0 2 2v16.0q0 2 -2 2h-12.0q-2 0 -2 -2v-16.0q0 -2 2 -2Z M9.5 8h5 M9.5 12H16 M9.5 16H14",
+  list: "M3 6H4 M8 6H21 M3 12H4 M8 12H21 M3 18H4 M8 18H21",
+  printer: "M6 8V3H18V8 M6 17H3V9H21V17H18 M6 14H18V21H6Z M17 11.5H18",
+  "order-name": "M6 3V21L2 17 M6 21L10 17 M11 5H16 M11 10H19 M11 15H22",
   "panel-left": "M5.0 3.0h14.0q2 0 2 2v14.0q0 2 -2 2h-14.0q-2 0 -2 -2v-14.0q0 -2 2 -2Z M9 3v18",
   "panel-right": "M5.0 3.0h14.0q2 0 2 2v14.0q0 2 -2 2h-14.0q-2 0 -2 -2v-14.0q0 -2 2 -2Z M15 3v18",
   "chevron-up": "m6 15 6-6 6 6",

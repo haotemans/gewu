@@ -1,11 +1,11 @@
-import { Canvas, Image, Scroll, signal, Text, View } from "nsh";
+import { token, Canvas, Image, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type Shape, type SlideView } from "./office";
 import { Tool, rail, toolFocus } from "./ReaderControls";
 import { exactExcerpt } from "./passages";
 import { tokens as t } from "./theme";
 
-const face = { fontSize: 12.5, color: t.secondary, lineHeight: 19 };
+const face = () => ({ fontSize: 12.5, color: t.secondary, lineHeight: 19 });
 function content(shape: Shape) { return shape.lines.map((line) => line.text).join("\n"); }
 const vector = (s: Shape) => s.kind !== "rect" && s.kind !== "rounded" && s.asset == null;
 
@@ -27,7 +27,7 @@ function Geometry(p: { shape: Shape; scale: number }) {
         cx.translate(pad,pad);
         cx.beginPath();
         if (s.kind === "line") {
-          cx.strokeStyle = s.stroke ?? s.fill ?? "#5B75AB";
+          cx.strokeStyle = s.stroke ?? s.fill ?? token("document-stroke");
           const dx = s.w * p.scale, dy = s.h * p.scale;
           const arrow = Math.min(9*p.scale + thickness, Math.hypot(dx,dy)*0.28);
           const x = (w-dx)/2, y = (h-dy)/2;
@@ -88,13 +88,13 @@ export function SlideDocument(p: {
   }
   return (
     <View style={{ flex: 1, gap: 9 }}>
-      <View style={{ flex: 1, overflow: "hidden", backgroundColor: "#EDF1F7", borderRadius: 12,
+      <View style={{ flex: 1, overflow: "hidden", backgroundColor: token("page-surround"), borderRadius: 12,
         alignItems: "center", justifyContent: "center" }}
         onLayout={(e) => { width.set(e.bounds.size.width); height.set(e.bounds.size.height); }}>
         <Scroll style={{ width: Math.min(width(),w()+32), height: Math.min(height(),h()+32) }}>
           <Scroll horizontal style={{ width: Math.min(width(),w()+32), height: h()+32 }}>
             <View testID="slide-canvas" style={{ margin: 16, width: w(), height: h(), overflow: "hidden",
-              backgroundColor: p.page.fill, boxShadow: "0 3px 14px rgba(37,52,86,0.12)" }}>
+              backgroundColor: p.page.fill, boxShadow: t.pageShadow }}>
               <Each of={p.page.shapes} key="index">
                 {(s, i) => (
                   <View style={{
@@ -117,11 +117,11 @@ export function SlideDocument(p: {
                         style={{ flex: 1, justifyContent: s().anchor === "center" ? "center" : s().anchor === "bottom" ? "flex-end" : "flex-start",
                           paddingTop: size(s().top ?? 2), paddingBottom: size(s().bottom ?? 2),
                           paddingLeft: size(s().left ?? 3), paddingRight: size(s().right ?? 3) }}
-                        hoverStyle={{ backgroundColor: t.mistBlueSoft }} focusVisibleStyle={toolFocus}
-                        selectedStyle={{ boxShadow: "inset 0 0 0 1.5px #5E8CF2", backgroundColor: t.mistBlueHover }}>
+                        hoverStyle={{ backgroundColor: t.mistBlueSoft }} focusVisibleStyle={toolFocus()}
+                        selectedStyle={{ boxShadow: "inset 0 0 0 1.5px " + token("ring"), backgroundColor: t.mistBlueHover }}>
                         <Each of={s().lines} key="index">
                           {(line) => (
-                            <Text style={{ color: line().color ?? "#181B23", fontSize: Math.max(3,size(line().size)),
+                            <Text style={{ color: line().color ?? token("document-ink"), fontSize: Math.max(3,size(line().size)),
                               fontWeight: line().bold ? 700 : 400, fontStyle: line().italic ? "italic" : "normal",
                               lineHeight: Math.max(4,size(line().size*1.22)), textAlign: line().align }}>
                               {(line().marker ? line().marker + " " : "") + line().text}
@@ -138,7 +138,7 @@ export function SlideDocument(p: {
         </Scroll>
       </View>
       <View style={{ ...rail, gap: 10 }}>
-        <Text style={{ ...face, flex: 1, color: notice() ? t.creamText : t.secondary, numberOfLines: 2 }}>
+        <Text style={{ ...face(), flex: 1, color: notice() ? t.creamText : t.secondary, numberOfLines: 2 }}>
           {notice() || (current() < 0 ? "点文字框选择原文，切换到文字视图可划选句子。" :
             "已选文本框  ·  " + content(p.page.shapes[current()]))}
         </Text>

@@ -1,5 +1,6 @@
-import { Button, Toolbar, TextView, type TextViewBlock } from "nsh/base";
+import { Button, Toolbar, ToolbarSeparator, TextView, type TextViewBlock } from "nsh/base";
 import { Scroll, Text, View, type InputRef } from "nsh";
+import { Icon } from "./Art";
 import { hint, toolFocus } from "./ReaderControls";
 import { tokens as t } from "./theme";
 
@@ -8,9 +9,9 @@ const code = String.fromCharCode(96);
 const formats = [
   { label: "二级标题", mark: "H2", line: true, prefix: "## ", example: "小标题" },
   { label: "加粗", mark: "B", prefix: "**", suffix: "**", example: "重点" },
-  { label: "无序列表", mark: "• 列表", line: true, prefix: "- ", example: "要点" },
-  { label: "任务清单", mark: "☐ 清单", line: true, prefix: "- [ ] ", example: "待复习" },
-  { label: "引用文字", mark: "❝ 引用", line: true, prefix: "> ", example: "原文" },
+  { label: "无序列表", mark: "列表", icon: "list", line: true, prefix: "- ", example: "要点" },
+  { label: "任务清单", mark: "清单", icon: "list-checks", line: true, prefix: "- [ ] ", example: "待复习" },
+  { label: "引用文字", mark: "引用", icon: "quote", line: true, prefix: "> ", example: "原文" },
   { label: "行内代码", mark: "</>", prefix: code, suffix: code, example: "code" },
   { label: "行内公式", mark: "ƒx", prefix: "$", suffix: "$", example: "x^2" },
 ];
@@ -39,17 +40,22 @@ export function MarkdownTools(p: {
   }
   return (
     <Scroll horizontal style={{ height: 36, flexShrink: 0 }}>
-      <Toolbar accessibilityLabel="Markdown 格式" style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      <Toolbar accessibilityLabel="Markdown 格式" style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
         <Each of={formats} key={(f) => f.label}>
-          {(f) => (
-            <Button tooltip={hint(f().label)} focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.75 }} accessibilityLabel={f().label} onPress={() => format(f())}
-              disabled={p.disabled} disabledStyle={{ opacity: 0.5 }}
-              style={{
-                height: 32, justifyContent: "center", alignItems: "center", borderRadius: 8, paddingHorizontal: 10,
-                backgroundColor: t.paperSubtle, borderWidth: 1, borderColor: t.borderSubtle,
-              }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
-              <Text style={{ fontSize: 13, color: t.secondary, fontWeight: f().mark === "B" ? 750 : 550 }}>{f().mark}</Text>
-            </Button>
+          {(f, i) => (
+            <>
+              <If when={i() === 2 || i() === 5}>
+                <ToolbarSeparator style={{ width: 1, height: 17, backgroundColor: t.hairline, marginHorizontal: 4 }} />
+              </If>
+              <Button tooltip={hint(f().label)} focusVisibleStyle={toolFocus()} activeStyle={{ backgroundColor: t.pressed }}
+                accessibilityLabel={f().label} onPress={() => format(f())} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }}
+                style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4,
+                  minWidth: 31, height: 31, borderRadius: 6, paddingHorizontal: 6 }}
+                hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
+                <If when={!!f().icon}><Icon name={f().icon!} size={14} color={t.secondary} /></If>
+                <Text style={{ fontSize: 13, color: t.ink, fontWeight: f().mark === "B" ? 800 : 550 }}>{f().mark}</Text>
+              </Button>
+            </>
           )}
         </Each>
       </Toolbar>

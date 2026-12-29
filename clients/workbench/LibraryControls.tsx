@@ -1,17 +1,17 @@
-import { Text, View } from "nsh";
+import { token, Text, View } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { hint, toolFocus, rail } from "./ReaderControls";
-import type { Doc } from "./sdk";
-import { tokens as t } from "./theme";
+import type { Activity, Doc } from "./sdk";
+import { tokens as t, ui, tabularNums } from "./theme";
 
 // The same file keeps the same visual identity when filtering or reordering.
 const formats = {
-  docx: ["W", "Word", "#295CAD", "#E6EEFF"],
-  pptx: ["P", "PowerPoint", "#AE4825", "#FFECE6"],
-  xlsx: ["X", "Excel", "#167456", "#DCF5EB"],
-  pdf: ["PDF", "PDF", "#B63941", "#FFE8EB"],
-  md: ["MD", "Markdown", "#6262AC", "#EFEEFD"],
+  docx: ["W", "Word", "word-text", "word-tile"],
+  pptx: ["P", "PowerPoint", "slide-text", "slide-tile"],
+  xlsx: ["X", "Excel", "sheet-text", "sheet-tile"],
+  pdf: ["PDF", "PDF", "pdf-text", "pdf-tile"],
+  md: ["MD", "Markdown", "note-text", "note-tile"],
 } as const;
 
 export function formatOf(doc?: Doc) {
@@ -25,10 +25,10 @@ export function FileBadge(p: { doc: Doc; small?: boolean }) {
   const size = () => p.small ? 25 : 30;
   return (
     <View style={{ width: size(), height: size(), borderRadius: 7, alignItems: "center", justifyContent: "center",
-      backgroundColor: type()?.[3] ?? t.mistBlueSoft }}>
+      backgroundColor: type() ? token(type()![3]) : t.mistBlueSoft }}>
       <If when={!!type()} else={<Icon name={p.doc.kind === "book" ? "notebook-text" : "file-text"} size={16} color={t.mistBlueText} />}>
         <Text style={{ fontSize: type()?.[0].length === 3 ? 9.5 : type()?.[0].length === 2 ? 11.5 : 15,
-          fontWeight: 750, color: type()?.[2] ?? t.ink }}>{type()?.[0]}</Text>
+          fontWeight: 750, color: token(type()![2]) }}>{type()?.[0]}</Text>
       </If>
     </View>
   );
@@ -36,22 +36,23 @@ export function FileBadge(p: { doc: Doc; small?: boolean }) {
 
 export function StudioTabs(p: { current: "chat" | "studio"; pending: number; set: (value: "chat" | "studio") => void }) {
   return (
-    <Tabs accessibilityLabel="右侧工作区" style={{ ...rail, gap: 2, flex: 1, padding: 3, borderRadius: 10, backgroundColor: "#E9EDF6" }}>
+    <Tabs accessibilityLabel="右侧工作区" style={{ ...rail, gap: 2, flex: 1, padding: 3, borderRadius: 10, backgroundColor: t.track }}>
       <Each of={["chat", "studio"] as const} key={(id) => id}>
         {(id) => (
-          <Tab selected={p.current === id()} onPress={() => p.set(id())}
+          <Tab accessibilityLabel={id() === "chat" ? "侧栏对话" : "侧栏 Studio"} selected={p.current === id()} onPress={() => p.set(id())}
             style={{ ...rail, flex: 1, justifyContent: "center", minHeight: 29, paddingHorizontal: 5, borderRadius: 8,
               borderWidth: 1, borderColor: p.current === id() ? t.borderSubtle : "transparent",
               backgroundColor: p.current === id() ? t.paper : "transparent",
-              boxShadow: p.current === id() ? "0 1px 4px rgba(40,60,110,0.07)" : undefined }}
-            hoverStyle={{ backgroundColor: t.glassStrong }} focusVisibleStyle={toolFocus}>
+              boxShadow: p.current === id() ? t.lift : undefined }}
+            hoverStyle={{ backgroundColor: t.glassStrong }} focusVisibleStyle={toolFocus()}>
             <Icon name={id() === "chat" ? "message-circle" : "sparkles"} size={14}
               color={p.current === id() ? t.mistBlueText : t.secondary} />
             <Text style={{ fontSize: 13, fontWeight: p.current === id() ? 650 : 500, color: p.current === id() ? t.ink : t.secondary }}>
               {id() === "chat" ? "对话" : "Studio"}
             </Text>
             <If when={id() === "studio" && p.pending > 0}>
-              <Text style={{ fontSize: 11, fontWeight: 650, color: t.mistBlueText }}>{p.pending}</Text>
+              <Text style={{ fontSize: 11, fontWeight: 650, color: t.mistBlueText }}
+                tooltip={hint(p.pending + " 项待练习")}>{p.pending}</Text>
             </If>
           </Tab>
         )}
@@ -64,15 +65,50 @@ const toolTips = [
   "回顾答错的题目和解析", "在本册创建 Markdown 笔记", "从材料整理一张问答卡片",
 ];
 export function StudioTool(p: { index: number; icon: string; name: string; action: () => void }) {
+  const create = () => p.index >= 4;
   return (
     <Button onPress={p.action} accessibilityLabel={p.name} tooltip={hint(toolTips[p.index])}
-      style={{ ...rail, flex: 1, gap: 8, height: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: t.borderSubtle,
-        borderRadius: 10, backgroundColor: t.glassStrong }}
-      hoverStyle={{ backgroundColor: t.paper, borderColor: t.mistBlueBorder, boxShadow: "0 2px 8px rgba(40,60,110,0.05)" }}
-      focusVisibleStyle={toolFocus} activeStyle={{ backgroundColor: t.mistBlueSoft }}>
-      <Icon name={p.icon} color={p.index < 4 ? t.mistBlueText : t.lavenderText} size={16} />
+      style={{ ...rail, flex: 1, gap: 8, height: 42, paddingHorizontal: 9, borderWidth: 1, borderColor: t.hairline,
+        borderRadius: ui.radius, backgroundColor: t.paper }}
+      hoverStyle={{ borderColor: t.mistBlueBorder, boxShadow: t.lift }}
+      focusVisibleStyle={toolFocus()} activeStyle={{ backgroundColor: t.mistBlueSoft }}>
+      <View style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 6,
+        backgroundColor: create() ? t.lavenderSoft : t.mistBlueSoft }}>
+        <Icon name={p.icon} color={create() ? t.lavenderText : t.mistBlueText} size={15} />
+      </View>
       <Text style={{ fontSize: 13.5, fontWeight: 550, color: t.ink, flex: 1, numberOfLines: 1 }}>{p.name}</Text>
-      <Icon name="chevron-right" size={12} color={t.tertiary} />
+    </Button>
+  );
+}
+
+export function ActivityRow(p: {
+  activity: Activity; book?: string; inBook: boolean; active: boolean; action: () => void;
+}) {
+  const card = () => p.activity.kind === "flashcard";
+  const needsReview = () => p.activity.step === "review" || (!!p.activity.attempts && !p.activity.streak);
+  const kind = () => card() ? "卡片" : p.activity.kind === "multiple" ? "选择题" :
+    p.activity.kind === "polynomial" ? "计算题" : "填空题";
+  const state = () => p.activity.step === "check_source" ? "需核对来源" : p.activity.step === "locked" ? "等待前置练习" :
+    p.activity.step === "review" ? "到期复习" : p.activity.attempts
+      ? "已练习 " + p.activity.attempts + " 次  ·  连续答对 " + p.activity.streak + " 次"
+      : p.inBook || !p.book ? kind() + "  ·  未开始" : kind() + "  ·  " + p.book;
+  return (
+    <Button selected={p.active} onPress={p.action} accessibilityLabel={p.activity.topic + " · " + state()}
+      tooltip={hint(p.activity.topic)} focusVisibleStyle={toolFocus()}
+      style={{ ...rail, padding: 8, minHeight: 54, gap: 10, borderRadius: ui.radius }}
+      hoverStyle={{ backgroundColor: t.hover }} selectedStyle={{ backgroundColor: t.selected }}
+      activeStyle={{ backgroundColor: t.pressed }}>
+      <View style={{ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center",
+        backgroundColor: needsReview() ? t.creamSoft : p.activity.streak ? t.paper : card() ? t.lavenderSoft : t.mistBlueSoft }}>
+        <Icon name={needsReview() ? "rotate-ccw" : p.activity.streak ? "circle-check" : card() ? "layers" :
+          p.activity.kind === "multiple" ? "list-checks" : "pencil-line"}
+          color={needsReview() ? t.creamText : p.activity.streak ? t.emeraldText : card() ? t.lavenderText : t.mistBlueText} size={16} />
+      </View>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={{ ...ui.text, numberOfLines: 1, fontWeight: 550 }}>{p.activity.topic}</Text>
+        <Text style={{ ...ui.caption, numberOfLines: 1, ...tabularNums }}>{state()}</Text>
+      </View>
+      <Icon name="chevron-right" size={14} color={t.tertiary} />
     </Button>
   );
 }

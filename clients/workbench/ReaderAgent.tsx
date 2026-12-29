@@ -1,4 +1,4 @@
-import { cleanup, signal, Scroll, Text, View, type ScrollRef } from "nsh";
+import { token, cleanup, signal, Scroll, Text, View, type ScrollRef } from "nsh";
 import { Button, Input, Toolbar } from "nsh/base";
 import { Icon } from "./Art";
 import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReference } from "./agentBoard";
@@ -10,7 +10,7 @@ import { ResearchPublication } from "./ResearchPublication";
 import { api, query, type AgentPreview, type AgentStatus, type AgentSummary, type Doc, type ReadingSource, type ResearchReceipt } from "./sdk";
 import { officeOrder, tabLabel } from "./office";
 import { partLabel } from "./passages";
-import { tabularNums, tokens as t } from "./theme";
+import { tabularNums, tokens as t, ui } from "./theme";
 
 export const objectives = [
   { label: "考点辨析", icon: "graduation-cap", value: "请用中文梳理选文的核心考点，对照易混概念，给出一道自测题和解析。标明依据和不确定之处。" },
@@ -23,9 +23,9 @@ const stages = [
   { id: "tutor", name: "讲解", icon: "book-open" }, { id: "reviewer", name: "复核", icon: "circle-check" },
 ];
 const labels = { queued: "等待启动", running: "执行中", done: "已完成", cancelled: "已停止", failed: "未完成" };
-const title = { color: t.ink, fontSize: 16, fontWeight: 650 } as const;
-const small = { color: t.secondary, fontSize: 12.5, lineHeight: 19 };
-const group = { gap: 10, padding: 14, borderColor: t.borderSubtle, borderWidth: 1, borderRadius: 12 } as const;
+const title = () => ({ color: t.ink, fontSize: 16, fontWeight: 650 } as const);
+const small = () => ({ color: t.secondary, fontSize: 12.5, lineHeight: 19 });
+const group = () => ({ gap: 10, padding: 14, borderColor: t.borderSubtle, borderWidth: 1, borderRadius: 12 } as const);
 type Answer = { question: string; response: string; sources: ReadingSource[]; board?: ReturnType<typeof agentBoard> };
 export const activeRun = (run?: AgentSummary) => run?.state === "queued" || run?.state === "running";
 
@@ -38,12 +38,12 @@ function Timeline(p: { run?: AgentStatus }) {
   const done = () => p.run?.steps.filter((s) => s.state === "done").length ?? 0;
   const stage = () => stages.filter((s) => status(s.id) === "running").map((s) => s.name).join("、");
   return (
-    <View style={{ ...group, gap: 14, backgroundColor: t.paperSubtle }}>
+    <View style={{ ...group(), gap: 14, backgroundColor: t.paperSubtle }}>
       <View style={rail}>
-        <Text style={{ ...title, fontSize: 14, flex: 1 }}>
+        <Text style={{ ...title(), fontSize: 14, flex: 1 }}>
           {p.run ? (stage() ? "正在" + stage() : labels[p.run.state]) : "四步核对资料"}
         </Text>
-        <Text style={{ ...small, ...tabularNums }}>{p.run ? done() + " / 4 步" : "最多 4 次模型调用"}</Text>
+        <Text style={{ ...small(), ...tabularNums }}>{p.run ? done() + " / 4 步" : "最多 4 次模型调用"}</Text>
       </View>
       <View style={{ ...rail, justifyContent: "space-between" }}>
         <Each of={stages} key={(s) => s.id}>
@@ -52,7 +52,7 @@ function Timeline(p: { run?: AgentStatus }) {
               <If when={i() !== 0}><View style={{ flex: 1, backgroundColor: t.borderStrong, height: 1, marginBottom: 22 }} /></If>
               <View style={{ gap: 5, alignItems: "center", minWidth: 42 }}>
                 <View style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center",
-                  backgroundColor: status(s().id) === "done" ? "#DDF5ED" : status(s().id) === "running" ? t.mistBlueText : t.paper,
+                  backgroundColor: status(s().id) === "done" ? token("success-soft") : status(s().id) === "running" ? t.mistBlueText : t.paper,
                   borderWidth: 1, borderColor: status(s().id) ? "transparent" : t.borderStrong }}>
                   <Icon name={status(s().id) === "done" ? "check" : s().icon} size={16}
                     color={status(s().id) === "done" ? t.emeraldText : status(s().id) === "running" ? t.paper : t.secondary} />
@@ -66,7 +66,7 @@ function Timeline(p: { run?: AgentStatus }) {
         </Each>
       </View>
       <If when={!!p.run} else={
-        <Text style={small}>查证与讲解会同时进行，最后由复核步骤对照原文，合成一份回答。</Text>
+        <Text style={small()}>查证与讲解会同时进行，最后由复核步骤对照原文，合成一份回答。</Text>
       }>
         <Meter label="已完成的 Agent 步骤" value={25 * done()} muted={p.run?.state === "cancelled"} />
       </If>
@@ -270,11 +270,11 @@ export function ReaderAgent(p: {
   };
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ ...rail, height: 50, paddingHorizontal: 14, gap: 8, borderBottomWidth: 1, borderColor: t.divider }}>
+      <View style={ui.panelHeader}>
         <View style={{ borderRadius: 9, width: 29, height: 29, alignItems: "center", justifyContent: "center", backgroundColor: t.mistBlueSoft }}>
           <Icon name="network" color={t.mistBlueText} size={17} />
         </View>
-        <Text style={{ ...title, flex: 1 }}>{"Agent" + (publishing() ? " · 笔记" : recent() ? " · 任务记录" : " · 研读")}</Text>
+        <Text style={{ ...title(), flex: 1 }}>{"Agent" + (publishing() ? " · 笔记" : recent() ? " · 任务记录" : " · 研读")}</Text>
         <Toolbar accessibilityLabel="Agent 任务" style={rail}>
           <If when={preparing() && !!p.model && !!p.configure}>
             <Tool name="更改 Agent 模型" icon="settings" disabled={pending()} onPress={configure} />
@@ -292,12 +292,12 @@ export function ReaderAgent(p: {
             <Timeline />
             <If when={!!p.returnToReader}>
               <Tool icon="book-open" label="回到原文继续选段" kind="subtle" onPress={() => p.returnToReader?.()} disabled={pending()} />
-              <Text style={small}>选好后点「返回 Agent」，再点「加入当前选文」。</Text>
+              <Text style={small()}>选好后点「返回 Agent」，再点「加入当前选文」。</Text>
             </If>
             <AgentSources clips={clips()} onChange={(items) => { clips.set(items); notice.set(""); }}
               book={book} docs={p.docs} capture={p.capture} disabled={pending()} />
             <View style={{ gap: 9 }}>
-              <Text style={{ ...title, fontSize: 14 }}>想让 Agent 帮你做什么？</Text>
+              <Text style={{ ...title(), fontSize: 14 }}>想让 Agent 帮你做什么？</Text>
               <Toolbar accessibilityLabel="研读目标" style={{ ...rail, flexWrap: "wrap" }}>
                 <Each of={objectives} key={(item) => item.label}>
                   {(item) => <Tool label={item().label} icon={item().icon} kind="quiet"
@@ -315,15 +315,15 @@ export function ReaderAgent(p: {
                   borderRadius: 11, borderWidth: 1, borderColor: t.borderStrong }} focusStyle={{ borderColor: t.mistBlue }} />
               <If when={diagram()}>
                 <View style={rail}>
-                  <Text style={{ ...small, flex: 1 }}>可修改问题。下一步会展示生成图解所需的格式说明。</Text>
+                  <Text style={{ ...small(), flex: 1 }}>可修改问题。下一步会展示生成图解所需的格式说明。</Text>
                   <Tool label="取消图解" onPress={() => diagram.set(false)} disabled={pending()} />
                 </View>
               </If>
             </View>
             <If when={!p.model}>
-              <View style={{ ...group, backgroundColor: t.paperSubtle }}>
-                <Text style={title}>连接模型后可启动 Agent</Text>
-                <Text style={small}>在工作空间设置中保存模型名称、接口和密钥。每次任务都会先展示要发送的原文。</Text>
+              <View style={{ ...group(), backgroundColor: t.paperSubtle }}>
+                <Text style={title()}>连接模型后可启动 Agent</Text>
+                <Text style={small()}>在工作空间设置中保存模型名称、接口和密钥。每次任务都会先展示要发送的原文。</Text>
                 <View style={{ ...rail, flexWrap: "wrap" }}>
                   <If when={!!p.configure}><Tool label="配置模型" kind="subtle" icon="settings" onPress={configure} /></If>
                   <Tool label="使用本地伴读" icon="book-open" onPress={p.offline} />
@@ -332,44 +332,44 @@ export function ReaderAgent(p: {
             </If>
           </If>
           <If when={!!recent()}>
-            <If when={!recent()?.length}><Text style={small}>这本笔记本还没有 Agent 任务。</Text></If>
+            <If when={!recent()?.length}><Text style={small()}>这本笔记本还没有 Agent 任务。</Text></If>
             <Each of={recent() ?? []} key={(item) => item.id}>
               {(item) => (
-                <Button style={{ ...group, ...rail, gap: 10 }} focusVisibleStyle={toolFocus}
+                <Button style={{ ...group(), ...rail, gap: 10 }} focusVisibleStyle={toolFocus()}
                   hoverStyle={{ backgroundColor: t.paperSubtle }} onPress={() => open(item())}>
                   <Icon name={item().state === "done" ? "circle-check" : "clock"} color={t.mistBlueText} />
                   <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={{ ...title, fontSize: 14, numberOfLines: 2 }}>{item().prompt.split("\n\n用一行 # 总标题")[0]}</Text>
-                    <Text style={{ ...small, ...tabularNums }}>{new Date(item().created*1000).toLocaleString()}</Text>
+                    <Text style={{ ...title(), fontSize: 14, numberOfLines: 2 }}>{item().prompt.split("\n\n用一行 # 总标题")[0]}</Text>
+                    <Text style={{ ...small(), ...tabularNums }}>{new Date(item().created*1000).toLocaleString()}</Text>
                   </View>
-                  <Text style={small}>{labels[item().state]}</Text>
+                  <Text style={small()}>{labels[item().state]}</Text>
                   <Icon name="chevron-right" size={14} />
                 </Button>
               )}
             </Each>
-            <Text style={small}>这里显示最近 12 个任务。所有已完成的回答都可在对话历史查看。</Text>
+            <Text style={small()}>这里显示最近 12 个任务。所有已完成的回答都可在对话历史查看。</Text>
           </If>
           <If when={!!preview()}>
-            <Text style={{ ...title, fontSize: 21 }}>核对即将发送的内容</Text>
-            <View style={{ ...group, backgroundColor: t.paperSubtle }}>
-              <Text style={title}>{preview()?.model}</Text>
-              <Text style={small}>{preview()?.endpoint}</Text>
-              <Text style={small}>
+            <Text style={{ ...title(), fontSize: 21 }}>核对即将发送的内容</Text>
+            <View style={{ ...group(), backgroundColor: t.paperSubtle }}>
+              <Text style={title()}>{preview()?.model}</Text>
+              <Text style={small()}>{preview()?.endpoint}</Text>
+              <Text style={small()}>
                 {"最多 " + preview()?.max_calls + " 次模型请求，提供方可能计费。确认有效至 " +
                   new Date((preview()?.expires ?? 0)*1000).toLocaleTimeString() + "。"}
               </Text>
-              <Text style={small}>规划后可以在选文内查找或计算多项式，最多使用 4 次本地工具。相同模型会收到选文、问题和前几步的结果。不会附加历史对话、图片或整份附件。</Text>
+              <Text style={small()}>规划后可以在选文内查找或计算多项式，最多使用 4 次本地工具。相同模型会收到选文、问题和前几步的结果。不会附加历史对话、图片或整份附件。</Text>
             </View>
             <If when={preview()?.ready === false}>
-              <Text style={{ ...small, color: t.creamText }}>此服务还没有可用的密钥。配置后可以返回原任务重新预览。</Text>
+              <Text style={{ ...small(), color: t.creamText }}>此服务还没有可用的密钥。配置后可以返回原任务重新预览。</Text>
             </If>
-            <Text style={title}>问题</Text>
+            <Text style={title()}>问题</Text>
             <Text style={{ fontSize: 15, lineHeight: 23, color: t.ink }}>{preview()?.payload.instruction}</Text>
             <Each of={preview()?.payload.evidence.sources ?? []} key="index">
               {(s,i) => (
-                <View style={group}>
-                  <Text style={{ ...title, fontSize: 14 }}>{(i()+1) + "  " + s().title + " · " + sourceLabel(s(),s().title)}</Text>
-                  <Text style={{ ...small, fontSize: 11.5 }}>{"版本 " + s().rev + "   ·   索引 " + s().part + "   ·   " + s().id}</Text>
+                <View style={group()}>
+                  <Text style={{ ...title(), fontSize: 14 }}>{(i()+1) + "  " + s().title + " · " + sourceLabel(s(),s().title)}</Text>
+                  <Text style={{ ...small(), fontSize: 11.5 }}>{"版本 " + s().rev + "   ·   索引 " + s().part + "   ·   " + s().id}</Text>
                   <Text style={{ fontSize: 14, lineHeight: 22, color: t.ink }}>{s().text}</Text>
                 </View>
               )}
@@ -378,22 +378,22 @@ export function ReaderAgent(p: {
           <If when={!!run() && !publishing()}>
             <Timeline run={run()} />
             <If when={!!board()} else={
-              <Text style={{...title,lineHeight:24}}>{(answer()?.question ?? run()?.prompt ?? "").split("\n\n用一行 # 总标题")[0]}</Text>
+              <Text style={{...title(),lineHeight:24}}>{(answer()?.question ?? run()?.prompt ?? "").split("\n\n用一行 # 总标题")[0]}</Text>
             }>
               <View style={rail}>
-                <Text style={{...title,flex:1}}>{"研读要点  ·  " + board()!.points.length + " 项"}</Text>
+                <Text style={{...title(),flex:1}}>{"研读要点  ·  " + board()!.points.length + " 项"}</Text>
                 <Tool label={showGoal() ? "收起问题" : "查看问题"} icon="message-circle" onPress={()=>showGoal.set(!showGoal())} />
               </View>
-              <If when={showGoal()}><Text style={small}>{answer()?.question}</Text></If>
+              <If when={showGoal()}><Text style={small()}>{answer()?.question}</Text></If>
             </If>
             <If when={activeRun(run())}>
-              <Text style={small}>可以继续阅读，关闭面板后任务仍会运行。停止后不再发起下一步，已经发出的请求可能已计费。</Text>
+              <Text style={small()}>可以继续阅读，关闭面板后任务仍会运行。停止后不再发起下一步，已经发出的请求可能已计费。</Text>
             </If>
             <If when={run()?.state === "cancelled"}>
-              <Text style={small}>任务已停止，没有写入回答。已发送的请求无法撤回。</Text>
+              <Text style={small()}>任务已停止，没有写入回答。已发送的请求无法撤回。</Text>
             </If>
             <If when={run()?.state === "failed"}>
-              <Text style={small}>任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。</Text>
+              <Text style={small()}>任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。</Text>
               <If when={!!p.configure}><Tool label="检查模型配置" icon="settings" kind="quiet" onPress={configure} /></If>
             </If>
             <If when={!!answer()}>
@@ -402,7 +402,7 @@ export function ReaderAgent(p: {
                   canLocate={(i) => !!docOf(answer()!.sources[board()!.points[i].source])}
                   onChoose={(i) => inspectSource(board()!.points[i].source,board()!.points[i].quote,false)}
                   onSource={(quote,i) => inspectSource(board()!.points[i].source,quote)} />
-                <Text style={small}>
+                <Text style={small()}>
                   {board()?.partial ? "仅展示能唯一对应到原文的要点。其余内容请查看完整回答。" :
                     "引句已匹配到所选原文。请自行核对模型的解释。"}
                 </Text>
@@ -413,27 +413,27 @@ export function ReaderAgent(p: {
                 <ReadingText text={answer()?.response ?? ""} />
               </If>
               <If when={!board() && answer()?.question.endsWith(diagramFormat)}>
-                <Text style={small}>未能唯一匹配两条原文，已显示完整回答。</Text>
+                <Text style={small()}>未能唯一匹配两条原文，已显示完整回答。</Text>
               </If>
-              <Text style={{ ...title, fontSize: 14 }}>本次使用的原文</Text>
+              <Text style={{ ...title(), fontSize: 14 }}>本次使用的原文</Text>
               <Each of={answer()?.sources ?? []} key="index">
                 {(s,i) => (
-                  <Button style={{ ...group, gap: 6, backgroundColor: t.paperSubtle }} focusVisibleStyle={toolFocus}
+                  <Button style={{ ...group(), gap: 6, backgroundColor: t.paperSubtle }} focusVisibleStyle={toolFocus()}
                     accessibilityLabel={"查看来源 " + (i()+1)} selected={i() === writingIndex()}
                     selectedStyle={{ borderColor: t.mistBlueBorder, backgroundColor: t.mistBlueSoft }}
                     disabled={!docOf(s())} hoverStyle={{ backgroundColor: t.mistBlueSoft }}
                     onPress={() => inspectSource(i())}>
                     <View style={rail}>
-                      <Text style={{ ...small, flex: 1, color: t.mistBlueText, fontWeight: 600 }}>
+                      <Text style={{ ...small(), flex: 1, color: t.mistBlueText, fontWeight: 600 }}>
                         {(i()+1) + "  " + (docOf(s())?.title ?? "原始版本不可用") + " · " + sourceLabel(s(),docOf(s())?.title ?? "")}
                       </Text>
                       <If when={!!docOf(s())}><Icon name="arrow-up-right" size={15} /></If>
                     </View>
-                    <Text style={{ ...small, numberOfLines: 3 }}>{s().quote}</Text>
+                    <Text style={{ ...small(), numberOfLines: 3 }}>{s().quote}</Text>
                   </Button>
                 )}
               </Each>
-              <Text style={small}>回答已存入对话历史。请对照引用的原文核实结论。</Text>
+              <Text style={small()}>回答已存入对话历史。请对照引用的原文核实结论。</Text>
             </If>
           </If>
           <If when={publishing()}>
@@ -442,26 +442,26 @@ export function ReaderAgent(p: {
         </View>
       </Scroll>
       <If when={!!notice()}>
-        <Text style={{ ...small, color: t.creamText, paddingHorizontal: 16, paddingBottom: 9 }}>{notice()}</Text>
+        <Text style={{ ...small(), color: t.creamText, paddingHorizontal: 16, paddingBottom: 9 }}>{notice()}</Text>
       </If>
       <If when={!recent()}>
         <View style={{ padding: 14, gap: 9, borderTopWidth: 1, borderColor: t.divider }}>
           <If when={preparing()}>
             <View style={{ ...rail, justifyContent: "space-between" }}>
-              <Text style={{ ...small, ...tabularNums, flex: 1 }}>{clips().length + " 段  ·  " + total() + " 字"}</Text>
-              <Text style={{ ...small, flexShrink: 1, numberOfLines: 1 }}>{p.model || "未配置模型"}</Text>
+              <Text style={{ ...small(), ...tabularNums, flex: 1 }}>{clips().length + " 段  ·  " + total() + " 字"}</Text>
+              <Text style={{ ...small(), flexShrink: 1, numberOfLines: 1 }}>{p.model || "未配置模型"}</Text>
             </View>
             <Tool icon="arrow-right" label="预览 Agent 任务" kind="solid" testID="agent-preview" onPress={inspect}
               disabled={!p.model || !clips().length || !question().trim() || pending()} />
           </If>
           <If when={!!preview()}>
-            <If when={expired()}><Text style={{ ...small, color: t.creamText }}>本次预览已过期，请返回修改后重新预览。</Text></If>
+            <If when={expired()}><Text style={{ ...small(), color: t.creamText }}>本次预览已过期，请返回修改后重新预览。</Text></If>
             <View style={rail}>
               <Tool label="返回修改" icon="chevron-left" onPress={reset} disabled={pending()} />
               <If when={preview()?.ready === false} else={
                 <Tool label="确认调用 Agent" icon="arrow-up" kind="solid" grow onPress={start} disabled={pending() || expired()} />
               }>
-                <If when={!!p.configure} else={<Text style={small}>请先配置模型密钥。</Text>}>
+                <If when={!!p.configure} else={<Text style={small()}>请先配置模型密钥。</Text>}>
                   <Tool label="配置 API Key" icon="settings" kind="solid" grow onPress={configure} />
                 </If>
               </If>
@@ -469,7 +469,7 @@ export function ReaderAgent(p: {
           </If>
           <If when={!!run() && !publishing()}>
             <If when={!!answer() && !!writingSource() && (answer()?.sources.length ?? 0) > 1}>
-              <Text style={{ ...small, numberOfLines: 2 }}>
+              <Text style={{ ...small(), numberOfLines: 2 }}>
                 {"写笔记将引用来源 " + (writingIndex()+1) + " · " + writingSource()?.label +
                   (selectedQuote() ? "的选中引句。" : "。点上方来源可切换。")}
               </Text>

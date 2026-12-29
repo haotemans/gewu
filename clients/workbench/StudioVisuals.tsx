@@ -1,4 +1,4 @@
-import { Canvas, Overlay, Text, View, signal } from "nsh";
+import { token, Canvas, Overlay, Text, View, signal } from "nsh";
 import { Slider } from "nsh/base";
 import { Icon } from "./Art";
 import { glassStrongStyle, tabularNums, tokens } from "./theme";
@@ -37,20 +37,20 @@ export const defaultVisualExperiments: VisualExperiment[] = [
   },
 ];
 
-const sliderProps = {
+const sliderProps = () => ({
   trackStyle: { height: 22, justifyContent: "center" as const },
-  indicatorStyle: { height: 5, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.22)" },
+  indicatorStyle: { height: 5, borderRadius: 999, backgroundColor: tokens.borderStrong },
   rangeStyle: { borderRadius: 999, backgroundImage: tokens.brandGradient },
   thumbStyle: {
     width: 16,
     height: 16,
     borderRadius: 999,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: tokens.paper,
     borderWidth: 2,
     borderColor: tokens.mistBlue,
-    boxShadow: "0 2px 6px rgba(34, 48, 86, 0.18)",
+    boxShadow: tokens.lift,
   },
-};
+});
 
 function SoftmaxExperiment(p: {
   dk: () => number;
@@ -120,7 +120,7 @@ function SoftmaxExperiment(p: {
             const barW = Math.min(44, Math.max(22, slotW * 0.56));
             const labels = ["Token₁", "Token₂", "Token₃", "Token₄"];
 
-            c.strokeStyle = "#CBD5E1";
+            c.strokeStyle = token("chart-rule");
             c.lineWidth = 1;
             c.beginPath();
             c.moveTo(10, baseY);
@@ -140,7 +140,7 @@ function SoftmaxExperiment(p: {
               c.fill();
               c.globalAlpha = 1;
 
-              c.fillStyle = "#334155";
+              c.fillStyle = token("chart-label");
               c.font = "600 11px system-ui";
               c.textAlign = "center";
               c.fillText(`${Math.round(prob * 100)}%`, cx, y - 6);
@@ -168,7 +168,7 @@ function SoftmaxExperiment(p: {
             onChange={(e) => {
               if (typeof e.value === "number") p.setDk(e.value);
             }}
-            {...sliderProps}
+            {...sliderProps()}
           />
         </View>
         <View
@@ -179,12 +179,12 @@ function SoftmaxExperiment(p: {
             paddingVertical: 7,
             borderRadius: 999,
             borderWidth: 1,
-            borderColor: p.scaled() ? tokens.mistBlue : tokens.borderStrong,
-            backgroundColor: p.scaled() ? tokens.mistBlue : "#FFFFFF",
+            borderColor: p.scaled() ? tokens.mistBlueText : tokens.borderStrong,
+            backgroundColor: p.scaled() ? tokens.mistBlueText : tokens.paper,
           }}
           hoverStyle={{ opacity: 0.9 }}
         >
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: p.scaled() ? "#FFFFFF" : tokens.secondary }}>
+          <Text style={{ fontSize: 11.5, fontWeight: 600, color: p.scaled() ? tokens.paper : tokens.secondary }}>
             {p.scaled() ? "已除以 √d_k ✓" : "开启 ÷ √d_k"}
           </Text>
         </View>
@@ -244,37 +244,37 @@ function MhaFlowExperiment(p: { node: () => MhaNode; setNode: (n: MhaNode) => vo
               c.stroke();
             };
 
-            drawCurve(58, 62, 78, 62, 78, 28, 98, 28, active === "heads" ? tokens.mistBlue : "#CBD5E1");
-            drawCurve(58, 62, 78, 62, 78, 62, 98, 62, active === "heads" ? tokens.lavender : "#CBD5E1");
-            drawCurve(58, 62, 78, 62, 78, 96, 98, 96, active === "heads" ? tokens.blushPink : "#CBD5E1");
-            drawCurve(182, 28, 202, 28, 202, 62, 222, 62, active === "concat" ? tokens.mistBlue : "#CBD5E1");
-            drawCurve(182, 62, 202, 62, 202, 62, 222, 62, active === "concat" ? tokens.lavender : "#CBD5E1");
-            drawCurve(182, 96, 202, 96, 202, 62, 222, 62, active === "concat" ? tokens.blushPink : "#CBD5E1");
+            drawCurve(58, 62, 78, 62, 78, 28, 98, 28, active === "heads" ? tokens.mistBlue : token("chart-rule"));
+            drawCurve(58, 62, 78, 62, 78, 62, 98, 62, active === "heads" ? tokens.lavender : token("chart-rule"));
+            drawCurve(58, 62, 78, 62, 78, 96, 98, 96, active === "heads" ? tokens.blushPink : token("chart-rule"));
+            drawCurve(182, 28, 202, 28, 202, 62, 222, 62, active === "concat" ? tokens.mistBlue : token("chart-rule"));
+            drawCurve(182, 62, 202, 62, 202, 62, 222, 62, active === "concat" ? tokens.lavenderText : token("chart-rule"));
+            drawCurve(182, 96, 202, 96, 202, 62, 222, 62, active === "concat" ? tokens.blushPink : token("chart-rule"));
 
             // QKV box
-            c.fillStyle = active === "qkv" ? tokens.mistBlue : "#FFFFFF";
+            c.fillStyle = active === "qkv" ? tokens.mistBlueText : tokens.paper;
             c.strokeStyle = tokens.mistBlue;
             c.lineWidth = 1.5;
             c.beginPath();
             c.roundRect(8, 42, 50, 40, 10);
             c.fill();
             c.stroke();
-            c.fillStyle = active === "qkv" ? "#FFFFFF" : tokens.ink;
+            c.fillStyle = active === "qkv" ? tokens.paper : tokens.ink;
             c.font = "600 10.5px system-ui";
             c.textAlign = "center";
             c.fillText("Q K V", 33, 60);
-            c.fillStyle = active === "qkv" ? "#E2E8F0" : tokens.tertiary;
+            c.fillStyle = active === "qkv" ? tokens.paperSubtle : tokens.tertiary;
             c.font = "500 8.5px system-ui";
             c.fillText("线性投影", 33, 73);
 
             // 3 Heads
             const heads: [number, string, string, string, string][] = [
-              [14, "Head 1 · 句法", "#EBF2FE", tokens.mistBlue, "#2B58C8"],
-              [49, "Head 2 · 指代", "#F3F0FE", tokens.lavender, tokens.lavenderText],
-              [84, "Head 3 · 语义", "#FDF2F6", tokens.blushPink, tokens.blushText],
+              [14, "Head 1 · 句法", tokens.selected, tokens.mistBlue, tokens.mistBlueText],
+              [49, "Head 2 · 指代", tokens.lavenderSoft, tokens.lavender, tokens.lavenderText],
+              [84, "Head 3 · 语义", tokens.blushSoft, tokens.blushPink, tokens.blushText],
             ];
             for (const [y, label, fill, stroke, text] of heads) {
-              c.fillStyle = active === "heads" ? fill : "#FFFFFF";
+              c.fillStyle = active === "heads" ? fill : tokens.paper;
               c.strokeStyle = stroke;
               c.lineWidth = 1.3;
               c.beginPath();
@@ -287,17 +287,17 @@ function MhaFlowExperiment(p: { node: () => MhaNode; setNode: (n: MhaNode) => vo
             }
 
             // Concat box
-            c.fillStyle = active === "concat" ? tokens.lavender : "#FFFFFF";
+            c.fillStyle = active === "concat" ? tokens.lavenderText : tokens.paper;
             c.strokeStyle = tokens.lavender;
             c.lineWidth = 1.5;
             c.beginPath();
             c.roundRect(222, 42, 50, 40, 10);
             c.fill();
             c.stroke();
-            c.fillStyle = active === "concat" ? "#FFFFFF" : tokens.ink;
+            c.fillStyle = active === "concat" ? tokens.paper : tokens.ink;
             c.font = "600 10px system-ui";
             c.fillText("Concat", 247, 60);
-            c.fillStyle = active === "concat" ? "#EDE9FE" : tokens.tertiary;
+            c.fillStyle = active === "concat" ? tokens.paperSubtle : tokens.tertiary;
             c.font = "500 8.5px system-ui";
             c.fillText("× W_O", 247, 73);
           }}
@@ -316,7 +316,7 @@ function MhaFlowExperiment(p: { node: () => MhaNode; setNode: (n: MhaNode) => vo
               borderRadius: 999,
               borderWidth: 1,
               borderColor: p.node() === k ? tokens.mistBlueBorder : tokens.borderSubtle,
-              backgroundColor: p.node() === k ? tokens.mistBlueSoft : "#FFFFFF",
+              backgroundColor: p.node() === k ? tokens.mistBlueSoft : tokens.paper,
             }}
             hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}
           >
@@ -338,9 +338,9 @@ function MhaFlowExperiment(p: { node: () => MhaNode; setNode: (n: MhaNode) => vo
           padding: 10,
           borderRadius: 12,
           borderCurve: "continuous",
-          backgroundColor: "#F6F8FE",
+          backgroundColor: tokens.mistBlueSoft,
           borderWidth: 1,
-          borderColor: "rgba(94, 140, 242, 0.16)",
+          borderColor: tokens.mistBlueBorder,
           gap: 3,
         }}
       >
@@ -385,7 +385,7 @@ function DampingExperiment(p: { zeta: () => number; setZeta: (v: number) => void
             const unitH = Math.max(36, height * 0.52);
             const targetY = baseY - unitH;
 
-            c.strokeStyle = "#94A3B8";
+            c.strokeStyle = tokens.tertiary;
             c.lineWidth = 1;
             c.setLineDash([4, 4]);
             c.beginPath();
@@ -394,7 +394,7 @@ function DampingExperiment(p: { zeta: () => number; setZeta: (v: number) => void
             c.stroke();
             c.setLineDash([]);
 
-            c.strokeStyle = "#CBD5E1";
+            c.strokeStyle = token("chart-rule");
             c.beginPath();
             c.moveTo(padX, baseY);
             c.lineTo(width - padX, baseY);
@@ -448,7 +448,7 @@ function DampingExperiment(p: { zeta: () => number; setZeta: (v: number) => void
           onChange={(e) => {
             if (typeof e.value === "number") p.setZeta(Math.round(e.value * 100) / 100);
           }}
-          {...sliderProps}
+          {...sliderProps()}
         />
       </View>
     </View>
@@ -492,10 +492,10 @@ export function StudioVisualLab(p: {
               padding: 13,
               borderRadius: 16,
               borderCurve: "continuous",
-              backgroundColor: "rgba(255, 255, 255, 0.95)",
+              backgroundColor: tokens.paper,
               borderWidth: 1,
               borderColor: tokens.mistBlueBorder,
-              boxShadow: "0 2px 10px rgba(34, 48, 86, 0.04)",
+              boxShadow: tokens.lift,
               gap: 10,
             }}
           >
@@ -511,8 +511,8 @@ export function StudioVisualLab(p: {
                   backgroundImage: tokens.brandGradientSoft,
                 }}
               >
-                <Icon name="sliders-horizontal" size={12} color="#4E5CD9" />
-                <Text style={{ fontSize: 11, fontWeight: 600, color: "#4E5CD9", ...tabularNums }}>
+                <Icon name="sliders-horizontal" size={12} color={tokens.lavenderText} />
+                <Text style={{ fontSize: 11, fontWeight: 600, color: tokens.lavenderText, ...tabularNums }}>
                   {`#${idx() + 1} · ${ex().tag}`}
                 </Text>
               </View>
@@ -553,7 +553,7 @@ export function StudioVisualLab(p: {
                   paddingHorizontal: 11,
                   paddingVertical: 5,
                   borderRadius: 999,
-                  backgroundColor: p.understood()[ex().id] ? tokens.mistBlue : tokens.mistBlueSoft,
+                  backgroundColor: p.understood()[ex().id] ? tokens.mistBlueText : tokens.mistBlueSoft,
                 }}
                 hoverStyle={{ opacity: 0.9 }}
               >
@@ -561,7 +561,7 @@ export function StudioVisualLab(p: {
                   style={{
                     fontSize: 11.5,
                     fontWeight: 600,
-                    color: p.understood()[ex().id] ? "#FFFFFF" : tokens.mistBlueText,
+                    color: p.understood()[ex().id] ? tokens.paper : tokens.mistBlueText,
                   }}
                 >
                   {p.understood()[ex().id] ? "已理解 ✓" : "标记已理解"}
@@ -580,7 +580,7 @@ export function StudioVisualLab(p: {
             right: 0,
             bottom: 0,
             left: 0,
-            backgroundColor: "rgba(28, 33, 48, 0.24)",
+            backgroundColor: tokens.scrim,
             backdropFilter: "blur(6px)",
             alignItems: "center",
             justifyContent: "center",
@@ -589,7 +589,7 @@ export function StudioVisualLab(p: {
         >
           <View
             style={{
-              ...glassStrongStyle,
+              ...glassStrongStyle(),
               width: "100%",
               maxWidth: 560,
               borderRadius: 22,
@@ -610,7 +610,7 @@ export function StudioVisualLab(p: {
                     justifyContent: "center",
                   }}
                 >
-                  <Icon name="sparkles" size={16} color="#FFFFFF" />
+                  <Icon name="sparkles" size={16} color={token("brand-on")} />
                 </View>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={{ fontSize: 15, fontWeight: 650, color: tokens.ink }}>{expanded()?.title}</Text>
@@ -624,7 +624,7 @@ export function StudioVisualLab(p: {
                 accessibilityLabel="关闭交互图解大图"
                 onPress={() => expanded.set(undefined)}
                 style={{ width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" }}
-                hoverStyle={{ backgroundColor: "rgba(118, 134, 174, 0.14)" }}
+                hoverStyle={{ backgroundColor: tokens.divider }}
               >
                 <Icon name="x" size={16} color={tokens.secondary} />
               </View>
@@ -634,7 +634,7 @@ export function StudioVisualLab(p: {
                 padding: 14,
                 borderRadius: 16,
                 borderCurve: "continuous",
-                backgroundColor: "#FFFFFF",
+                backgroundColor: tokens.paper,
                 borderWidth: 1,
                 borderColor: tokens.borderSubtle,
               }}

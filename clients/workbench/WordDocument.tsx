@@ -1,4 +1,4 @@
-import { Clipboard, computed, effect, Image, Scroll, signal, Text, View, type ScrollRef, type TextStyle } from "nsh";
+import { token, Clipboard, computed, effect, Image, Scroll, signal, Text, View, type ScrollRef, type TextStyle } from "nsh";
 import { Button, Table, TableBody, TableCell, TableRow } from "nsh/base";
 import { blocks, type Entry, type Block, type WordView } from "./office";
 import { ReadingText } from "./ReadingText";
@@ -11,7 +11,7 @@ type Props = {
   parts: Part[]; start: number; end: number; index: number; view?: WordView;
   plain: boolean; jump: number; zoom: number; focus: string; move: (index: number) => void; select: (value: string) => void;
 };
-const small = { fontSize: 12.5, color: t.secondary, lineHeight: 18 };
+const small = () => ({ fontSize: 12.5, color: t.secondary, lineHeight: 18 });
 const row = { ...rail, alignItems: "flex-start" } as const;
 
 function face(entry: Entry, zoom: number): TextStyle {
@@ -24,7 +24,7 @@ function face(entry: Entry, zoom: number): TextStyle {
     fontSize: px, lineHeight: Math.round(px * (table || heading ? 1.36 : 1.66)),
     fontWeight: style?.bold || heading ? 650 : 400,
     fontStyle: style?.italic ? "italic" : "normal",
-    color: style?.color ?? t.ink,
+    color: style?.color ?? token("document-ink"),
   };
 }
 
@@ -53,9 +53,9 @@ function Paragraph(p: { reader: Props; entry: Entry; width: number }) {
           tooltip={hint("选中这一段作为伴读、笔记或 Agent 的原文")}
           style={{ minWidth: 27, paddingHorizontal: 3, marginTop: 1, height: 24, borderRadius: 6,
             alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "transparent" }}
-          focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.7 }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}
-          selectedStyle={{ backgroundColor: t.mistBlueSoft }}>
-          <Text style={{ ...small, ...tabularNums, color: selected() ? t.mistBlueText : t.tertiary,
+          focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }} hoverStyle={{ backgroundColor: token("document-selected") }}
+          selectedStyle={{ backgroundColor: token("document-selected") }}>
+          <Text style={{ ...small(), ...tabularNums, color: selected() ? token("document-primary") : token("document-secondary"),
             fontSize: 11.5, fontWeight: selected() ? 650 : 450 }}>{number()}</Text>
         </Button>
       </If>
@@ -66,10 +66,10 @@ function Paragraph(p: { reader: Props; entry: Entry; width: number }) {
           <Text style={{ ...face(p.entry,p.reader.zoom), minWidth: 18, textAlign: "center" }}>{marker()}</Text>
         </If>
         <View style={{ flex: 1, gap: 5,
-          backgroundColor: focus() && displayMath() ? t.creamSoft : "transparent" }}>
+          backgroundColor: focus() && displayMath() ? token("document-highlight") : "transparent" }}>
           <If when={!!p.entry.part.text || !images().length && !table()}>
             <ReadingText text={p.entry.part.text || " "} plain document={rich()}
-              face={displayMath() ? { fontSize: 19*p.reader.zoom, lineHeight: 31*p.reader.zoom, color: t.ink } :
+              face={displayMath() ? { fontSize: 19*p.reader.zoom, lineHeight: 31*p.reader.zoom, color: token("document-ink") } :
                 face(p.entry,p.reader.zoom)} focus={focus()} select={select} />
           </If>
           <Each of={images()} key="index">
@@ -92,7 +92,7 @@ function Matrix(p: { block: Block; reader: Props; width: number }) {
     <View style={{ marginLeft: 32, marginVertical: 7 }}>
       <Scroll horizontal>
         <Table accessibilityLabel="文档表格" testID={"word-table-" + p.block.key}
-          style={{ width: width(), borderWidth: 1, borderRadius: 6, overflow: "hidden", borderColor: t.borderStrong }}>
+          style={{ width: width(), borderWidth: 1, borderRadius: 6, overflow: "hidden", borderColor: token("document-line") }}>
           <TableBody>
             <Each of={p.block.rows ?? []} key={(r) => r.number}>
               {(r, i) => (
@@ -101,9 +101,9 @@ function Matrix(p: { block: Block; reader: Props; width: number }) {
                     {(cell, j) => (
                       <TableCell style={{
                         flexGrow: cell().weight, flexBasis: 0, minWidth: 0,
-                        borderColor: t.borderStrong, borderRightWidth: j() < r().cells.length-1 ? 1 : 0,
+                        borderColor: token("document-line"), borderRightWidth: j() < r().cells.length-1 ? 1 : 0,
                         borderBottomWidth: !cell().continued && i()+1 < p.block.rows!.length ? 1 : 0,
-                        backgroundColor: cell().entries[0].style?.cellFill ?? (r().number ? t.paper : "#F0F4FB"),
+                        backgroundColor: cell().entries[0].style?.cellFill ?? (r().number ? token("document") : token("document-header")),
                       }}>
                         <Each of={cell().entries} key={(e) => e.index}>
                           {(entry) => (
@@ -113,7 +113,7 @@ function Matrix(p: { block: Block; reader: Props; width: number }) {
                               style={{ flexGrow: 1, justifyContent: "center", paddingVertical: 7, paddingHorizontal: 8,
                                 borderWidth: 1.5, borderColor: "transparent", minHeight: 27 }}
                               selected={p.reader.index === entry().index} selectedStyle={{ borderColor: t.mistBlue }}
-                              focusVisibleStyle={toolFocus} hoverStyle={{ borderColor: t.mistBlueBorder }}>
+                              focusVisibleStyle={toolFocus()} hoverStyle={{ borderColor: t.mistBlueBorder }}>
                               <Paragraph reader={p.reader} entry={entry()} width={width() * cell().span / (p.block.columns ?? 1)} />
                             </Button>
                           )}
@@ -174,11 +174,11 @@ export function WordDocument(p: Props) {
   return (
     <View style={{ flex: 1, gap: 7 }}>
       <View style={{ flex: 1, borderWidth: 1, borderColor: t.divider, borderRadius: 12,
-        backgroundColor: "#F2F5FA", overflow: "hidden" }}>
+        backgroundColor: token("page-surround"), overflow: "hidden" }}>
         <Scroll ref={scroll} testID="word-scroll" style={{ flex: 1 }}>
           <View style={{ paddingVertical: 14, paddingHorizontal: 10, alignItems: "center" }}>
             <View style={{ width: "100%", maxWidth: 848, borderRadius: 3, paddingVertical: 32, paddingLeft: 11,
-              paddingRight: 22, backgroundColor: t.paper, boxShadow: "0 2px 10px rgba(32,51,92,0.09)" }}>
+              paddingRight: 22, backgroundColor: token("document"), boxShadow: t.pageShadow }}>
               <View onLayout={(e) => width.set(e.bounds.size.width)}>
                 <Each of={sections()} key={(b) => b.key}>
                   {(b) => (
@@ -201,15 +201,15 @@ export function WordDocument(p: Props) {
         </Scroll>
       </View>
       <If when={mathWarning()}>
-        <Text style={{ ...small, color:t.creamText }}>部分公式只有索引文字，请用打印预览或原件核对结构。</Text>
+        <Text style={{ ...small(), color:t.creamText }}>部分公式只有索引文字，请用打印预览或原件核对结构。</Text>
       </If>
       <If when={!!formula()} else={
-        <Text style={{ ...small, numberOfLines: 1 }}>
+        <Text style={{ ...small(), numberOfLines: 1 }}>
           {p.plain ? "点段号选取原文，也可以划选文字。" : "点段号或单元格选取原文，也可以划选文字。"}
         </Text>
       }>
         <View style={rail}>
-          <Text style={{ ...small, flex: 1, numberOfLines: 2 }}>{copyStatus() || "已选含公式的段落，复制后可直接粘贴到笔记。"}</Text>
+          <Text style={{ ...small(), flex: 1, numberOfLines: 2 }}>{copyStatus() || "已选含公式的段落，复制后可直接粘贴到笔记。"}</Text>
           <Tool label="复制含公式原文" icon="file-text" kind="subtle" onPress={() => void copy()} />
         </View>
       </If>
@@ -234,9 +234,9 @@ export function WordOutline(p: { view: WordView; parts: Part[]; move: (index: nu
           {(item) => (
             <Button onPress={() => { p.move(item().index); p.close(); }}
               style={{ ...rail, paddingVertical: 6, borderRadius: 6, paddingLeft: item().level*10 }}
-              hoverStyle={{ backgroundColor: t.paperSubtle }} focusVisibleStyle={toolFocus}>
-              <Text style={{ ...small, flex: 1, color: t.ink, numberOfLines: 1 }}>{p.parts[item().index].text}</Text>
-              <Text style={small}>{"第 " + (item().part+1) + " 段"}</Text>
+              hoverStyle={{ backgroundColor: t.paperSubtle }} focusVisibleStyle={toolFocus()}>
+              <Text style={{ ...small(), flex: 1, color: t.ink, numberOfLines: 1 }}>{p.parts[item().index].text}</Text>
+              <Text style={small()}>{"第 " + (item().part+1) + " 段"}</Text>
             </Button>
           )}
         </Each>

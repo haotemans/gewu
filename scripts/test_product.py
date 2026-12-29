@@ -112,7 +112,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     first = create("prime",dict(kind="multiple",choices=["2","3","4"],answers=[0,1]))
     second = create("next",dict(kind="fill",accepted=["5"]),"prime")
-    assert "answers" not in query("activity", id=first)["exercise"]
+    multi = query("activity", id=first)
+    assert multi["single_choice"] is False and "answers" not in multi["exercise"]
+    assert "explanation" not in multi
     write("submit",activity=second,reply="5",fail=True)
     key = uid()
     for _ in range(2):

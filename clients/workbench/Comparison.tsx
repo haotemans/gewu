@@ -6,7 +6,7 @@ import type { Quantity } from "./passages";
 import { tabularNums, tokens as t } from "./theme";
 
 const row = { flexDirection: "row", alignItems: "center" } as const;
-const caption = { fontSize: 12.5, color: t.secondary };
+const caption = () => ({ fontSize: 12.5, color: t.secondary });
 
 // Scrubbing the chart can change the readout, but only an explicit action
 // on a label may change which passage will be used for a note or guide.
@@ -24,7 +24,7 @@ export function Comparison(p: {
         onHoverChange={(e) => { if (e.index !== null && p.data[e.index]) p.inspect(e.index); }}>
         <Bar value="value" label="display" inactiveOpacity={0.45}
           cornerRadii={{ topLeft: 7, topRight: 7 }} backgroundStyle={{ backgroundImage: t.brandGradient }}
-          labelStyle={{ ...caption, ...tabularNums, fontWeight: 600, color: t.ink }} />
+          labelStyle={{ ...caption(), ...tabularNums, fontWeight: 600, color: t.ink }} />
       </Plot>
       <View style={{ ...row, gap: 0 }}>
         <Each of={p.data} key={(d) => d.label}>
@@ -33,8 +33,8 @@ export function Comparison(p: {
               style={{ flex: 1, padding: 5, minHeight: 30, borderWidth: 1, borderColor: "transparent",
                 justifyContent:"center", backgroundColor: t.paper, borderRadius: 8 }}
               selectedStyle={{ backgroundColor: t.mistBlueSoft }} hoverStyle={{ borderColor: t.mistBlueBorder }}
-              focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.72 }} onPress={() => p.select(i())}>
-              <Text style={{ ...caption, numberOfLines: 2, textAlign: "center", color: i() === p.index ? t.mistBlueText : t.secondary }}>
+              focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.72 }} onPress={() => p.select(i())}>
+              <Text style={{ ...caption(), numberOfLines: 2, textAlign: "center", color: i() === p.index ? t.mistBlueText : t.secondary }}>
                 {d().label}
               </Text>
             </Button>

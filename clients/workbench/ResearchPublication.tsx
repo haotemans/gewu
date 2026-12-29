@@ -1,24 +1,23 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { token, cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Icon } from "./Art";
 import { researchPublication, SessionChanged, type PublishedResearchSources, type ResearchCursor,
   type ResearchPreview, type ResearchReceipt, type ResearchSourcePin, type ReviewedChat } from "./sdk";
 import { tokens } from "./theme";
 
-const ink = tokens.ink, dim = tokens.secondary, accent = tokens.mistBlueText, tint = tokens.mistBlueSoft;
-const subdued = { fontSize: 12, color: dim };
+const subdued = () => ({ fontSize: 12, color: tokens.secondary });
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 
 function Action(p: { label: string; icon: string; primary?: boolean; disabled?: boolean; action: () => void }) {
   return <View role="button" disabled={!!p.disabled} disabledStyle={{ opacity: 0.45 }}
     onPress={p.action} style={{ ...row, alignSelf: "flex-start",
     height: 34, borderRadius: 999, paddingHorizontal: 12,
-    backgroundColor: p.primary ? tokens.mistBlue : tint,
+    backgroundColor: p.primary ? tokens.mistBlue : tokens.mistBlueSoft,
     backgroundImage: p.primary ? tokens.brandGradient : undefined,
     borderWidth: p.primary ? 0 : 1,
     borderColor: tokens.mistBlueBorder }}
     hoverStyle={{ opacity: 0.88 }}>
-    <Icon name={p.icon} size={15} color={p.primary ? "#fff" : accent} />
-    <Text style={{ fontSize: 13, fontWeight: 550, color: p.primary ? "#fff" : accent }}>{p.label}</Text>
+    <Icon name={p.icon} size={15} color={p.primary ? token("brand-on") : tokens.mistBlueText} />
+    <Text style={{ fontSize: 13, fontWeight: 550, color: p.primary ? token("brand-on") : tokens.mistBlueText }}>{p.label}</Text>
   </View>;
 }
 
@@ -81,16 +80,16 @@ export function ResearchSources(p: {
       <Action label={opened() ? "收起送审资料" : "送审资料"} icon="layers"
         disabled={pending()} action={toggleSources} />
       <If when={opened()}>
-        <If when={pending()}><Text style={subdued}>核对送审资料…</Text></If>
-        <If when={!!error()}><Text style={{ ...subdued, color: "#a34c41" }}>{error()}</Text></If>
+        <If when={pending()}><Text style={subdued()}>核对送审资料…</Text></If>
+        <If when={!!error()}><Text style={{ ...subdued(), color: tokens.dangerText }}>{error()}</Text></If>
         <If when={currentlyScoped() && sources().length > 0}>
-          <Text style={subdued}>送审摘录 · 未定位到原页</Text>
+          <Text style={subdued()}>送审摘录 · 未定位到原页</Text>
           <Scroll style={{ maxHeight: 190 }}>
             <View style={{ gap: 9 }}>
               <Each of={sources()} key="index">{(source) =>
-                <View style={{ gap: 3, paddingLeft: 9, borderLeftWidth: 2, borderColor: tint }}>
-                  <Text style={subdued}>{source().title + " · v" + source().rev + " · 片段 " + source().part}</Text>
-                  <Text style={{ fontSize: 13, lineHeight: 19, color: ink }}>
+                <View style={{ gap: 3, paddingLeft: 9, borderLeftWidth: 2, borderColor: tokens.mistBlueSoft }}>
+                  <Text style={subdued()}>{source().title + " · v" + source().rev + " · 片段 " + source().part}</Text>
+                  <Text style={{ fontSize: 13, lineHeight: 19, color: tokens.ink }}>
                     {source().text + (source().truncated ? "…（仅显示开头）" : "")}
                   </Text>
                 </View>
@@ -173,12 +172,12 @@ export function ResearchPublication(p: {
     }, "未能确认保存。请先检查笔记本，再重新预览。");
   }
   return <View style={{ gap: 12 }}>
-    <If when={busy()}><Text style={subdued}>处理中…</Text></If>
-    <If when={!!message()}><Text style={{ fontSize: 13, color: "#a34c41" }}>{message()}</Text></If>
+    <If when={busy()}><Text style={subdued()}>处理中…</Text></If>
+    <If when={!!message()}><Text style={{ fontSize: 13, color: tokens.dangerText }}>{message()}</Text></If>
     <If when={saved()}>
       <View style={row}>
-        <Icon name="circle-check" size={17} color="#2a836a" />
-        <Text style={{ color: ink, fontSize: 15 }}>已保存到当前笔记本</Text>
+        <Icon name="circle-check" size={17} color={tokens.emeraldText} />
+        <Text style={{ color: tokens.ink, fontSize: 15 }}>已保存到当前笔记本</Text>
       </View>
       <View style={row}>
         <Action label="打开已保存笔记" icon="file-text" primary disabled={busy()} action={() => {
@@ -192,18 +191,18 @@ export function ResearchPublication(p: {
       </View>
     </If>
     <If when={!!preview()}>
-      <Text style={{ fontSize: 17, fontWeight: 650, color: ink }}>{preview()?.note.title}</Text>
+      <Text style={{ fontSize: 17, fontWeight: 650, color: tokens.ink }}>{preview()?.note.title}</Text>
       <View style={{ padding: 14, borderRadius: 12, borderCurve: "continuous", backgroundColor: tokens.paperSubtle, borderWidth: 1, borderColor: tokens.borderSubtle }}>
         {/* Raw approval content: never use TextView Markdown/HTML rendering or remote media. */}
-        <Text testID="research-markdown" style={{ fontSize: 14, lineHeight: 21, color: ink }}>
+        <Text testID="research-markdown" style={{ fontSize: 14, lineHeight: 21, color: tokens.ink }}>
           {preview()?.note.markdown ?? ""}
         </Text>
       </View>
-      <Text style={subdued}>{"原文 · " + (preview()?.note.sources.length ?? 0)}</Text>
+      <Text style={subdued()}>{"原文 · " + (preview()?.note.sources.length ?? 0)}</Text>
       <Each of={preview()?.note.sources ?? []} key="index">
-        {(source) => <View style={{ gap: 4, paddingLeft: 9, borderLeftWidth: 2, borderColor: tint }}>
-          <Text style={subdued}>{source().title + "  ·  v" + source().rev + "  ·  片段 " + source().part}</Text>
-          <Text style={{ fontSize: 13, lineHeight: 19, color: ink }}>{source().text}</Text>
+        {(source) => <View style={{ gap: 4, paddingLeft: 9, borderLeftWidth: 2, borderColor: tokens.mistBlueSoft }}>
+          <Text style={subdued()}>{source().title + "  ·  v" + source().rev + "  ·  片段 " + source().part}</Text>
+          <Text style={{ fontSize: 13, lineHeight: 19, color: tokens.ink }}>{source().text}</Text>
         </View>}
       </Each>
       <View style={row}>
@@ -213,7 +212,7 @@ export function ResearchPublication(p: {
     </If>
     <If when={!saved() && !preview() && !busy()}>
       <If when={entries().length === 0 && !message()}>
-        <Text style={subdued}>{next() || continued() ? "本页暂无可保存审阅稿" : "没有可预览的审阅稿"}</Text>
+        <Text style={subdued()}>{next() || continued() ? "本页暂无可保存审阅稿" : "没有可预览的审阅稿"}</Text>
       </If>
       <Each of={entries()} key={(item) => item.chat}>
         {(item) => <Action label={"预览 · " + (item().prompt.trim() || "研究笔记")}

@@ -414,3 +414,88 @@ test("ordered steps stay selectable and rejecting a question keeps the reading g
   expect(app.count("提交答案")).toBe(0);
   expect(writes.map((w) => JSON.parse(w))).toEqual([{ op: "review_activity", draft: "output", approve: false }]);
 });
+
+test("filtered and mixed selection preserves hidden sources and empty results can recover", async () => {
+  const { app, sent, shown, writes } = await launch({ docs: [note,file("pptx"),file("docx")], model: true });
+  const checked = (label: string) => app.accessibility(label)?.checked;
+  expect(checked("id:check-visible")).toBe("true");
+  await app.type("id:source-filter","Word");
+  await app.waitFor("另有 2 项已选");
+  await app.press("id:check-visible");
+  expect(checked("label:勾选 参考.docx")).toBe("false");
+  await app.press("label:显示全部已选范围");
+  expect(checked("id:check-visible")).toBe("mixed");
+  expect(checked("label:勾选 参考.pptx")).toBe("true");
+  await app.press("label:筛选笔记");
+  expect(checked("id:check-visible")).toBe("true");
+  await app.type("id:source-filter","zzz");
+  await app.waitFor("没有匹配项");
+  expect(app.enabled("id:check-visible")).toBe(false);
+  await app.press("清除筛选");
+  await app.press("label:按标题排序");
+  expect(checked("label:勾选 位变量")).toBe("true");
+  expect(checked("label:勾选 参考.docx")).toBe("false");
+  expect([...shown, ...sent, ...writes]).toHaveLength(0);
+});
+
+test("live Markdown is local, keeps its source over a resize and stays distinct from a save preview", async () => {
+  const { app, shown, previews, writes, sent } = await launch({ model: true });
+  await app.press(note.title);
+  await app.press("label:边读边写");
+  const text = "## 分清用途\n\n- [x] 普通变量\n\n$x^2$";
+  await app.type("id:reading-note-memo", text);
+  await app.press("label:实时预览正文");
+  await app.waitFor("id:note-live-preview");
+  await app.waitFor("分清用途");
+  await app.setViewport(405,760);
+  await app.keyboard.press("mod+k");
+  expect(app.count("label:搜索命令或标题")).toBe(0);
+  await app.type("id:reading-note-memo", "\n\n## 例题");
+  await app.waitFor("例题");
+  await app.setViewport(1330,830);
+  expect(app.value("id:reading-note-memo")).toBe(text+"\n\n## 例题");
+  expect([...shown,...previews,...writes,...sent]).toHaveLength(0);
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(previews[0]).plan.memo).toBe(text+"\n\n## 例题");
+  expect(writes).toHaveLength(0);
+});
+
+test("a saved guide opens straight from the chat rail and a Studio draft expands before explicit approval", async () => {
+  const { app, sent, writes } = await launch({ model: true });
+  await app.press(note.title);
+  await app.press("交互伴读");
+  await app.press("预览发送内容");
+  await app.press("确认发送至 fixture");
+  await app.waitFor("随堂题 · 待审核");
+  await app.press("label:关闭伴读");
+  await app.press("对话");
+  await app.press("label:打开伴读 · 变量选择");
+  await app.waitFor("要点图");
+  expect(app.texts()).not.toContain("never render the JSON");
+  await app.press("label:关闭伴读");
+  await app.press("Studio");
+  await app.press("待审核练习 · 1");
+  await app.waitFor("单选题");
+  expect(app.texts()).toContain("A. bit");
+  expect(app.texts()).not.toContain(draft.activity.explanation);
+  await app.press("审核答案与解析");
+  await app.waitFor("答案  A");
+  expect(app.texts()).toContain(draft.activity.explanation);
+  expect(writes).toHaveLength(0);
+  await app.press("加入学习活动");
+  expect(writes.map((w) => JSON.parse(w))).toEqual([{ op: "review_activity", draft: "output", approve: true }]);
+  expect(sent).toHaveLength(1);
+});
+
+test("a live checklist click rewrites only the matching draft marker and keeps the change local", async () => {
+  const { app, shown, previews, writes, sent } = await launch();
+  await app.press(note.title);
+  await app.press("label:边读边写");
+  await app.type("id:reading-note-memo","- [ ] 核对引用\n- [x] 对照原文");
+  await app.press("label:实时预览正文");
+  await app.waitFor("id:note-live-preview");
+  await app.press("label:核对引用");
+  expect(app.value("id:reading-note-memo")).toBe("- [x] 核对引用\n- [x] 对照原文");
+  expect([...shown,...previews,...writes,...sent]).toHaveLength(0);
+});

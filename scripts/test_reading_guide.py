@@ -113,6 +113,7 @@ def verify(binary, root):
         run(op="review_activity", draft=saved["id"], approve=True)
         ready = expect("query", view, h)
         assert ready["state"] == "ready" and "answers" not in ready["quiz"]["exercise"]
+        assert ready["quiz"]["single_choice"] is True and "explanation" not in ready["quiz"]
         assert not run(op="submit", activity=saved["id"], reply=[1])["correct"]
         assert run(op="submit", activity=saved["id"], reply=[0])["correct"]
         # Personal notes require a second, local-only preview. Keep existing

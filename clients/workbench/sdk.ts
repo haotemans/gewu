@@ -136,7 +136,7 @@ export class LearningAdjustmentRejected extends Error {}
 export class PdfToolsUnavailable extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
-export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
+export type Exercise = { prompt: string; single_choice?: boolean; exercise: { kind: string; choices?: string[] }; back?: string };
 export type Part = {
   part: number; label: string; text: string;
   metadata?: {

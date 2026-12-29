@@ -11,10 +11,10 @@ import { tokens as t } from "./theme";
 export type Clip = { doc: Doc; label: string; source: ReadingSource };
 export type AgentSeed = { key: string; doc: Doc; clips: Clip[]; goal: string; diagram?: boolean; warning?: string };
 
-const small = { color: t.secondary, fontSize: 12.5, lineHeight: 19 };
-const title = { fontWeight: 600, color: t.ink, fontSize: 14 } as const;
-const field = { borderRadius: 9, backgroundColor: t.paper, padding: 11, fontSize: 14, color: t.ink,
-  borderWidth: 1, borderColor: t.borderStrong } as const;
+const small = () => ({ color: t.secondary, fontSize: 12.5, lineHeight: 19 });
+const title = () => ({ fontWeight: 600, color: t.ink, fontSize: 14 } as const);
+const field = () => ({ borderRadius: 9, backgroundColor: t.paper, padding: 11, fontSize: 14, color: t.ink,
+  borderWidth: 1, borderColor: t.borderStrong } as const);
 
 export function excerpt(doc: Doc, passage: Part): Clip {
   return { doc, label: partLabel(doc.title, passage.part, passage.label),
@@ -89,7 +89,7 @@ export function AgentSources(p: {
   return (
     <View style={{ gap: 9 }}>
       <View style={{ ...rail, flexWrap: "wrap" }}>
-        <Text style={{ ...title, flexGrow: 1 }}>{"引用原文  " + p.clips.length + " / 16"}</Text>
+        <Text style={{ ...title(), flexGrow: 1 }}>{"引用原文  " + p.clips.length + " / 16"}</Text>
         <Toolbar accessibilityLabel="添加原文" style={rail}>
           <Tool icon="quote" label="加入当前选文" onPress={() => void act(async () => add(await p.capture()))}
             disabled={working() || p.disabled || picking()} tip="在左侧划选文字或选中段落后添加" />
@@ -100,19 +100,19 @@ export function AgentSources(p: {
       <If when={picking()}>
         <View style={{ backgroundColor: t.paperSubtle, borderRadius: 12, padding: 10, gap: 8 }}>
           <If when={!doc()}>
-            <Input value={filter()} onChange={(e) => filter.set(e.value)} style={field} placeholder="在本册中找资料" />
+            <Input value={filter()} onChange={(e) => filter.set(e.value)} style={field()} placeholder="在本册中找资料" />
             <Each of={available()} key={(d) => d.id}>
               {(d) => (
                 <Button accessibilityLabel={"选择资料 " + d().title} disabled={working()} onPress={() => choose(d(),0)}
                   style={{ ...rail, padding: 7, borderRadius: 7 }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}
-                  focusVisibleStyle={toolFocus}>
+                  focusVisibleStyle={toolFocus()}>
                   <FileBadge doc={d()} small />
-                  <Text style={{ ...title, flex: 1, numberOfLines: 1 }}>{d().title}</Text>
+                  <Text style={{ ...title(), flex: 1, numberOfLines: 1 }}>{d().title}</Text>
                   <Icon name="chevron-right" size={14} />
                 </Button>
               )}
             </Each>
-            <If when={!available().length}><Text style={small}>本册中没有匹配的资料。</Text></If>
+            <If when={!available().length}><Text style={small()}>本册中没有匹配的资料。</Text></If>
           </If>
           <If when={!!doc()}>
             <View style={rail}>
@@ -120,7 +120,7 @@ export function AgentSources(p: {
                 if (edit()) edit.set(undefined); else doc.set(undefined);
                 notice.set("");
               }} />
-              <Text style={{ ...title, flex: 1, numberOfLines: 1 }}>{doc()?.title}</Text>
+              <Text style={{ ...title(), flex: 1, numberOfLines: 1 }}>{doc()?.title}</Text>
               <If when={!edit() && (offset() > 0 || more())}>
                 <Tool label="前 25 段" disabled={!offset() || working()} onPress={() => choose(doc()!,Math.max(0,offset()-25))} />
                 <Tool label="后 25 段" disabled={!more() || working()}
@@ -133,34 +133,34 @@ export function AgentSources(p: {
                   {(v) => (
                     <Button onPress={() => begin(excerpt(doc()!,v()))} disabled={working()}
                       style={{ padding: 9, backgroundColor: t.paper, borderRadius: 8, gap: 3 }}
-                      focusVisibleStyle={toolFocus} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
-                      <Text style={{ ...small, color: t.mistBlueText }}>{partLabel(doc()?.title ?? "", v().part, v().label)}</Text>
-                      <Text style={{ ...small, color: t.ink, numberOfLines: 2 }}>{v().text}</Text>
+                      focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.mistBlueSoft }}>
+                      <Text style={{ ...small(), color: t.mistBlueText }}>{partLabel(doc()?.title ?? "", v().part, v().label)}</Text>
+                      <Text style={{ ...small(), color: t.ink, numberOfLines: 2 }}>{v().text}</Text>
                     </Button>
                   )}
                 </Each>
-                <If when={!parts().some((v) => v.text.trim())}><Text style={small}>这里没有索引文字。</Text></If>
+                <If when={!parts().some((v) => v.text.trim())}><Text style={small()}>这里没有索引文字。</Text></If>
               </>
             }>
-              <Text style={small}>保留一段连续原文，可删除首尾。长段默认取前 8000 字。</Text>
+              <Text style={small()}>保留一段连续原文，可删除首尾。长段默认取前 8000 字。</Text>
               <Input multiline value={quote()} onChange={(e) => quote.set(e.value)}
-                style={{ ...field, height: 136, lineHeight: 22 }} />
+                style={{ ...field(), height: 136, lineHeight: 22 }} />
               <Tool label={valid() ? "添加这段原文" : "请保留连续原文"} kind="subtle" disabled={!valid()}
                 onPress={() => { const clip = edit()!; add({ ...clip, source: { ...clip.source, quote: quote().trim() } }); }} />
             </If>
           </If>
         </View>
       </If>
-      <If when={!!notice()}><Text style={{ ...small, color: t.creamText }}>{notice()}</Text></If>
+      <If when={!!notice()}><Text style={{ ...small(), color: t.creamText }}>{notice()}</Text></If>
       <Each of={p.clips} key={clipId}>
         {(item, i) => (
           <View style={{ ...rail, padding: 10, gap: 10, borderRadius: 10, backgroundColor: t.paperSubtle }}>
             <View style={{ borderRadius: 7, backgroundColor: t.mistBlueSoft, width: 26, height: 26, justifyContent: "center", alignItems: "center" }}>
-              <Text style={{ ...title, fontSize: 12.5, color: t.mistBlueText }}>{i()+1}</Text>
+              <Text style={{ ...title(), fontSize: 12.5, color: t.mistBlueText }}>{i()+1}</Text>
             </View>
             <View style={{ flex: 1, gap: 3 }}>
-              <Text style={{ ...title, numberOfLines: 1 }}>{item().doc.title + " · " + item().label}</Text>
-              <Text style={{ ...small, numberOfLines: 2 }}>{item().source.quote}</Text>
+              <Text style={{ ...title(), numberOfLines: 1 }}>{item().doc.title + " · " + item().label}</Text>
+              <Text style={{ ...small(), numberOfLines: 2 }}>{item().source.quote}</Text>
             </View>
             <Tool name={"移除选文 " + (i()+1)} icon="x" disabled={p.disabled}
               onPress={() => p.onChange(p.clips.filter((_,n) => n !== i()))} />

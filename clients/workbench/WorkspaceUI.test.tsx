@@ -1,0 +1,163 @@
+import { expect, open, test } from "nsh/test";
+import { endpoint } from "./sdk";
+import { orderByTitle } from "./SourceNavigator";
+import { reviewDetails } from "./StudyReview";
+
+const book = { id: "b", book: "b", kind: "book", title: "温习", rev: 1 };
+const docs = [12, 8, 1, 5, 3, 4, 2].map((n) =>
+  ({ ...book, id: "n"+n, kind: "note", title: "第 " + n + " 章" }));
+const exercise = { kind:"multiple", choices:["甲","乙","丙"] };
+const quiz = { id:"quiz", topic:"集合自测", book:book.id, kind:exercise.kind, step:"practice", attempts:0, streak:0 };
+
+async function launch(options: { single?: boolean; appearance?: string } = {}) {
+  const sent: string[] = [], lookups: string[] = [], writes: string[] = [];
+  const app = await open("./App.tsx", {
+    width:1440, height:920, clock:{}, colorScheme:"light",
+    storage:options.appearance ? { "gewu.appearance":options.appearance } : {},
+    network: {
+      ["POST "+endpoint+"status"]: {body:{session:"ui",demo:true,model:"fixture"}},
+      ["POST "+endpoint+"changes"]: {open:true},
+      ["POST "+endpoint+"list"]: ({body}) => {
+        const req = JSON.parse(body!);
+        if (req.book) lookups.push(body!);
+        return {body:req.book ? docs.slice(1,3) : [book]};
+      },
+      ["POST "+endpoint+"checkpoint"]: {body:[]},
+      ["POST "+endpoint+"layout"]: {body:{book:null,generation:0,layout:null}},
+      ["POST "+endpoint+"snapshot"]: {body:{cursor:"0",books:[book],items:docs,drafts:[],plan:[quiz],
+        progress:{attempts:0,earned:0,possible:0}}},
+      ["POST "+endpoint+"query"]: ({body}) => {
+        const req = JSON.parse(body!);
+        if (req.op==="links") return {body:[]};
+        if (req.op==="activity") return {body:{
+          prompt:options.single ? "选出正确答案。" : "选出集合中的全部元素。",exercise,single_choice:options.single,
+        }};
+        return {body:{...docs.find((d)=>d.id===req.id),content:{kind:"note",text:"打开了 "+req.id}}};
+      },
+      ["POST "+endpoint+"run"]: ({body}) => {
+        writes.push(body!);
+        return {body:options.single ? {correct:false,answer:[1],explanation:"只有乙符合条件。"}
+          : {correct:true,answer:[0,2],explanation:"两项符合条件。"}};
+      },
+      ["POST "+endpoint+"preview"]: ({body}) => { sent.push(body!); return {body:{}}; },
+      ["POST "+endpoint+"ask"]: ({body}) => { sent.push(body!); return {body:{}}; },
+    },
+  });
+  await app.waitFor(docs[0].title);
+  return { app, sent, lookups, writes };
+}
+
+test("display order is numeric, stable and separate from the selected source snapshot", () => {
+  const first = docs[0];
+  const list = [...docs, {...docs[1],id:"repeat"}];
+  expect(orderByTitle(list).map((d)=>d.id)).toEqual(["n1","n2","n3","n4","n5","n8","repeat","n12"]);
+  expect(list[0]).toBe(first);
+});
+
+test("the library shortcut shows documents first and opens the highlighted item by identity", async () => {
+  const { app, sent } = await launch();
+  await app.press("查找全部");
+  await app.waitFor("label:搜索命令或标题");
+  expect(app.count("快捷操作")).toBe(0);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("打开了 n2");
+  expect(sent).toHaveLength(0);
+});
+
+test("a local content lookup keeps the question draft and restricts results even when a model is configured", async () => {
+  const { app, lookups, sent, writes } = await launch();
+  await app.press("label:勾选 第 8 章");
+  await app.type("id:workspace-question","稍后再问模型");
+  await app.press("label:搜索资料或执行操作");
+  await app.type("label:搜索命令或标题","导数");
+  await app.keyboard.press("enter");
+  await app.waitFor("“导数”  ·  1 条结果");
+  expect(app.value("id:workspace-question")).toBe("稍后再问模型");
+  expect(lookups.map((q)=>JSON.parse(q))).toEqual([{book:"b",text:"导数",archived:false}]);
+  expect([...sent,...writes]).toHaveLength(0);
+});
+
+test("Studio multiple choice presents checked states and submits sorted indices without the scratch pad", async () => {
+  const { app, writes } = await launch();
+  await app.press(quiz.topic);
+  await app.waitFor("选出集合中的全部元素。");
+  await app.press("label:C. 丙");
+  await app.press("label:A. 甲");
+  expect(app.accessibility("label:B. 乙")?.checked).toBe("false");
+  expect(app.accessibility("label:C. 丙")?.checked).toBe("true");
+  await app.type("label:演算草稿","我的草稿");
+  await app.press("提交答案");
+  await app.waitFor("回答正确");
+  expect(writes.map((s)=>JSON.parse(s).command)).toEqual([{op:"submit",activity:quiz.id,reply:[0,2]}]);
+});
+
+test("Studio draft review recognizes all exercise variants without disclosing unrecognized data", () => {
+  expect(reviewDetails({...exercise,answers:[0,2]})?.key).toBe("答案  A、C");
+  expect(reviewDetails({...exercise,answers:[4]})).toBe(undefined);
+  expect(reviewDetails({kind:"fill",accepted:["bit","BIT"]})?.key).toBe("可接受的答案  bit、BIT");
+  expect(reviewDetails({kind:"flashcard",back:"端口"})?.key).toBe("背面  端口");
+  expect(reviewDetails({kind:"polynomial",coefficients:[2,1,3],x:2,tolerance:0.01})?.key).toContain("参考值  16");
+  expect(reviewDetails({kind:"future",payload:"extra"})).toBe(undefined);
+  expect(reviewDetails(null)).toBe(undefined);
+});
+
+test("a single-choice activity changes radio selection, reveals the key only after submission, then clears it", async () => {
+  const { app, writes } = await launch({single:true});
+  await app.press(quiz.topic);
+  await app.waitFor("单选题");
+  expect(app.enabled("label:提交答案")).toBe(false);
+  expect(app.accessibility("id:studio-choice-0")?.role).toBe("radio");
+  await app.press("id:studio-choice-2");
+  await app.press("id:studio-choice-0");
+  expect(app.accessibility("id:studio-choice-2")?.checked).toBe("false");
+  expect(app.accessibility("id:studio-choice-0")?.checked).toBe("true");
+  expect(app.count("参考答案  B. 乙")).toBe(0);
+  await app.press("提交答案");
+  await app.waitFor("参考答案  B. 乙");
+  expect(app.texts()).toContain("只有乙符合条件。");
+  expect(writes.map((s)=>JSON.parse(s).command)).toEqual([{op:"submit",activity:quiz.id,reply:[0]}]);
+  await app.press("再练一次");
+  expect(app.enabled("label:提交答案")).toBe(false);
+  expect(app.count("参考答案  B. 乙")).toBe(0);
+});
+
+test("appearance follows system changes until explicitly set, without replacing the question draft", async () => {
+  const { app, sent, writes } = await launch();
+  const surface = () => app.viewStyle("id:source-surface")?.backgroundColor;
+  const light = surface();
+  expect(!!light).toBe(true);
+  await app.type("id:workspace-question","未发送");
+  await app.setColorScheme("dark");
+  await app.waitFor("label:切换到浅色外观");
+  const dark = surface();
+  expect(dark).not.toBe(light);
+  await app.press("label:切换到浅色外观");
+  expect(surface()).toBe(light);
+  expect(app.storage()["gewu.appearance"]).toBe("light");
+  await app.setColorScheme("light");
+  await app.setColorScheme("dark");
+  expect(surface()).toBe(light);
+  expect(app.value("id:workspace-question")).toBe("未发送");
+  await app.press("label:工作空间设置");
+  await app.press("label:跟随系统");
+  expect(surface()).toBe(dark);
+  expect(app.storage()["gewu.appearance"]).toBe("system");
+  expect([...sent,...writes]).toHaveLength(0);
+});
+
+test("the local dark preference survives launch, and the narrow title bar has separate pointer targets", async () => {
+  const { app } = await launch({appearance:"dark"});
+  await app.waitFor("label:切换到浅色外观");
+  for (const w of [320,390,480,730,945]) {
+    await app.setViewport(w,700);
+    const targets = ["切换笔记本 · 温习","搜索资料或执行操作","切换左栏","切换右栏","工作空间设置"];
+    let end=0;
+    for (const title of targets) {
+      const rect = app.layout("label:"+title)!;
+      expect(rect.x).toBeGreaterThanOrEqual(end-1);
+      end=rect.x+rect.width;
+    }
+    expect(end).toBeLessThanOrEqual(w);
+  }
+});

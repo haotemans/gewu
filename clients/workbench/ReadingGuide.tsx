@@ -1,26 +1,26 @@
 import { Scroll, Text, View, signal, type ScrollRef } from "nsh";
-import { Button, Input, Radio, RadioGroup } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import { Tool, toolFocus } from "./ReaderControls";
 import { Icon } from "./Art";
+import { SingleChoice, SubmitAnswer } from "./StudyReview";
 import { GuideVisuals } from "./GuideVisuals";
 import { ReadingText } from "./IndexedReader";
 import {
   api, query, run, type Answer, type Doc, type Draft, type Exercise, type GuidePreview,
   type ReadingGuide, type ReadingSource,
 } from "./sdk";
-import { tabularNums, tokens as t } from "./theme";
+import { tabularNums, tokens as t, ui } from "./theme";
 
 export type GuideSeed = {
   key: string; doc: Doc; source: ReadingSource; label: string; goal?: string; saved?: ReadingGuide;
 };
 type Task = (action: () => Promise<void>) => Promise<void>;
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
-const title = { color: t.ink, fontSize: 17, fontWeight: 650 } as const;
-const small = { color: t.secondary, fontSize: 12.5, lineHeight: 19 };
-const card = {
+const title = () => ({ color: t.ink, fontSize: 17, fontWeight: 650 } as const);
+const small = () => ({ color: t.secondary, fontSize: 12.5, lineHeight: 19 });
+const card = () => ({
   padding: 14, gap: 10, borderWidth: 1, borderColor: t.borderSubtle, backgroundColor: t.paper, borderRadius: 14,
-} as const;
-const black = "#101114";
+} as const);
 const presets = [
   { title: "考研辨析", text: "对照易混概念，画出要点图。解释常见误区，只考一道有区分度的题。" },
   { title: "步骤拆解", text: "把解题或操作过程拆成有顺序的步骤图，标清每一步的依据，再考一个关键步骤。" },
@@ -32,11 +32,10 @@ function Action(p: {
   label: string; press: () => void; disabled?: boolean; kind?: "submit" | "primary"; icon?: string;
 }) {
   return (
-    <Button focusVisibleStyle={toolFocus} activeStyle={{ opacity: 0.72 }} accessibilityLabel={p.label} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }}
+    <Button focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.72 }} accessibilityLabel={p.label} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }}
       onPress={p.press} style={{
-        ...row, minHeight: 39, justifyContent: "center", borderRadius: 999, paddingHorizontal: 13, paddingVertical: 8,
-        backgroundColor: p.kind === "submit" ? black : p.kind ? t.mistBlue : t.paperSubtle,
-        backgroundImage: p.kind === "primary" ? t.brandGradient : undefined,
+        ...row, minHeight: 39, justifyContent: "center", borderRadius: p.kind === "submit" ? 999 : ui.radius, paddingHorizontal: 13, paddingVertical: 8,
+        backgroundColor: p.kind === "submit" ? t.night : p.kind ? t.mistBlueText : t.paperSubtle,
       }} hoverStyle={{ opacity: 0.88, backgroundColor: p.kind ? undefined : t.mistBlueSoft }}>
       <If when={!!p.icon}><Icon name={p.icon!} color={p.kind ? t.paper : t.mistBlueText} size={15} /></If>
       <Text style={{ fontWeight: 600, color: p.kind ? t.paper : t.ink, fontSize: 14, textAlign: "center", flexShrink: 1 }}>
@@ -52,7 +51,6 @@ function Practice(p: {
   const quiz = p.guide.quiz!;
   const pick = signal(-1), back = signal(""), result = signal<Answer | undefined>(undefined);
   const choices = quiz.exercise.choices ?? [];
-  const option = (i: number) => String.fromCharCode(65 + i) + ". " + choices[i];
   const correct = (i: number) => {
     const answer = result()?.answer;
     return Array.isArray(answer) && answer.includes(i);
@@ -73,9 +71,9 @@ function Practice(p: {
   }
   return (
     <View style={{ gap: 13 }}>
-      <Text style={title}>{choices.length ? "下一步只练一个新知识点" : "回忆一下"}</Text>
+      <Text style={title()}>{choices.length ? "下一步只练一个新知识点" : "回忆一下"}</Text>
       <ReadingText text={quiz.prompt} face={choices.length ? { fontSize: 16.5, fontWeight: 600, lineHeight: 27 } : undefined} />
-      <View style={{ ...card, borderColor: t.borderStrong, padding: 13, gap: 11 }}>
+      <View style={{ ...card(), borderColor: t.borderStrong, padding: 13, gap: 11 }}>
         <If when={choices.length > 0} else={
           <If when={!!back()} else={
             <Action label="翻开答案" icon="layers" disabled={p.busy} press={() => p.task(async () => {
@@ -90,28 +88,10 @@ function Practice(p: {
             </If>
           </If>
         }>
-          <RadioGroup axis="vertical" accessibilityLabel={quiz.prompt} style={{ gap: 2 }}>
-            <Each of={choices} key={(text) => text}>
-              {(_, i) => (
-                <Radio checked={i() === pick()} accessibilityLabel={option(i())}
-                  testID={"guide-choice-" + i()} disabled={!!result() || p.busy} focusVisibleStyle={toolFocus}
-                  hoverStyle={result() ? {} : { backgroundColor: t.paperSubtle }}
-                  onChange={(e) => { if (e.checked && !result()) pick.set(i()); }}
-                  style={{ ...row, gap: 11, minHeight: 40, paddingHorizontal: 4, paddingVertical: 8, borderRadius: 8,
-                    backgroundColor: correct(i()) ? "#EBF9F3" : result() && i() === pick() ? t.dangerBg : t.paper }}>
-                  <View style={{
-                    width: 20, height: 20, borderRadius: 10, backgroundColor: t.paper,
-                    borderWidth: i() === pick() ? 7 : 1.5, borderColor: i() === pick() ? black : "#CED1D9",
-                  }} />
-                  <Text style={{ flex: 1, fontSize: 15, lineHeight: 23, color: correct(i()) ? t.emeraldText : black }}>
-                    {option(i())}
-                  </Text>
-                </Radio>
-              )}
-            </Each>
-          </RadioGroup>
+          <SingleChoice prompt={quiz.prompt} choices={choices} value={pick()} change={(i) => pick.set(i)}
+            disabled={p.busy} result={result()} prefix="guide-choice-" />
           <If when={!result()}>
-            <Action kind="submit" label="提交答案" disabled={pick() < 0 || p.busy} press={() => submit([pick()])} />
+            <SubmitAnswer disabled={pick() < 0 || p.busy} submit={() => submit([pick()])} />
           </If>
         </If>
         <If when={!!result()}>
@@ -121,7 +101,7 @@ function Practice(p: {
               : result()?.correct ? "已记住" : "已加入复习"}
           </Text>
           <If when={!!choices.length}><ReadingText compact text={result()?.explanation ?? ""} /></If>
-          <Text style={small}>本次作答已计入 Studio 学习记录。</Text>
+          <Text style={small()}>本次作答已计入 Studio 学习记录。</Text>
           <Action label="再练一次" icon="rotate-ccw" press={retry} disabled={p.busy} />
         </If>
       </View>
@@ -133,8 +113,8 @@ function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean) =
   const expanded = signal(false);
   const exercise = () => p.draft?.activity.exercise as { choices: string[]; answers: number[] } | undefined;
   return (
-    <View style={{ ...card, gap: 12 }}>
-      <Text style={title}>随堂题 · 待审核</Text>
+    <View style={{ ...card(), gap: 12 }}>
+      <Text style={title()}>随堂题 · 待审核</Text>
       <If when={!!p.draft} else={<Action label="重新载入审核结果" press={p.reload} disabled={p.busy} />}>
         <ReadingText text={p.draft?.activity.prompt ?? ""} />
         <Each of={exercise()?.choices ?? []}>
@@ -147,7 +127,7 @@ function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean) =
         <Tool label={expanded() ? "收起答案与解析" : "审核答案与解析"} kind="quiet"
           icon={expanded() ? "chevron-up" : "chevron-down"} onPress={() => expanded.set(!expanded())} />
         <If when={expanded()}>
-          <Text style={small}>
+          <Text style={small()}>
             {"答案 " + String.fromCharCode(65 + (exercise()?.answers[0] ?? 0)) + "   " + p.draft?.activity.explanation}
           </Text>
         </If>
@@ -226,13 +206,13 @@ export function GuidePanel(p: {
   }
   return (
     <View testID="guide-panel" style={{ flex: 1 }}>
-      <View style={{ ...row, height: 50, paddingHorizontal: 17, borderBottomWidth: 1, borderColor: t.divider }}>
+      <View style={ui.panelHeader}>
         <Icon name="sparkles" color={t.lavenderText} size={19} />
-        <Text style={{ ...title, fontSize: 16, color: t.mistBlueText, backgroundClip: "text", backgroundImage: t.brandGradient }}>
+        <Text style={{ ...title(), fontSize: 16, color: t.mistBlueText, backgroundClip: "text", backgroundImage: t.brandGradient }}>
           交互伴读
         </Text>
         <View style={{ flex: 1 }} />
-        <If when={!!guide()} else={<Text style={small}>{preview() ? "核对发送内容" : ""}</Text>}>
+        <If when={!!guide()} else={<Text style={small()}>{preview() ? "核对发送内容" : ""}</Text>}>
           <Tool label="记到笔记" kind="subtle" icon="square-pen" disabled={p.busy} onPress={() => p.write(guide()!,checked)} />
         </If>
         <Tool name="关闭伴读" icon="x" disabled={p.busy} onPress={p.close} />
@@ -241,28 +221,28 @@ export function GuidePanel(p: {
         <View style={{ padding: 20, gap: 18 }}>
           <View style={{ ...row, gap: 6 }}>
             <If when={!!guide()}>
-              <Text style={{ ...small, color: t.lavenderText }}>{guide()?.local ? "本地摘录" : "AI 生成"}</Text>
+              <Text style={{ ...small(), color: t.lavenderText }}>{guide()?.local ? "本地摘录" : "AI 生成"}</Text>
             </If>
             <Icon name="book-open" color={t.mistBlueText} size={15} />
-            <Text style={{ ...small, flex: 1, numberOfLines: 1, color: t.mistBlueText, fontWeight: 550 }}>{doc.title}</Text>
-            <Text style={{ ...small, ...tabularNums }}>{label + "  ·  版本 " + doc.rev}</Text>
+            <Text style={{ ...small(), flex: 1, numberOfLines: 1, color: t.mistBlueText, fontWeight: 550 }}>{doc.title}</Text>
+            <Text style={{ ...small(), ...tabularNums }}>{label + "  ·  版本 " + doc.rev}</Text>
           </View>
           <If when={sending()}>
-            <Text style={title}>正在生成要点和随堂题…</Text>
+            <Text style={title()}>正在生成要点和随堂题…</Text>
           </If>
           <If when={!guide() && !!created() && !sending()}>
-            <Text style={small}>已保存到对话历史，重新载入可查看伴读。</Text>
+            <Text style={small()}>已保存到对话历史，重新载入可查看伴读。</Text>
             <Action label="重新载入伴读" press={() => p.task(load)} disabled={p.busy} />
           </If>
           <If when={!preview() && !created() && !sending()}>
             <View style={{ gap: 8 }}>
-              <Text style={{ ...title, fontSize: 21 }}>从原文开始</Text>
-              <Text style={small}>点选要点查看原句，勾选复习清单，再做一道随堂题。</Text>
+              <Text style={{ ...title(), fontSize: 21 }}>从原文开始</Text>
+              <Text style={small()}>点选要点查看原句，勾选复习清单，再做一道随堂题。</Text>
             </View>
-            <View style={{ ...card, backgroundColor: t.paperSubtle }}>
+            <View style={{ ...card(), backgroundColor: t.paperSubtle }}>
               <View style={row}>
                 <Icon name="quote" color={t.mistBlueText} size={14} />
-                <Text style={{ ...small, flex: 1, ...tabularNums }}>{"选文 · " + Array.from(source.quote).length + " 字符"}</Text>
+                <Text style={{ ...small(), flex: 1, ...tabularNums }}>{"选文 · " + Array.from(source.quote).length + " 字符"}</Text>
                 <If when={source.quote.length > 120 || source.quote.includes("\n")}>
                   <Tool label={expanded() ? "收起" : "展开原文"} onPress={() => expanded.set(!expanded())} />
                 </If>
@@ -272,10 +252,10 @@ export function GuidePanel(p: {
               </Text></View>
             </View>
             <If when={!!p.model} else={
-              <Text style={small}>在工作空间设置里配置模型后，可以让 AI 结合选文讲解、出题。</Text>
+              <Text style={small()}>在工作空间设置里配置模型后，可以让 AI 结合选文讲解、出题。</Text>
             }>
               <View style={{ gap: 10 }}>
-                <Text style={{ ...title, fontSize: 15 }}>想让 AI 帮你学什么？</Text>
+                <Text style={{ ...title(), fontSize: 15 }}>想让 AI 帮你学什么？</Text>
                 <View style={{ ...row, flexWrap: "wrap", gap: 6 }}>
                   <Each of={presets} key={(item) => item.title}>
                     {(preset) => (
@@ -287,31 +267,31 @@ export function GuidePanel(p: {
                 <Input multiline testID="guide-goal" readonly={p.busy} maxLength={1200}
                   value={goal()} onChange={(e) => goal.set(e.value)}
                   placeholder="例如，比较两个概念，标出考研易错点。"
-                  style={{ ...card, height: 82, fontSize: 14.5, lineHeight: 23, color: t.ink }} />
+                  style={{ ...card(), height: 82, fontSize: 14.5, lineHeight: 23, color: t.ink }} />
                 <Action kind="primary" label="预览发送内容" icon="sparkles"
                   disabled={p.busy || !goal().trim()} press={showPreview} />
-                <Text style={small}>先核对选文、来源信息和学习要求，确认后才会发送。</Text>
+                <Text style={small()}>先核对选文、来源信息和学习要求，确认后才会发送。</Text>
               </View>
             </If>
             <View style={{ gap: 8 }}>
               <Action label="本地整理并自测" kind={p.model ? undefined : "primary"}
                 icon="layers" press={local} disabled={p.busy} />
-              <Text style={small}>离线识别清单、步骤或普通段落，摘取至多六条原文，生成回忆卡或顺序题。</Text>
+              <Text style={small()}>离线识别清单、步骤或普通段落，摘取至多六条原文，生成回忆卡或顺序题。</Text>
             </View>
-            <Text style={small}>伴读保存在对话历史，练习进入 Studio。AI 题目遵循本册的审核设置。</Text>
+            <Text style={small()}>伴读保存在对话历史，练习进入 Studio。AI 题目遵循本册的审核设置。</Text>
           </If>
           <Each of={preview() ? [preview()!] : []} key={(v) => v.request}>
             {(v) => (
               <View style={{ gap: 13 }}>
-                <Text style={title}>{v().provider + " · " + v().model}</Text>
-                <View selectable><Text style={small}>{v().endpoint}</Text></View>
-                <Text style={small}>
+                <Text style={title()}>{v().provider + " · " + v().model}</Text>
+                <View selectable><Text style={small()}>{v().endpoint}</Text></View>
+                <Text style={small()}>
                   {"本次有效至 " + new Date(v().expires * 1000).toLocaleTimeString() + "，服务商可能收费。"}
                 </Text>
-                <Text style={{ ...title, fontSize: 15 }}>学习要求</Text>
+                <Text style={{ ...title(), fontSize: 15 }}>学习要求</Text>
                 <View selectable><Text style={{ fontSize: 14, lineHeight: 22, color: t.ink }}>{v().payload.instruction}</Text></View>
-                <Text style={{ ...title, fontSize: 15 }}>来源与选文</Text>
-                <View selectable><Text style={small}>
+                <Text style={{ ...title(), fontSize: 15 }}>来源与选文</Text>
+                <View selectable><Text style={small()}>
                   {v().payload.source.title + " · " + v().payload.source.id +
                     "\n版本 " + v().payload.source.rev + " · 索引 " + v().payload.source.part}
                 </Text></View>
@@ -325,7 +305,7 @@ export function GuidePanel(p: {
             {(g) => (
               <View style={{ gap: 17 }}>
                 <View style={{ gap: 9 }}>
-                  <Text style={{ ...title, fontSize: 21, lineHeight: 29 }}>{g().title}</Text>
+                  <Text style={{ ...title(), fontSize: 21, lineHeight: 29 }}>{g().title}</Text>
                   <ReadingText text={g().summary} />
                 </View>
                 <GuideVisuals guide={g()} onChecks={(items) => { checked = items; }}
@@ -336,12 +316,12 @@ export function GuidePanel(p: {
                     review={review} reload={() => p.task(load)} />
                 </If>
                 <If when={g().state === "rejected"}>
-                  <Text style={small}>这道题已驳回，仍可查看要点和原文。</Text>
+                  <Text style={small()}>这道题已驳回，仍可查看要点和原文。</Text>
                 </If>
                 <If when={g().state === "ready" && !!g().quiz}>
                   <Practice guide={g()} busy={p.busy} task={p.task} refresh={p.refresh} />
                 </If>
-                <Text style={small}>{g().local ? "已保存到对话历史。" : "已保存到对话历史。AI 内容请对照原文核实。"}</Text>
+                <Text style={small()}>{g().local ? "已保存到对话历史。" : "已保存到对话历史。AI 内容请对照原文核实。"}</Text>
               </View>
             )}
           </Each>

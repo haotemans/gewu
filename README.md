@@ -18,6 +18,8 @@
 
 [工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。Windows 与本机 Web 预览版已共用 NSH 工作台和 Rust 引擎，支持资料管理、Markdown 编辑、检索和 Studio 练习。详见[启动与验证指南](docs/WORKBENCH.md)。
 
+按 `Ctrl+K`（macOS 为 `⌘K`）查找资料、重开伴读或执行操作。左栏可按类型和标题筛选，拖动分栏可调整原文与笔记的宽度。外观默认跟随系统，也可在设置中选浅色或深色。[工作台导航与外观](docs/WORKBENCH.md#工作台导航与外观)
+
 打开 Word、PowerPoint、Excel、PDF 或 Markdown 后，可以点段号、文本框或单元格选取原文。用「写笔记」保留出处、插入公式和清单，用「交互伴读」生成可点击的图解和自测题。阅读和本地自测无需模型。[阅读器与笔记使用说明](docs/WORKBENCH.md#从阅读到笔记和自测)
 
 需要跨资料核对时，按 `Alt+A` 或点「Agent」，选择原文和问题，先预览，再确认调用。支持 Gemini、DeepSeek、OpenAI 和兼容接口。任务会依次规划、并行查证与讲解、复核。可在「任务记录」中查看进度或停止。[配置模型与调用 Agent](docs/WORKBENCH.md#调用阅读器-agent)
