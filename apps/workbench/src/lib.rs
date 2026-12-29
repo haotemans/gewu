@@ -224,6 +224,7 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
                 Ok(Query::LearningAdjustmentPreview { .. }
                     | Query::ReadingGuide { .. }
                     | Query::ReadingNotePreview { .. }
+                    | Query::ReadingNoteLinks { .. }
                     | Query::ReadingNoteSource { .. })
             ),
             "run" => matches!(

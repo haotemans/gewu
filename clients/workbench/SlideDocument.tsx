@@ -1,4 +1,5 @@
-import { token, Canvas, Image, Scroll, signal, Text, View } from "nsh";
+import { paint, vectorImage } from "./VectorImage";
+import { platform, Path2D, token, Canvas, Image, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type Shape, type SlideView } from "./office";
 import { Tool, rail, toolFocus } from "./ReaderControls";
@@ -12,55 +13,64 @@ const vector = (s: Shape) => s.kind !== "rect" && s.kind !== "rounded" && s.asse
 function inset(s: Shape, scale: number) {
   return s.kind === "line" ? Math.max(s.startArrow || s.endArrow ? scale*8 : 0, (s.lineWidth ?? 1)*scale, 1) : 0;
 }
+// Both rendering paths use the same outline, including flipped lines and
+// arrowheads. Use the laid-out box, not the presentation's page dimensions.
+export function slideOutline(s: Shape, scale: number, width: number, height: number) {
+  const thickness = Math.max(0.6, (s.lineWidth ?? 1) * scale);
+  const pad = s.stroke ? Math.min(thickness/2, width/2, height/2) : 0;
+  const w = width-2*pad, h = height-2*pad;
+  const point = (x: number, y: number) => (pad + (s.flipX ? w-x : x)) + " " + (pad + (s.flipY ? h-y : y));
+  let path = "";
+  if (s.kind === "line") {
+    const dx = s.w * scale, dy = s.h * scale;
+    const arrow = Math.min(9*scale + thickness, Math.hypot(dx,dy)*0.28);
+    const x = (w-dx)/2, y = (h-dy)/2;
+    path = "M" + point(x,y) + "L" + point(w-x,h-y);
+    function tip(x: number, y: number, angle: number) {
+      for (const a of [angle-0.48,angle+0.48])
+        path += "M" + point(x,y) + "L" + point(x + Math.cos(a)*arrow, y + Math.sin(a)*arrow);
+    }
+    const slope = Math.atan2(dy,dx);
+    if (s.startArrow) tip(x,y,slope);
+    if (s.endArrow) tip(w-x,h-y,slope+Math.PI);
+  } else if (s.kind === "ellipse") {
+    const arc = "A" + w/2 + " " + h/2 + " 0 1 0 ";
+    path = "M" + point(0,h/2) + arc + point(w,h/2) + arc + point(0,h/2) + "Z";
+  } else {
+    const vertices = s.kind === "diamond" ? [[0,0.5],[0.5,0],[1,0.5],[0.5,1]] :
+      s.kind === "triangle" ? [[0.5,0],[1,1],[0,1]] :
+      [[0,0.25],[0.68,0.25],[0.68,0],[1,0.5],[0.68,1],[0.68,0.75],[0,0.75]];
+    path = "M" + vertices.map(([x,y]) => {
+      if (s.kind === "leftArrow" || s.kind === "upArrow") x = 1-x;
+      if (s.kind === "upArrow" || s.kind === "downArrow") [x,y] = [y,x];
+      return point(x*w,y*h);
+    }).join("L") + "Z";
+  }
+  return { path, thickness };
+}
+
 function Geometry(p: { shape: Shape; scale: number }) {
+  const style = { position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" } as const;
+  const stroke = () => p.shape.kind === "line" ? p.shape.stroke ?? p.shape.fill ?? token("document-stroke") : p.shape.stroke;
+  const fill = () => p.shape.kind === "line" ? undefined : p.shape.fill;
+  if (platform.os === "windows") {
+    const src = () => {
+      const s = p.shape, extra = 2*inset(s,p.scale);
+      const width = Math.max(1,s.w*p.scale + extra), height = Math.max(1,s.h*p.scale + extra);
+      const { path, thickness } = slideOutline(s,p.scale,width,height);
+      return vectorImage(width,height,`<path d="${path}" stroke-width="${thickness}" fill="${paint(fill())}" stroke="${paint(stroke())}"/>`);
+    };
+    return <Image src={src()} fadeDuration={0} style={{ ...style, objectFit: "fill" }} />;
+  }
   return (
-    <Canvas style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}
-      draw={(cx,{ width, height }) => {
-        const s = p.shape;
-        const thickness = Math.max(0.6,(s.lineWidth ?? 1) * p.scale);
-        cx.lineWidth = thickness;
-        cx.lineJoin = "round";
-        if (s.flipX) { cx.translate(width,0); cx.scale(-1,1); }
-        if (s.flipY) { cx.translate(0,height); cx.scale(1,-1); }
-        const pad = s.stroke ? Math.min(thickness/2,width/2,height/2) : 0;
-        const w = width-2*pad, h = height-2*pad;
-        cx.translate(pad,pad);
-        cx.beginPath();
-        if (s.kind === "line") {
-          cx.strokeStyle = s.stroke ?? s.fill ?? token("document-stroke");
-          const dx = s.w * p.scale, dy = s.h * p.scale;
-          const arrow = Math.min(9*p.scale + thickness, Math.hypot(dx,dy)*0.28);
-          const x = (w-dx)/2, y = (h-dy)/2;
-          cx.moveTo(x,y);
-          cx.lineTo(w-x,h-y);
-          function tip(x: number,y: number,angle: number) {
-            for (const a of [angle-0.48,angle+0.48]) {
-              cx.moveTo(x,y);
-              cx.lineTo(x + Math.cos(a)*arrow, y + Math.sin(a)*arrow);
-            }
-          }
-          const slope = Math.atan2(h-2*y,w-2*x);
-          if (s.startArrow) tip(x,y,slope);
-          if (s.endArrow) tip(w-x,h-y,slope+Math.PI);
-          cx.stroke();
-          return;
-        }
-        if (s.kind === "ellipse") cx.ellipse(w/2,h/2,w/2,h/2,0,0,Math.PI*2);
-        else {
-          const path = s.kind === "diamond" ? [[0,0.5],[0.5,0],[1,0.5],[0.5,1]] :
-            s.kind === "triangle" ? [[0.5,0],[1,1],[0,1]] :
-            [[0,0.25],[0.68,0.25],[0.68,0],[1,0.5],[0.68,1],[0.68,0.75],[0,0.75]];
-          path.forEach(([x,y],i) => {
-            if (s.kind === "leftArrow" || s.kind === "upArrow") x = 1-x;
-            if (s.kind === "upArrow" || s.kind === "downArrow") [x,y] = [y,x];
-            if (!i) cx.moveTo(x*w,y*h);
-            else cx.lineTo(x*w,y*h);
-          });
-          cx.closePath();
-        }
-        if (s.fill) { cx.fillStyle = s.fill; cx.fill(); }
-        if (s.stroke) { cx.strokeStyle = s.stroke; cx.stroke(); }
-      }} />
+    <Canvas style={style} draw={(cx,{ width, height }) => {
+      const { path, thickness } = slideOutline(p.shape,p.scale,width,height);
+      const shape = new Path2D(path);
+      cx.lineWidth = thickness;
+      cx.lineJoin = "round";
+      if (fill()) { cx.fillStyle = fill()!; cx.fill(shape); }
+      if (stroke()) { cx.strokeStyle = stroke()!; cx.stroke(shape); }
+    }} />
   );
 }
 

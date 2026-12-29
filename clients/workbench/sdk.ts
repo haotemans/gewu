@@ -146,6 +146,7 @@ export type Part = {
   } | null;
 };
 export type ReadingSource = Source & { quote: string };
+export type ReadingLink = Source & { request: string };
 export type GuidePoint = { label: string; detail: string; quote: string };
 export type ReadingGuide = {
   id: string;
@@ -326,6 +327,8 @@ export const api = {
     run<{ id: string; book: string; rev: number }>({ op: "save_reading_note", plan, approval_digest }, request),
   readingNoteSource: (book: string, note: string, request: string) =>
     query<ReadingSource>("reading_note_source", { book, note, request }),
+  readingNoteLinks: ({ book, id, rev }: Doc) =>
+    query<ReadingLink[]>("reading_note_links", { book, note: id, rev }),
   readingGuide: (book: string, id: string) => query<ReadingGuide>("reading_guide", { book, id }),
   agent: {
     preview: (book: string, sources: ReadingSource[], prompt: string) =>

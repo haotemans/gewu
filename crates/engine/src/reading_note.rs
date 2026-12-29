@@ -61,8 +61,9 @@ pub(super) fn literal(text: &str) -> String {
     plain
 }
 
+const ANCHOR: &str = "[返回原文](#gewu-reading-";
 fn anchor(request: Uuid) -> String {
-    format!("[返回原文](#gewu-reading-{request})")
+    format!("{ANCHOR}{request})")
 }
 
 fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepared> {
@@ -220,6 +221,62 @@ pub(super) fn save(
     let mut result = write::apply(db, request, change)?;
     result["pin"] = json!(p.pin);
     Ok(result)
+}
+
+/// Sidebar metadata only. Match the current Markdown against this note's own
+/// receipts in one snapshot. Never resolve passages or load Office files here.
+/// Clicking a reference still verifies the source version and digest in resolve.
+pub(super) fn links(db: &Connection, book: Uuid, note: Uuid, rev: i64) -> Result<Value> {
+    let tx = db.unchecked_transaction()?;
+    active_book(&tx, book)?;
+    let d = document(&tx, note, None)?;
+    let Content::Note { text } = d.content else {
+        return Err("expected note".into());
+    };
+    if d.book != book || d.archived || d.rev != rev {
+        return Err("note changed".into());
+    }
+    let mut positions = std::collections::HashMap::new();
+    for (pos, _) in text.match_indices(ANCHOR) {
+        let start = pos + ANCHOR.len();
+        if let Some(id) = text
+            .get(start..start + 37)
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            positions.entry(id).or_insert(pos);
+        }
+    }
+    let mut result = Vec::new();
+    if !positions.is_empty() {
+        // versions is keyed by (id, rev), events has a unique request index.
+        // A pasted link from a different note cannot introduce a new source.
+        let mut stmt = tx.prepare(
+            "SELECT e.request,json_extract(e.result,'$.pin')
+             FROM versions v JOIN events e ON e.request=v.request
+             WHERE v.id=?1 AND e.actor='reading_note'
+               AND json_extract(e.result,'$.id')=?1 AND json_extract(e.result,'$.book')=?2",
+        )?;
+        let mut rows = stmt.query(params![note.to_string(), book.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let request: String = row.get(0)?;
+            if let Some(&pos) = positions.get(request.as_str())
+                && let Some(raw) = row.get::<_, Option<String>>(1)?
+            {
+                let pin: Pin = serde_json::from_str(&raw)?;
+                result.push((
+                    pos,
+                    json!({
+                        "request":request, "id":pin.id, "rev":pin.rev, "part":pin.part,
+                    }),
+                ));
+            }
+        }
+    }
+    tx.commit()?;
+    result.sort_unstable_by_key(|(pos, _)| *pos);
+    Ok(Value::Array(
+        result.into_iter().map(|(_, link)| link).collect(),
+    ))
 }
 
 pub(super) fn resolve(db: &Connection, book: Uuid, note: Uuid, request: Uuid) -> Result<Value> {

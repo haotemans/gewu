@@ -152,6 +152,11 @@ def verify(binary, root):
         reference = dict(op="reading_note_source", book=book, note=request, request=request)
         expect("query", reference, CLIENT, 412)
         assert expect("query", reference, h) == source
+        links = dict(op="reading_note_links", book=book, note=request, rev=1)
+        entry = dict(request=request, id=file, rev=1, part=0)
+        expect("query", links, CLIENT, 412)
+        expect("query", dict(links, book=fresh()), h, 409)
+        assert expect("query", links, h) == [entry]
         expect("query", dict(reference, note=fresh()), h, 409)
         append = fresh()
         addition = dict(plan, title="", target=dict(id=request, rev=1), memo="第二次笔记", points=[],
@@ -169,6 +174,16 @@ def verify(binary, root):
         run(op="apply", change=dict(op="create", id=copy, book=book, title="伪造链接",
                                     content=dict(kind="note", text=text)))
         expect("query", dict(reference, note=copy), h, 409)
+        assert expect("query", dict(links, note=copy), h) == []
+        expect("query", links, h, 409)  # old revision
+        second = dict(entry, request=append)
+        assert expect("query", dict(links, rev=3), h) == [entry, second]
+        reordered = "\n\n".join([proof["markdown"], markdown, proof["markdown"]])
+        run(op="apply", change=dict(op="edit", id=request, rev=3, text=reordered))
+        assert expect("query", dict(links, rev=4), h) == [second, entry]
+        run(op="apply", change=dict(op="edit", id=request, rev=4, text=markdown))
+        assert expect("query", dict(links, rev=5), h) == [entry]
+        expect("query", dict(reference, request=append), h, 409)
         assert len(calls) == count
         before_change = fresh()
         stale_note = expect("query", preview(before_change, plan), h)
@@ -189,6 +204,8 @@ def verify(binary, root):
         expect("ask", dict(request=stale, allow_cloud=True), h, 409)
         expect("query", view, h, 409)
         expect("query", reference, h, 409)
+        # A stale link remains a link. The index must not return quoted text.
+        assert expect("query", dict(links, rev=5), h) == [entry]
         expect("run", commit(before_change, plan, stale_note), h, 409)
         expect("query", dict(op="get", id=before_change), h, 409)
         assert len(calls) == before

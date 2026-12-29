@@ -23,6 +23,11 @@ pub enum Query {
         note: Uuid,
         request: Uuid,
     },
+    ReadingNoteLinks {
+        book: Uuid,
+        note: Uuid,
+        rev: i64,
+    },
     ReadingGuide {
         book: Uuid,
         id: Uuid,
@@ -212,6 +217,7 @@ impl Engine {
                 note,
                 request,
             } => reading_note::resolve(db, book, note, request)?,
+            ReadingNoteLinks { book, note, rev } => reading_note::links(db, book, note, rev)?,
             ReadingGuide { book, id } => guide::read(db, book, id)?,
             Drafts { book } => adaptive::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,

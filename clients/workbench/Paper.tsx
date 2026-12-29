@@ -1,4 +1,4 @@
-import { token, effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
+import { platform, token, effect, View, Image, Canvas, signal, Scroll, type ScrollRef } from "nsh";
 import type { Box, Page, PdfScrollPosition } from "./sdk";
 import { capturePdfPosition, revealPdf } from "./pdfReveal";
 import { tokens } from "./theme";
@@ -113,18 +113,30 @@ export function Paper(props: {
           }}
         >
           <Image src={props.page.src} fadeDuration={0} style={{ flex: 1, pointerEvents: "none" }} />
-          <Canvas
-            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, pointerEvents: "none" }}
-            draw={(c) => {
-              c.scale(scale(), scale());
-              for (const b of props.highlights) {
-                c.fillStyle = token("annotation-highlight");
-                c.fillRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
-                c.fillStyle = token("annotation-selected");
-                c.fillRect(b.left, b.bottom - 1.5, b.right - b.left, 1.5);
-              }
-            }}
-          />
+          <If when={platform.os === "windows"} else={
+            <Canvas
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, pointerEvents: "none" }}
+              draw={(c) => {
+                c.scale(scale(), scale());
+                for (const b of props.highlights) {
+                  c.fillStyle = token("annotation-highlight");
+                  c.fillRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+                  c.fillStyle = token("annotation-selected");
+                  c.fillRect(b.left, b.bottom - 1.5, b.right - b.left, 1.5);
+                }
+              }}
+            />
+          }>
+            <Each of={props.highlights} key="index">
+              {(box) => (
+                <View style={{ position: "absolute", pointerEvents: "none",
+                  top: box().top*scale(), left: box().left*scale(),
+                  width: (box().right-box().left)*scale(), height: (box().bottom-box().top)*scale(),
+                  backgroundColor: token("annotation-highlight"),
+                  borderBottomWidth: 1.5*scale(), borderBottomColor: token("annotation-selected") }} />
+              )}
+            </Each>
+          </If>
         </View>
       </Scroll>
     </View>

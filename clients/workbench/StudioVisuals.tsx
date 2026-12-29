@@ -1,7 +1,9 @@
-import { token, Canvas, Overlay, Text, View, signal } from "nsh";
-import { Slider } from "nsh/base";
+import { Canvas, computed, Image, Path2D, platform, reduceMotion, Scroll, signal, Text, token, View } from "nsh";
+import { Button, Dialog, Slider, Toggle, ToggleGroup } from "nsh/base";
 import { Icon } from "./Art";
-import { glassStrongStyle, tabularNums, tokens } from "./theme";
+import { rail, Tool, toolFocus } from "./ReaderControls";
+import { tabularNums, tokens as t } from "./theme";
+import { paint, vectorImage } from "./VectorImage";
 
 export type VisualExperimentKind = "softmax_scale" | "mha_flow" | "damping_curve";
 
@@ -15,635 +17,368 @@ export type VisualExperiment = {
 
 export const defaultVisualExperiments: VisualExperiment[] = [
   {
-    id: "vis-softmax",
-    kind: "softmax_scale",
-    tag: "SVG 交互实验",
-    title: "直观感受：为什么必须除以 √d_k？",
-    subtitle: "拖动维度 d_k 并开关缩放，观察 Softmax 权重与梯度健康度变化",
+    id: "vis-softmax", kind: "softmax_scale", tag: "注意力权重",
+    title: "为什么将点积除以 √d_k？",
+    subtitle: "拖动维度，切换缩放方式，比较四个词元的 Softmax 权重。",
   },
   {
-    id: "vis-mha",
-    kind: "mha_flow",
-    tag: "节点流图",
-    title: "Multi-Head Attention 多子空间并行流图",
-    subtitle: "点击任意模块节点，查看线性投影、多头注意力与输出拼接机制",
+    id: "vis-mha", kind: "mha_flow", tag: "节点图",
+    title: "多头注意力怎样汇合？",
+    subtitle: "点击图中的投影、注意力头或输出，逐步查看数据流。",
   },
   {
-    id: "vis-damping",
-    kind: "damping_curve",
-    tag: "响应仿真",
-    title: "二阶系统阻尼比 ζ 与阶跃响应",
-    subtitle: "拖动阻尼比 ζ，实时观察超调量与收敛速度的变化",
+    id: "vis-damping", kind: "damping_curve", tag: "响应曲线",
+    title: "二阶系统的阶跃响应",
+    subtitle: "调节阻尼比 ζ，观察超调量和收敛速度如何变化。",
   },
 ];
 
 const sliderProps = () => ({
-  trackStyle: { height: 22, justifyContent: "center" as const },
-  indicatorStyle: { height: 5, borderRadius: 999, backgroundColor: tokens.borderStrong },
-  rangeStyle: { borderRadius: 999, backgroundImage: tokens.brandGradient },
-  thumbStyle: {
-    width: 16,
-    height: 16,
-    borderRadius: 999,
-    backgroundColor: tokens.paper,
-    borderWidth: 2,
-    borderColor: tokens.mistBlue,
-    boxShadow: tokens.lift,
-  },
+  trackStyle: { height: 24, justifyContent: "center" as const },
+  indicatorStyle: { height: 5, borderRadius: 999, backgroundColor: t.borderStrong },
+  rangeStyle: { borderRadius: 999, backgroundImage: t.brandGradient },
+  thumbStyle: { width: 16, height: 16, borderRadius: 9, backgroundColor: t.paper,
+    borderWidth: 2, borderColor: t.mistBlueText, boxShadow: t.lift },
 });
+const frame = () => ({ backgroundColor: t.paperSubtle, borderRadius: 10, borderColor: t.borderSubtle,
+  borderWidth: 1, padding: 9, gap: 7 });
+const small = () => ({ fontSize: 12, lineHeight: 18, color: t.secondary });
+const number = () => ({ ...small(), fontWeight: 600, color: t.ink, ...tabularNums });
+
+// A fixed, illustrative set of normalized scores. Switching on scaling
+// divides the same logits by sqrt(d_k) before the stable Softmax.
+export function attentionWeights(dk: number, scaled: boolean) {
+  const factor = scaled ? 1 : Math.sqrt(dk);
+  const logits = [1.35, 0.45, -0.3, -0.85].map((v) => v * factor);
+  const max = Math.max(...logits);
+  const exps = logits.map((v) => Math.exp(v - max));
+  const sum = exps.reduce((a,b) => a+b, 0);
+  return exps.map((v) => v/sum);
+}
+
+function percent(probability: number) {
+  if (probability < 0.001 && probability > 0) return "<0.1%";
+  if (probability > 0.999 && probability < 1) return ">99.9%";
+  return (probability*100).toFixed(1) + "%";
+}
 
 function SoftmaxExperiment(p: {
-  dk: () => number;
-  setDk: (v: number) => void;
-  scaled: () => boolean;
-  toggleScaled: () => void;
-  large?: boolean;
+  picked: () => number; setPicked: (v: number) => void; dk: () => number; setDk: (v: number) => void;
+  scaled: () => boolean; toggleScaled: () => void; large?: boolean;
 }) {
-  const compute = () => {
-    const dk = p.dk();
-    const scaled = p.scaled();
-    const base = [1.35, 0.45, -0.3, -0.85];
-    const factor = scaled ? 1.0 : Math.sqrt(dk) / 2.2;
-    const logits = base.map((v) => v * factor);
-    const maxL = Math.max(...logits);
-    const exps = logits.map((v) => Math.exp(v - maxL));
-    const sumE = exps.reduce((a, b) => a + b, 0);
-    const probs = exps.map((v) => v / sumE);
-    const maxP = Math.max(...probs);
-    return { dk, scaled, probs, maxP, saturated: maxP > 0.88 };
-  };
-
+  const weights = computed(() => attentionWeights(p.dk(),p.scaled()));
+  const focused = () => weights()[0] > 0.88;
+  const picked = p.picked;
   return (
     <View style={{ gap: 10 }}>
-      <View
-        style={{
-          borderRadius: 12,
-          borderCurve: "continuous",
-          backgroundColor: tokens.paperSubtle,
-          borderWidth: 1,
-          borderColor: tokens.borderSubtle,
-          padding: 10,
-          gap: 6,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: 550, color: tokens.secondary, ...tabularNums }}>
-            {() => `d_k = ${p.dk()} · σ(Q·Kᵀ) ≈ ${p.scaled() ? "1.0" : Math.sqrt(p.dk()).toFixed(1)}`}
+      <View style={frame()}>
+        <View style={{ ...rail, justifyContent: "space-between" }}>
+          <Text style={number()}>{p.scaled() ? "已缩放" : "原始点积"}</Text>
+          <Text style={{ ...small(), color: focused() ? t.blushText : t.mistBlueText }}>
+            {focused() ? "权重集中" : "权重较分散"}
           </Text>
-          <View
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 3,
-              borderRadius: 999,
-              backgroundColor: compute().saturated ? tokens.blushSoft : tokens.mistBlueSoft,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                color: compute().saturated ? tokens.blushText : tokens.mistBlueText,
-              }}
-            >
-              {compute().saturated ? "梯度饱和警告" : "梯度健康"}
-            </Text>
-          </View>
         </View>
-        <Canvas
-          style={{ height: p.large ? 168 : 112 }}
-          draw={(c, { width, height }) => {
-            const { probs, maxP, saturated } = compute();
-            const padX = 16;
-            const baseY = height - 22;
-            const barMaxH = Math.max(24, baseY - 22);
-            const slotW = (width - padX * 2) / 4;
-            const barW = Math.min(44, Math.max(22, slotW * 0.56));
-            const labels = ["Token₁", "Token₂", "Token₃", "Token₄"];
-
-            c.strokeStyle = token("chart-rule");
-            c.lineWidth = 1;
-            c.beginPath();
-            c.moveTo(10, baseY);
-            c.lineTo(width - 10, baseY);
-            c.stroke();
-
-            probs.forEach((prob, i) => {
-              const cx = padX + slotW * (i + 0.5);
-              const bh = Math.max(5, Math.round(prob * barMaxH));
-              const x = cx - barW / 2;
-              const y = baseY - bh;
-              const fill = saturated && prob === maxP ? tokens.blushPink : i === 0 ? tokens.mistBlue : tokens.lavender;
-              c.fillStyle = fill;
-              c.globalAlpha = i === 0 ? 0.96 : 0.76;
-              c.beginPath();
-              c.roundRect(x, y, barW, bh, 7);
-              c.fill();
-              c.globalAlpha = 1;
-
-              c.fillStyle = token("chart-label");
-              c.font = "600 11px system-ui";
-              c.textAlign = "center";
-              c.fillText(`${Math.round(prob * 100)}%`, cx, y - 6);
-
-              c.fillStyle = tokens.tertiary;
-              c.font = "500 10.5px system-ui";
-              c.fillText(labels[i], cx, baseY + 14);
-            });
-          }}
-        />
+        <View style={{ ...rail, alignItems: "flex-end", gap: 2, height: p.large ? 172 : 122 }}>
+          <Each of={[0,1,2,3]} key={(i) => i}>
+            {(i) => {
+              const value = () => weights()[i()];
+              const active = () => picked() === i();
+              return (
+                <Button onPress={() => p.setPicked(active() ? -1 : i())} selected={active()}
+                  accessibilityLabel={"词元 " + (i()+1) + " 的权重 " + percent(value())}
+                  style={{ flex: 1, height: "100%", justifyContent: "flex-end", alignItems: "center", gap: 4,
+                    borderWidth: 1, borderColor: active() ? t.mistBlueBorder : "transparent",
+                    backgroundColor: active() ? t.mistBlueSoft : "transparent", borderRadius: 7, paddingVertical: 3 }}
+                  focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}>
+                  <Text style={{ ...number(), fontSize: p.large ? 13 : 10.5, numberOfLines: 1 }}>{percent(value())}</Text>
+                  <View style={{ width: "64%", maxWidth: 56, height: Math.max(3,value()*(p.large ? 116 : 66)),
+                    borderRadius: 5, backgroundColor: i() ? t.lavender : focused() ? t.blushPink : t.mistBlue }} />
+                  <Text style={{ ...small(), fontSize: p.large ? 12 : 11 }}>{"词元 " + (i()+1)}</Text>
+                </Button>
+              );
+            }}
+          </Each>
+        </View>
+        <If when={picked() >= 0}>
+          <Text style={small()}>{"词元 " + (picked()+1) + " 的权重为 " + weights()[picked()]?.toFixed(5) +
+            "，会按这个比例混合它的值向量。"}</Text>
+        </If>
       </View>
-
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+      <View style={{ ...rail, gap: 9 }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-            <Text style={{ fontSize: 11, color: tokens.secondary }}>向量维度 d_k</Text>
-            <Text style={{ fontSize: 11.5, fontWeight: 600, color: tokens.ink, ...tabularNums }}>{p.dk()}</Text>
-          </View>
-          <Slider
-            accessibilityLabel="向量维度 d_k"
-            min={4}
-            max={512}
-            step={4}
-            value={p.dk()}
-            onChange={(e) => {
-              if (typeof e.value === "number") p.setDk(e.value);
-            }}
-            {...sliderProps()}
-          />
+          <Text style={number()}>{"维度 d_k = " + p.dk()}</Text>
+          <Slider accessibilityLabel="向量维度 d_k" min={4} max={512} step={4} value={p.dk()}
+            onChange={(e) => { if (typeof e.value === "number") p.setDk(e.value); }} {...sliderProps()} />
         </View>
-        <View
-          role="button"
-          onPress={p.toggleScaled}
-          style={{
-            paddingHorizontal: 11,
-            paddingVertical: 7,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: p.scaled() ? tokens.mistBlueText : tokens.borderStrong,
-            backgroundColor: p.scaled() ? tokens.mistBlueText : tokens.paper,
-          }}
-          hoverStyle={{ opacity: 0.9 }}
-        >
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: p.scaled() ? tokens.paper : tokens.secondary }}>
+        <Toggle pressed={p.scaled()} onChange={p.toggleScaled} accessibilityLabel="切换点积缩放"
+          style={{ paddingHorizontal: 8, minHeight: 34, justifyContent: "center", borderWidth: 1, borderRadius: 8,
+            borderColor: p.scaled() ? t.mistBlueBorder : t.borderStrong, backgroundColor: t.paper }}
+          pressedStyle={{ backgroundColor: t.mistBlueSoft }} hoverStyle={{ backgroundColor: t.hover }}
+          focusVisibleStyle={toolFocus()}>
+          <Text style={{ ...number(), fontSize: 11.5, color: p.scaled() ? t.mistBlueText : t.secondary }}>
             {p.scaled() ? "已除以 √d_k ✓" : "开启 ÷ √d_k"}
           </Text>
-        </View>
+        </Toggle>
       </View>
     </View>
   );
 }
 
-type MhaNode = "qkv" | "heads" | "concat";
-
+type MhaNode = "qkv" | "heads" | "concat" | "syntax" | "reference" | "meaning";
 const mhaInfo: Record<MhaNode, { label: string; title: string; desc: string }> = {
-  qkv: {
-    label: "Q K V",
-    title: "线性投影 Q / K / V",
-    desc: "将输入 X (d_model=512) 分别投影为 h=8 组低维矩阵 (d_k=64)，总参数量与单头一致。",
-  },
-  heads: {
-    label: "并行多头",
-    title: "并行多头子空间",
-    desc: "Head 1 聚焦句法结构，Head 2 追踪代词指代，Head 3 关注长距离语义，彼此互不干扰。",
-  },
-  concat: {
-    label: "Concat × W_O",
-    title: "拼接与输出投影 W_O",
-    desc: "将 8 个 64 维输出重新拼接回 512 维，再经 W_O 融合跨头信息。",
-  },
+  qkv: { label: "Q K V", title: "线性投影 Q / K / V",
+    desc: "以 512 维输入和 8 个头为例，每个头各自得到 64 维的查询、键和值向量。" },
+  heads: { label: "并行多头", title: "并行多头子空间",
+    desc: "每个头独立计算注意力。图中用三个例子演示可能学到的关系，实际各头的分工由训练决定。" },
+  syntax: { label: "句法", title: "头 1 · 句法示例", desc: "读到“花开了”中的“开”时，一个头可能更多关注主语“花”。" },
+  reference: { label: "指代", title: "头 2 · 指代示例", desc: "读到“小林进门，他放下书”中的“他”时，一个头可能更关注“小林”。" },
+  meaning: { label: "语义", title: "头 3 · 语义示例", desc: "读到“河边的银行”时，模型需要结合上下文判断词义。不同头可以利用不同的上下文线索。" },
+  concat: { label: "Concat × W_O", title: "拼接与输出投影 W_O",
+    desc: "将 8 个 64 维输出沿特征维拼接为 512 维，再经输出投影融合各头的信息。" },
 };
+const heads = ["syntax", "reference", "meaning"] as const;
 
 function MhaFlowExperiment(p: { node: () => MhaNode; setNode: (n: MhaNode) => void; large?: boolean }) {
   const cur = () => mhaInfo[p.node()];
+  const grouped = () => p.node() !== "qkv" && p.node() !== "concat";
+  const lit = (k: MhaNode) => p.node() === k || p.node() === "heads";
+  const color = (i: number) => [t.mistBlueText,t.lavenderText,t.blushText][i];
+  function branches(input: boolean) {
+    const drawing = () => heads.map((k,i) => {
+      const y = 20+40*i;
+      const path = input ? `M0 60 C20 60 20 ${y} 40 ${y}` : `M0 ${y} C20 ${y} 20 60 40 60`;
+      const active = lit(k) || p.node() === (input ? "qkv" : "concat");
+      return `<path d="${path}" stroke="${paint(active ? color(i) : t.borderStrong)}" stroke-width="1.8"/>`;
+    }).join("");
+    return <Image src={vectorImage(40,120,drawing())} fadeDuration={0}
+      style={{ width: "11%", height: "100%", objectFit: "fill", pointerEvents: "none" }} />;
+  }
+  function edge(k: "qkv" | "concat", label: string, desc: string) {
+    const active = () => p.node() === k;
+    return (
+      <Button accessibilityLabel={"图中" + desc} selected={active()} onPress={() => p.setNode(k)}
+        style={{ width: "24%", minHeight: 52, paddingVertical: 6, borderRadius: 8, gap: 2,
+          alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: t.mistBlueBorder,
+          backgroundColor: active() ? t.mistBlueText : t.paper }}
+        hoverStyle={{ borderColor: t.mistBlueText }} focusVisibleStyle={toolFocus()}>
+        <Text style={{ fontSize: p.large ? 13 : 11, fontWeight: 650, color: active() ? t.paper : t.ink }}>{label}</Text>
+        <Text style={{ fontSize: 11, color: active() ? t.paper : t.secondary }}>{desc}</Text>
+      </Button>
+    );
+  }
   return (
-    <View style={{ gap: 10 }}>
-      <View
-        style={{
-          borderRadius: 12,
-          borderCurve: "continuous",
-          backgroundColor: tokens.paperSubtle,
-          borderWidth: 1,
-          borderColor: tokens.borderSubtle,
-          padding: 10,
-        }}
-      >
-        <Canvas
-          style={{ height: p.large ? 160 : 118 }}
-          draw={(c, { width, height }) => {
-            const active = p.node();
-            const sx = width / 280;
-            const sy = height / 124;
-            c.scale(sx, sy);
-
-            const drawCurve = (x1: number, y1: number, cx1: number, cy1: number, cx2: number, cy2: number, x2: number, y2: number, color: string) => {
-              c.strokeStyle = color;
-              c.lineWidth = 2;
-              c.beginPath();
-              c.moveTo(x1, y1);
-              c.bezierCurveTo(cx1, cy1, cx2, cy2, x2, y2);
-              c.stroke();
-            };
-
-            drawCurve(58, 62, 78, 62, 78, 28, 98, 28, active === "heads" ? tokens.mistBlue : token("chart-rule"));
-            drawCurve(58, 62, 78, 62, 78, 62, 98, 62, active === "heads" ? tokens.lavender : token("chart-rule"));
-            drawCurve(58, 62, 78, 62, 78, 96, 98, 96, active === "heads" ? tokens.blushPink : token("chart-rule"));
-            drawCurve(182, 28, 202, 28, 202, 62, 222, 62, active === "concat" ? tokens.mistBlue : token("chart-rule"));
-            drawCurve(182, 62, 202, 62, 202, 62, 222, 62, active === "concat" ? tokens.lavenderText : token("chart-rule"));
-            drawCurve(182, 96, 202, 96, 202, 62, 222, 62, active === "concat" ? tokens.blushPink : token("chart-rule"));
-
-            // QKV box
-            c.fillStyle = active === "qkv" ? tokens.mistBlueText : tokens.paper;
-            c.strokeStyle = tokens.mistBlue;
-            c.lineWidth = 1.5;
-            c.beginPath();
-            c.roundRect(8, 42, 50, 40, 10);
-            c.fill();
-            c.stroke();
-            c.fillStyle = active === "qkv" ? tokens.paper : tokens.ink;
-            c.font = "600 10.5px system-ui";
-            c.textAlign = "center";
-            c.fillText("Q K V", 33, 60);
-            c.fillStyle = active === "qkv" ? tokens.paperSubtle : tokens.tertiary;
-            c.font = "500 8.5px system-ui";
-            c.fillText("线性投影", 33, 73);
-
-            // 3 Heads
-            const heads: [number, string, string, string, string][] = [
-              [14, "Head 1 · 句法", tokens.selected, tokens.mistBlue, tokens.mistBlueText],
-              [49, "Head 2 · 指代", tokens.lavenderSoft, tokens.lavender, tokens.lavenderText],
-              [84, "Head 3 · 语义", tokens.blushSoft, tokens.blushPink, tokens.blushText],
-            ];
-            for (const [y, label, fill, stroke, text] of heads) {
-              c.fillStyle = active === "heads" ? fill : tokens.paper;
-              c.strokeStyle = stroke;
-              c.lineWidth = 1.3;
-              c.beginPath();
-              c.roundRect(98, y, 84, 26, 8);
-              c.fill();
-              c.stroke();
-              c.fillStyle = text;
-              c.font = "600 9.8px system-ui";
-              c.fillText(label, 140, y + 16.5);
-            }
-
-            // Concat box
-            c.fillStyle = active === "concat" ? tokens.lavenderText : tokens.paper;
-            c.strokeStyle = tokens.lavender;
-            c.lineWidth = 1.5;
-            c.beginPath();
-            c.roundRect(222, 42, 50, 40, 10);
-            c.fill();
-            c.stroke();
-            c.fillStyle = active === "concat" ? tokens.paper : tokens.ink;
-            c.font = "600 10px system-ui";
-            c.fillText("Concat", 247, 60);
-            c.fillStyle = active === "concat" ? tokens.paperSubtle : tokens.tertiary;
-            c.font = "500 8.5px system-ui";
-            c.fillText("× W_O", 247, 73);
-          }}
-        />
-      </View>
-
-      <View style={{ flexDirection: "row", gap: 6 }}>
-        {(["qkv", "heads", "concat"] as const).map((k) => (
-          <View
-            role="button"
-            onPress={() => p.setNode(k)}
-            style={{
-              flex: 1,
-              alignItems: "center",
-              paddingVertical: 6,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: p.node() === k ? tokens.mistBlueBorder : tokens.borderSubtle,
-              backgroundColor: p.node() === k ? tokens.mistBlueSoft : tokens.paper,
-            }}
-            hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}
-          >
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: p.node() === k ? 600 : 500,
-                color: p.node() === k ? tokens.mistBlueText : tokens.secondary,
-              }}
-            >
-              {mhaInfo[k].label}
-            </Text>
+    <View style={{ gap: 9 }}>
+      <View style={frame()}>
+        <View style={{ ...rail, gap: 0, height: p.large ? 162 : 120 }}>
+          {edge("qkv","Q K V","投影")}
+          {branches(true)}
+          <View style={{ width:"30%", height: "100%" }}>
+            <Each of={heads} key={(k) => k}>
+              {(k,i) => (
+                <View style={{ flex: 1, justifyContent: "center" }}>
+                  <Button accessibilityLabel={"查看" + mhaInfo[k()].label + "示例"} selected={p.node()===k()}
+                    onPress={() => p.setNode(k())}
+                    style={{ ...rail, justifyContent: "center", borderRadius: 7, minHeight: p.large ? 40 : 32,
+                      borderWidth: 1, borderColor: lit(k()) ? color(i()) : t.borderStrong,
+                      backgroundColor: lit(k()) ? [t.mistBlueSoft,t.lavenderSoft,t.blushSoft][i()] : t.paper }}
+                    focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}>
+                    <Text style={{ fontSize: p.large ? 13 : 11, fontWeight: 600, color: color(i()) }}>
+                      {(i()+1) + " " + mhaInfo[k()].label}
+                    </Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
           </View>
-        ))}
+          {branches(false)}
+          {edge("concat","Concat","输出")}
+        </View>
       </View>
-
-      <View
-        style={{
-          padding: 10,
-          borderRadius: 12,
-          borderCurve: "continuous",
-          backgroundColor: tokens.mistBlueSoft,
-          borderWidth: 1,
-          borderColor: tokens.mistBlueBorder,
-          gap: 3,
-        }}
-      >
-        <Text style={{ fontSize: 12, fontWeight: 600, color: tokens.mistBlueText }}>{cur().title}</Text>
-        <Text style={{ fontSize: 11.5, lineHeight: 18, color: tokens.secondary }}>{cur().desc}</Text>
+      <ToggleGroup accessibilityLabel="注意力计算步骤" style={{ ...rail, padding: 3, gap: 2, borderRadius: 9, backgroundColor: t.track }}>
+        <Each of={["qkv","heads","concat"] as const} key={(k) => k}>
+          {(k) => (
+            <Toggle pressed={p.node() === k() || (k()==="heads" && grouped())} onChange={() => p.setNode(k())}
+              accessibilityLabel={mhaInfo[k()].label}
+              style={{ alignItems:"center", justifyContent:"center", flex: k() === "concat" ? 1.55 : 1, minHeight: 30,
+                borderRadius: 7, borderWidth: 1, borderColor: "transparent" }}
+              pressedStyle={{ backgroundColor: t.paper, borderColor: t.borderSubtle }}
+              hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}>
+              <Text style={{ fontWeight: 600, color: t.ink, fontSize: 11.5, numberOfLines: 1 }}>{mhaInfo[k()].label}</Text>
+            </Toggle>
+          )}
+        </Each>
+      </ToggleGroup>
+      <View style={{ padding: 10, borderRadius: 10, backgroundColor: t.mistBlueSoft, gap: 3 }}>
+        <Text style={{ fontSize: 13, fontWeight: 600, color: t.mistBlueText }}>{cur().title}</Text>
+        <Text style={small()}>{cur().desc}</Text>
       </View>
     </View>
+  );
+}
+
+// Unit step, unit natural frequency, zero initial conditions.
+export function responseAt(zeta: number, time: number) {
+  if (zeta === 1) return 1 - Math.exp(-time)*(1+time);
+  if (zeta < 1) {
+    const w = Math.sqrt(1-zeta*zeta);
+    return 1 - Math.exp(-zeta*time)*(Math.cos(w*time) + zeta*Math.sin(w*time)/w);
+  }
+  const r = Math.sqrt(zeta*zeta-1), a = -zeta+r, b = -zeta-r;
+  return 1 + (b*Math.exp(a*time) - a*Math.exp(b*time))/(a-b);
+}
+
+function curve(zeta: number, width: number, height: number) {
+  const base = height-10, unit = (height-20)/1.8;
+  const points:string[] = [];
+  for (let i=0; i<=96; i++) {
+    const x = 6 + (width-12)*i/96;
+    const y = base - unit*responseAt(zeta,10*i/96);
+    points.push(x.toFixed(2) + " " + y.toFixed(2));
+  }
+  return { base, target: base-unit, path:"M"+points.join("L") };
+}
+
+function ResponsePlot(p: { zeta: number; height: number }) {
+  const size = { height: p.height, width: "100%" } as const;
+  if (platform.os === "windows") {
+    const src = () => {
+      const { base, target, path } = curve(p.zeta,320,p.height);
+      return vectorImage(320,p.height,
+        `<path d="M6 ${base}H314" stroke="${paint(token("chart-rule"))}"/>` +
+        `<path d="M6 ${target}H314" stroke-dasharray="4 4" stroke="${paint(t.tertiary)}"/>` +
+        `<path d="${path}" stroke-width="2.6" stroke="${paint(t.mistBlueText)}"/>`);
+    };
+    return <Image src={src()} style={{ ...size, objectFit:"fill" }} fadeDuration={0} />;
+  }
+  return (
+    <Canvas style={size} draw={(c, {width,height}) => {
+      const { base, target, path } = curve(p.zeta,width,height);
+      c.lineWidth = 1;
+      c.strokeStyle = token("chart-rule");
+      c.stroke(new Path2D("M6 "+base+"H"+(width-6)));
+      c.setLineDash([4,4]);
+      c.strokeStyle = t.tertiary;
+      c.stroke(new Path2D("M6 "+target+"H"+(width-6)));
+      c.setLineDash([]);
+      c.lineWidth = 2.6;
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      c.strokeStyle = t.mistBlueText;
+      c.stroke(new Path2D(path));
+    }} />
   );
 }
 
 function DampingExperiment(p: { zeta: () => number; setZeta: (v: number) => void; large?: boolean }) {
-  const regime = () =>
-    p.zeta() < 0.7 ? "欠阻尼（有超调）" : p.zeta() <= 1.05 ? "临界/最佳阻尼" : "过阻尼（无超调较慢）";
-
+  const regime = () => p.zeta() < 1 ? "欠阻尼" : p.zeta() === 1 ? "临界阻尼" : "过阻尼";
+  const overshoot = () => p.zeta() < 1 ? percent(Math.exp(-Math.PI*p.zeta()/Math.sqrt(1-p.zeta()**2))) : "0%";
   return (
-    <View style={{ gap: 10 }}>
-      <View
-        style={{
-          borderRadius: 12,
-          borderCurve: "continuous",
-          backgroundColor: tokens.paperSubtle,
-          borderWidth: 1,
-          borderColor: tokens.borderSubtle,
-          padding: 10,
-          gap: 6,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: 550, color: tokens.secondary, ...tabularNums }}>
-            {() => `阻尼比 ζ = ${p.zeta().toFixed(2)}`}
-          </Text>
-          <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: tokens.lavenderSoft }}>
-            <Text style={{ fontSize: 10.5, fontWeight: 600, color: tokens.lavenderText }}>{regime()}</Text>
-          </View>
+    <View style={{ gap: 9 }}>
+      <View style={frame()}>
+        <View style={{ ...rail, justifyContent:"space-between" }}>
+          <Text style={number()}>{regime()}</Text>
+          <Text style={{ ...number(), color:t.lavenderText }}>{"超调量 " + overshoot()}</Text>
         </View>
-        <Canvas
-          style={{ height: p.large ? 162 : 110 }}
-          draw={(c, { width, height }) => {
-            const zeta = p.zeta();
-            const padX = 14;
-            const baseY = height - 16;
-            const unitH = Math.max(36, height * 0.52);
-            const targetY = baseY - unitH;
-
-            c.strokeStyle = tokens.tertiary;
-            c.lineWidth = 1;
-            c.setLineDash([4, 4]);
-            c.beginPath();
-            c.moveTo(padX, targetY);
-            c.lineTo(width - padX, targetY);
-            c.stroke();
-            c.setLineDash([]);
-
-            c.strokeStyle = token("chart-rule");
-            c.beginPath();
-            c.moveTo(padX, baseY);
-            c.lineTo(width - padX, baseY);
-            c.stroke();
-
-            const grad = c.createLinearGradient(padX, 0, width - padX, 0);
-            grad.addColorStop(0, tokens.mistBlue);
-            grad.addColorStop(1, tokens.lavender);
-            c.strokeStyle = grad;
-            c.lineWidth = 2.6;
-            c.lineCap = "round";
-            c.lineJoin = "round";
-            c.beginPath();
-            for (let i = 0; i <= 56; i++) {
-              const t = (i / 56) * 10;
-              let y = 1;
-              if (zeta < 0.99) {
-                const wd = Math.sqrt(1 - zeta * zeta);
-                y = 1 - (Math.exp(-zeta * t) / wd) * Math.sin(wd * t + Math.acos(zeta));
-              } else if (zeta > 1.01) {
-                const r = Math.sqrt(zeta * zeta - 1);
-                const s1 = -zeta + r;
-                const s2 = -zeta - r;
-                y = 1 + (s2 * Math.exp(s1 * t) - s1 * Math.exp(s2 * t)) / (s1 - s2);
-              } else {
-                y = 1 - Math.exp(-t) * (1 + t);
-              }
-              const px = padX + (i / 56) * (width - padX * 2);
-              const py = baseY - y * unitH;
-              if (i === 0) c.moveTo(px, py);
-              else c.lineTo(px, py);
-            }
-            c.stroke();
-          }}
-        />
+        <ResponsePlot zeta={p.zeta()} height={p.large ? 172 : 116} />
+        <Text style={small()}>虚线为目标值 1，时间从 0 到 10 秒。</Text>
       </View>
-
-      <View style={{ gap: 2 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-          <Text style={{ fontSize: 11, color: tokens.secondary }}>调节阻尼比 ζ</Text>
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: tokens.ink, ...tabularNums }}>
-            {() => p.zeta().toFixed(2)}
-          </Text>
-        </View>
-        <Slider
-          accessibilityLabel="调节阻尼比 ζ"
-          min={0.1}
-          max={1.6}
-          step={0.05}
-          value={p.zeta()}
-          onChange={(e) => {
-            if (typeof e.value === "number") p.setZeta(Math.round(e.value * 100) / 100);
-          }}
-          {...sliderProps()}
-        />
+      <View style={{ ...rail, justifyContent:"space-between" }}>
+        <Text style={small()}>调节阻尼比 ζ</Text>
+        <Text style={number()}>{p.zeta().toFixed(2)}</Text>
+      </View>
+      <Slider accessibilityLabel="调节阻尼比 ζ" min={0.1} max={1.6} step={0.05} value={p.zeta()}
+        onChange={(e) => { if (typeof e.value === "number") p.setZeta(Math.round(e.value*100)/100); }}
+        {...sliderProps()} />
+      <View style={rail}>
+        <Each of={[0.35,1,1.5]} key={(v) => v}>
+          {(v) => (
+            <Tool label={"ζ = "+v()} selected={p.zeta()===v()} compact grow
+              kind="quiet" onPress={() => p.setZeta(v())} />
+          )}
+        </Each>
       </View>
     </View>
   );
 }
 
-export function StudioVisualLab(p: {
-  understood: () => Record<string, boolean>;
-  toggleUnderstood: (id: string) => void;
-}) {
-  const dk = signal(128);
-  const scaled = signal(false);
-  const mhaNode = signal<MhaNode>("heads");
-  const zeta = signal(0.35);
-  const expanded = signal<VisualExperiment | undefined>(undefined);
+// Keep model parameters above the collapsible inspector. Enlarging or
+// resizing the graph must never restart an experiment or dismiss the dialog.
+export function createVisualLab() {
+  const picked = signal(-1);
+  const dk = signal(128), scaled = signal(false), mhaNode = signal<MhaNode>("heads");
+  const zeta = signal(0.35), expanded = signal<VisualExperiment | undefined>(undefined);
 
   function renderBody(ex: VisualExperiment, large = false) {
-    if (ex.kind === "softmax_scale") {
-      return (
-        <SoftmaxExperiment
-          dk={dk}
-          setDk={(v) => dk.set(v)}
-          scaled={scaled}
-          toggleScaled={() => scaled.set(!scaled())}
-          large={large}
-        />
-      );
-    }
-    if (ex.kind === "mha_flow") {
-      return <MhaFlowExperiment node={mhaNode} setNode={(n) => mhaNode.set(n)} large={large} />;
-    }
+    if (ex.kind === "softmax_scale") return (
+      <SoftmaxExperiment picked={picked} setPicked={(v) => picked.set(v)} dk={dk} setDk={(v) => dk.set(v)} scaled={scaled}
+        toggleScaled={() => scaled.set(!scaled())} large={large} />
+    );
+    if (ex.kind === "mha_flow") return (
+      <MhaFlowExperiment node={mhaNode} setNode={(n) => mhaNode.set(n)} large={large} />
+    );
     return <DampingExperiment zeta={zeta} setZeta={(v) => zeta.set(v)} large={large} />;
   }
 
+  return { expanded, renderBody };
+}
+type VisualLab = ReturnType<typeof createVisualLab>;
+
+export function StudioVisualLab(p: {
+  lab: VisualLab; understood: () => Record<string, boolean>; toggleUnderstood: (id: string) => void;
+}) {
+  const { expanded, renderBody } = p.lab;
   return (
-    <View style={{ gap: 11 }}>
+    <View style={{ gap: 12 }}>
       <Each of={defaultVisualExperiments} key={(ex) => ex.id}>
         {(ex, idx) => (
-          <View
-            style={{
-              padding: 13,
-              borderRadius: 16,
-              borderCurve: "continuous",
-              backgroundColor: tokens.paper,
-              borderWidth: 1,
-              borderColor: tokens.mistBlueBorder,
-              boxShadow: tokens.lift,
-              gap: 10,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  backgroundImage: tokens.brandGradientSoft,
-                }}
-              >
-                <Icon name="sliders-horizontal" size={12} color={tokens.lavenderText} />
-                <Text style={{ fontSize: 11, fontWeight: 600, color: tokens.lavenderText, ...tabularNums }}>
-                  {`#${idx() + 1} · ${ex().tag}`}
-                </Text>
-              </View>
-              <View
-                role="button"
-                accessibilityLabel={"放大查看：" + ex().title}
-                onPress={() => expanded.set(ex())}
-                style={{
-                  width: 26,
-                  height: 26,
-                  borderRadius: 8,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                hoverStyle={{ backgroundColor: tokens.mistBlueSoft }}
-              >
-                <Icon name="maximize-2" size={14} color={tokens.secondary} />
-              </View>
+          <View style={{ borderRadius: 12, backgroundColor:t.paper, borderWidth:1, borderColor:t.hairline, padding:12, gap:10 }}>
+            <View style={{ ...rail, justifyContent:"space-between" }}>
+              <Text style={{ fontSize:12, fontWeight:650, color:t.mistBlueText, ...tabularNums }}>
+                {"0" + (idx()+1) + "   " + ex().tag}
+              </Text>
+              <Tool name={"放大查看" + ex().title} icon="maximize-2" tip="放大交互图解" onPress={() => expanded.set(ex())} />
             </View>
-            <View style={{ gap: 3 }}>
-              <Text style={{ fontSize: 13.5, fontWeight: 600, color: tokens.ink }}>{ex().title}</Text>
-              <Text style={{ fontSize: 11.5, lineHeight: 17, color: tokens.secondary }}>{ex().subtitle}</Text>
+            <View style={{ gap:5 }}>
+              <Text style={{ fontWeight:650, fontSize:14, color:t.ink }}>{ex().title}</Text>
+              <Text style={small()}>{ex().subtitle}</Text>
             </View>
-            {renderBody(ex(), false)}
-            <View
-              style={{
-                paddingTop: 8,
-                borderTopWidth: 1,
-                borderColor: tokens.divider,
-                flexDirection: "row",
-                justifyContent: "flex-end",
-              }}
-            >
-              <View
-                role="button"
-                onPress={() => p.toggleUnderstood(ex().id)}
-                style={{
-                  paddingHorizontal: 11,
-                  paddingVertical: 5,
-                  borderRadius: 999,
-                  backgroundColor: p.understood()[ex().id] ? tokens.mistBlueText : tokens.mistBlueSoft,
-                }}
-                hoverStyle={{ opacity: 0.9 }}
-              >
-                <Text
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    color: p.understood()[ex().id] ? tokens.paper : tokens.mistBlueText,
-                  }}
-                >
-                  {p.understood()[ex().id] ? "已理解 ✓" : "标记已理解"}
-                </Text>
-              </View>
+            {renderBody(ex())}
+            <View style={{ ...rail, paddingTop:8, justifyContent:"flex-end", borderTopWidth:1, borderColor:t.divider }}>
+              <Tool icon={p.understood()[ex().id] ? "circle-check" : "check"} selected={p.understood()[ex().id]}
+                label={p.understood()[ex().id] ? "已理解" : "标记已理解"} compact kind="subtle"
+                onPress={() => p.toggleUnderstood(ex().id)} />
             </View>
           </View>
         )}
       </Each>
-
-      <If when={!!expanded()}>
-        <Overlay
-          style={{
-            position: "fixed",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            backgroundColor: tokens.scrim,
-            backdropFilter: "blur(6px)",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-          }}
-        >
-          <View
-            style={{
-              ...glassStrongStyle(),
-              width: "100%",
-              maxWidth: 560,
-              borderRadius: 22,
-              padding: 20,
-              gap: 14,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-                <View
-                  style={{
-                    width: 30,
-                    height: 30,
-                    borderRadius: 10,
-                    borderCurve: "continuous",
-                    backgroundImage: tokens.brandGradient,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Icon name="sparkles" size={16} color={token("brand-on")} />
-                </View>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ fontSize: 15, fontWeight: 650, color: tokens.ink }}>{expanded()?.title}</Text>
-                  <Text style={{ fontSize: 11.5, color: tokens.secondary }}>
-                    拖动参数或点击节点，直观理解底层机制
-                  </Text>
-                </View>
-              </View>
-              <View
-                role="button"
-                accessibilityLabel="关闭交互图解大图"
-                onPress={() => expanded.set(undefined)}
-                style={{ width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" }}
-                hoverStyle={{ backgroundColor: tokens.divider }}
-              >
-                <Icon name="x" size={16} color={tokens.secondary} />
-              </View>
-            </View>
-            <View
-              style={{
-                padding: 14,
-                borderRadius: 16,
-                borderCurve: "continuous",
-                backgroundColor: tokens.paper,
-                borderWidth: 1,
-                borderColor: tokens.borderSubtle,
-              }}
-            >
-              {expanded() ? renderBody(expanded()!, true) : null}
-            </View>
-          </View>
-        </Overlay>
-      </If>
     </View>
+  );
+}
+
+export function VisualDialog(p: { lab: VisualLab; height: number }) {
+  const { expanded, renderBody } = p.lab;
+  return (
+    <Dialog open={!!expanded()} animation={reduceMotion() ? "none" : "fade"} accessibilityLabel="交互图解大图"
+      onOpenChange={(e) => { if (!e.open) expanded.set(undefined); }} backdropStyle={{ backgroundColor:t.scrim }}
+      style={{ margin:"auto", width:"94%", maxWidth:560, borderRadius:14, backgroundColor:t.paper,
+        borderWidth:1, borderColor:t.hairline, boxShadow:t.raised }}>
+      <Each of={expanded() ? [expanded()!] : []} key={(ex) => ex.id}>
+        {(ex) => (
+          <>
+            <View style={{ ...rail, paddingHorizontal:16, paddingVertical:12, borderBottomWidth:1, borderColor:t.divider }}>
+              <Icon name="sliders-horizontal" size={17} color={t.mistBlueText} />
+              <Text role="header" style={{ flex:1, marginLeft:5, fontSize:16, fontWeight:650, color:t.ink }}>{ex().title}</Text>
+              <Tool icon="x" name="关闭交互图解大图" onPress={() => expanded.set(undefined)} />
+            </View>
+            <Scroll style={{ maxHeight:Math.max(100,p.height-126) }}>
+              <View style={{ padding:16, gap:14 }}>
+                <Text style={{ ...small(), fontSize:13.5, lineHeight:21 }}>{ex().subtitle}</Text>
+                {renderBody(ex(),true)}
+              </View>
+            </Scroll>
+          </>
+        )}
+      </Each>
+    </Dialog>
   );
 }

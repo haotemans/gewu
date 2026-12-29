@@ -6,6 +6,8 @@ import {
 } from "./office";
 import { sheetData, wordEquations } from "./passages";
 import { agentBoard, agentChecks, diagramFormat } from "./agentBoard";
+import { slideOutline } from "./SlideDocument";
+import { paint, vectorImage } from "./VectorImage";
 
 const book = { id: "b", book: "b", kind: "book", title: "复习", rev: 1 };
 const docs = ["docx","pptx","xlsx"].map((id) => ({ id, book: "b", title: "讲义."+id, kind: "file", rev: 3 }));
@@ -57,14 +59,14 @@ test("Word keeps rows together, raw text is unstyled and repeated print hits are
   expect(printedMatch([part(1,"保存状态保存状态")],words)).toBe(undefined);
 });
 
-async function launch(model = true, response = "请检查两条依据。", ready = true) {
+async function launch(model = true, response = "请检查两条依据。", ready = true, windows = false) {
   const previews: string[] = [], started: string[] = [], stops: string[] = [], prints: string[] = [], notes: string[] = [];
   const sources: ReadingSource[] = [], settings: string[] = [];
   const job = { id:"j",created:1760000000,prompt:"对比一下",state:"running" };
   const status = () => ({ ...job,steps: (job.state === "done" ? ["planner","researcher","tutor","reviewer"] : ["planner"])
     .map((step) => ({step,state:job.state === "done" ? "done" : "running"})) });
   const app = await open("./App.tsx",{
-    width:1440,height:960,clock:{},
+    width:1440,height:960,clock:{},platform:windows ? "windows" : undefined,
     network:{
       ["POST "+endpoint+"status"]:{ body:{session:"r",demo:true,model:model?"fixture":null,ai_config:true} },
       ["POST "+endpoint+"ai-config"]:({body})=>{
@@ -100,7 +102,9 @@ async function launch(model = true, response = "请检查两条依据。", ready
         if (req.id==="docx") return {body:{...base,kind:"word",paragraphs:[],outline:[{part:1,level:2}]}};
         if (req.id==="xlsx") return {body:sheet};
         return {body:{...base,kind:"slide",width:960,height:540,fill:"#FFF",tabs:deck,
-          shapes:[{x:20,y:20,w:420,h:150,kind:"rect",anchor:"center",
+          shapes:[{x:100,y:196,w:240,h:0,kind:"line",anchor:"center",endArrow:true,stroke:"#3a67ee",lines:[]},
+            {x:382,y:251,w:168,h:126,kind:"ellipse",anchor:"center",fill:"#F8A2F0",lines:[]},
+            {x:20,y:20,w:420,h:150,kind:"rect",anchor:"center",
             lines:[{text:req.part===1?"事件":"端口",size:28,align:"left",bold:true}]}]}};
       },
       ["POST "+endpoint+"office-print"]:({body})=>{
@@ -237,6 +241,32 @@ test("Agent preview is read-only, uses ordered slides, follows live steps and ke
   expect(plan.memo).toBe("自己的解释");
   expect(app.count("预览研究笔记")).toBe(0);
   expect(started).toHaveLength(1);
+});
+
+test("slide vectors mirror arrowheads and keep the drawing bounded and self-contained", () => {
+  const line = { kind:"line",x:0,y:0,w:120,h:0,endArrow:true,anchor:"center",lines:[] } as const;
+  const flipped = slideOutline({...line,lines:[],flipX:true},1,136,16);
+  expect(flipped.path.startsWith("M128 8L8 8")).toBe(true);
+  expect(flipped.path.split("M")).toHaveLength(4);
+  const ellipse = slideOutline({...line,lines:[],kind:"ellipse",stroke:"#fff"},1,100,200);
+  expect(ellipse.path.split("A")).toHaveLength(3);
+  expect(ellipse.path.endsWith("Z")).toBe(true);
+  expect(paint("#398cf2")).toBe("#398cf2");
+  expect(paint("url(#pattern)")).toBe("none");
+  expect(paint('#fff" opacity="0')).toBe("none");
+  const svg = decodeURIComponent(vectorImage(5000,2500,""));
+  expect(svg).toContain('width="448" height="224"');
+  expect(svg).toContain('viewBox="0 0 5000 2500"');
+});
+
+test("Windows slide vectors preserve text selection and opening a note is local", async () => {
+  const {app,previews,started}=await launch(false, undefined, true, true);
+  await app.press("讲义.pptx");
+  await app.waitFor("id:slide-canvas");
+  await app.press("label:选择文本框 事件");
+  await app.press("label:边读边写");
+  await app.waitFor("id:reading-note-memo");
+  expect([...previews,...started]).toHaveLength(0);
 });
 
 test("only selected slide text is sent, and an in-progress review can be stopped and revisited",async()=>{

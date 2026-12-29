@@ -19,7 +19,7 @@ import { Application, currentWindow, isAvailable as desktopAvailable, titleBar a
 import { exit } from "process";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
-import { StudioVisualLab, defaultVisualExperiments } from "./StudioVisuals";
+import { createVisualLab, StudioVisualLab, VisualDialog, defaultVisualExperiments } from "./StudioVisuals";
 import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePanelGroup, ResizablePanel } from "nsh/base";
 import { ActivityRow, FileBadge, StudioTabs, StudioTool, formatOf } from "./LibraryControls";
 import { Meter, Modes, Tool, hint, rail, toolFocus } from "./ReaderControls";
@@ -27,6 +27,7 @@ import { ReaderAgent } from "./ReaderAgent";
 import { excerpt as agentClip, passages as agentPassages, type AgentSeed, type Clip } from "./AgentSources";
 import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
 import { ReadingNotes, type WritingSeed } from "./ReadingNotes";
+import { noteSources, NoteSources } from "./NoteSources";
 import { GuidePanel, type GuideSeed } from "./ReadingGuide";
 import { filePassages } from "./office";
 import { OfficePrint } from "./OfficePrint";
@@ -124,6 +125,7 @@ function Button(p: { icon: string; label?: string; action: () => void; primary?:
 }
 function App() {
   const appearance = appearancePreference();
+  const visualLab = createVisualLab();
   const width = signal(1440),
     left = signal(248),
     right = signal(328),
@@ -766,6 +768,13 @@ function App() {
   const page = signal<Page | undefined>(undefined),
     links = signal<Citation[]>([]),
     rendered = signal(false);
+  const noteLinks = noteSources(() => {
+    const d = note();
+    return d?.kind === "note" && mode() === "阅读" && d.book === scope() && !archived() && !sessionInvalid()
+      && !dirty() && body().includes("](#gewu-reading-") ? d : undefined;
+  });
+  const citationLabel = () => dirty() || noteLinks.status() !== "ready"
+    ? "引用" : "引用 " + (links().length + noteLinks.rows().length);
   const range = signal<number[]>([]),
     anchor = signal<Location | undefined>(undefined);
   const citationFocus = signal<PdfCitationFocus | undefined>(undefined);
@@ -1155,6 +1164,7 @@ function App() {
     if (!leave()) return;
     safe(async () => {
       links.set(await reader.links(note()!.id));
+      focused.set(false);
       studio.set("文档引用");
       showR.set(true);
       if (narrow()) showL.set(false);
@@ -1217,7 +1227,8 @@ function App() {
       const back = note()?.id === c.source;
       const target = await api.get(back ? c.note : c.source);
       const loc = await reader.resolve(c.link);
-      await read(target, back ? undefined : loc, true);
+      if (!await read(target, back ? undefined : loc, true)) return;
+      revealContent();
       if (back) focusLink.set(c.link);
       rememberReader();
     });
@@ -1254,6 +1265,7 @@ function App() {
           return;
         }
         if (!await openPart(d, pin.part)) return;
+        revealContent();
         highlightPart(pin.quote);
       });
       return;
@@ -2488,13 +2500,13 @@ function App() {
       </If>
     );
   }
-  const canSearch = () => !practicing() && !writing() && !activeGuide() && !reviewingResearch() && !historyOpen() && !archived();
+  const canSearch = () => !visualLab.expanded() && !practicing() && !writing() && !activeGuide() && !reviewingResearch() && !historyOpen() && !archived();
   effect(() => {
     if (!canSearch()) { palette.set(undefined); return; }
     return keymap.bind("mod+k", () => palette.set("all"), {repeat: false});
   });
   effect(() => {
-    if (!availableReader() || writing() || palette()) return;
+    if (!availableReader() || writing() || palette() || visualLab.expanded()) return;
     return keymap.bind({
       "alt+a": () => beginAgent(false, paired() && !!range().length),
       "alt+n": () => writeBeside(paired() && !!range().length),
@@ -2905,9 +2917,9 @@ function App() {
                       }
                     }}
                   />
-                  <If when={!paired()}>
-                    <Button icon="layers" label={width() < 470 ? undefined : "引用 " + links().length}
-                      accessibleLabel={"引用 " + links().length} action={showLinks} />
+                  <If when={!paired() && !activeGuide()}>
+                    <Button icon="layers" label={width() < 470 ? undefined : citationLabel()}
+                      accessibleLabel={citationLabel()} action={showLinks} />
                   </If>
                   <If when={paired() && narrow()}>
                     <Button icon="x" label="结束分屏" action={unpin} />
@@ -3600,7 +3612,13 @@ function App() {
                       </Each>
                     </If>
                     <Text style={title()}>{singlePage() ? "引用此文的笔记" : "原文定位"}</Text>
-                    <If when={!links().length}>
+                    <If when={note()?.kind === "note" && dirty()}>
+                      <Text style={small()}>保存笔记后更新引用。</Text>
+                    </If>
+                    <If when={note()?.kind === "note" && !dirty()}>
+                      <NoteSources index={noteLinks} docs={docs()} open={(request) => followLink("#gewu-reading-" + request)} />
+                    </If>
+                    <If when={!links().length && !dirty() && noteLinks.status() === "ready" && !noteLinks.rows().length}>
                       <Text style={small()}>暂无引用</Text>
                     </If>
                     <Each of={links()} key={(c) => c.link}>
@@ -3733,7 +3751,7 @@ function App() {
                       ))}
                     </ToggleGroup>
                     <If when={studioFilter() === "visual"}>
-                      <StudioVisualLab
+                      <StudioVisualLab lab={visualLab}
                         understood={visualUnderstood}
                         toggleUnderstood={(id) =>
                           visualUnderstood.set({
@@ -3824,6 +3842,7 @@ function App() {
           </If>
         </ResizablePanel>
       </ResizablePanelGroup>
+      <VisualDialog lab={visualLab} height={height()} />
     </View>
   );
 }

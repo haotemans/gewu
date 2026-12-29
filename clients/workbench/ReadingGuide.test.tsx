@@ -12,7 +12,11 @@ const draft = { draft: "output", activity: { ...answer,
   exercise: { ...answer.exercise, answers: [0] }, explanation: "这是普通状态。", topic: "变量选择" } };
 const longPdfText = "这是第二页的重点".repeat(25);
 
-async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; missingPage?: boolean; layout?: ReadingGuide["layout"] } = {}) {
+const receipt = "12345678-1234-1234-1234-123456789abc";
+const sourceLink = "[返回原文](#gewu-reading-" + receipt + ")";
+
+async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; missingPage?: boolean;
+  layout?: ReadingGuide["layout"]; link?: ReadingSource; unavailable?: boolean; pdfCitation?: boolean } = {}) {
   const docs = options.docs ?? [note];
   const parts: Record<string, Part[]> = {
     pptx: [{ part: 0, label: "Slide 1", text: "第一页引言" }, { part: 1, label: "Slide 3", text: "第二部分" }],
@@ -23,7 +27,7 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
   };
   let saved: ReadingGuide | undefined, active: ReadingSource;
   const shown: string[] = [], sent: string[] = [], writes: string[] = [], previews: string[] = [];
-  const pages: unknown[] = [];
+  const pages: unknown[] = [], lookups: string[] = [];
   const chat = { id: "output", book: "b", rev: 1, title: "伴读 · 变量选择", kind: "chat" };
   const generate = (source: ReadingSource, local: boolean): ReadingGuide => ({
     book: "b", id: chat.id, title: "变量选择", local, layout: options.layout, prompt: goal, summary: "学习要点",
@@ -50,8 +54,19 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
         const req = JSON.parse(body!);
         if (req.op === "parts") return { body: options.missingPage ? [] :
           parts[req.id].filter((a) => a.part >= req.offset) };
-        if (req.op === "links") return { body: [] };
-        if (req.op === "reading_note_source") return { body: { id: "pdf", rev: 3, part: 1, quote: longPdfText } };
+        if (req.op === "links") return { body: options.pdfCitation && req.id === note.id
+          ? [{ note: note.id, source: "pdf", link: "paper", active: true, page: 0, sourceTitle: "参考.pdf", quote: "原页摘录" }] : [] };
+        if (req.op === "reading_note_links") {
+          if (options.unavailable) return { status: 409 };
+          const { id, rev, part } = options.link ?? { id:"pdf", rev:3, part:1 };
+          return { body: req.note === note.id && req.book === note.book && req.rev === note.rev ? [
+            { request:receipt, id, rev, part },
+          ] : [] };
+        }
+        if (req.op === "reading_note_source") {
+          lookups.push(req.request);
+          return { body: options.link ?? { id: "pdf", rev: 3, part: 1, quote: longPdfText } };
+        }
         if (req.op === "reading_guide") return { body: saved };
         if (req.op === "reading_note_preview") {
           previews.push(body!);
@@ -100,7 +115,7 @@ async function launch(options: { model?: boolean; docs?: Doc[]; text?: string; m
     },
   });
   await app.waitFor(docs[0].title);
-  return { app, shown, sent, writes, previews, pages };
+  return { app, shown, sent, writes, previews, pages, lookups };
 }
 
 test("a real selection preview, approval, single-choice grade, retry and checklist use the host flow", async () => {
@@ -283,9 +298,44 @@ test("a selection in the pinned PDF goes to Agent and Notes without switching to
   expect(shown.length+sent.length).toBe(0);
 });
 
+test("Word references and PDF citations share the count and a narrow source jump reveals the reading pane", async () => {
+  const link = { id: "docx", rev: 3, part: 1, quote: excerpt };
+  const { app, shown, sent, writes, lookups } = await launch({
+    docs: [note, file("docx"), file("pdf")], text: sourceLink, link, pdfCitation: true,
+  });
+  await app.press(note.title);
+  await app.waitFor("引用 2");
+  await app.press("label:专注阅读");
+  await app.press("引用 2");
+  await app.waitFor("原页摘录");
+  await app.waitFor("第 2 段 · 版本 3");
+  expect(lookups).toHaveLength(0);
+  await app.setViewport(390, 790);
+  await app.press("label:引用 2");
+  await app.press("label:来源 1 · 参考.docx · 第 2 段 · 版本 3");
+  await app.waitFor("label:选择第 2 段");
+  expect(lookups).toEqual([receipt]);
+  expect([...shown,...sent,...writes]).toHaveLength(0);
+});
+
+test("a changed source remains visible, while unavailable receipts never produce a false zero", async () => {
+  const link = { id: "docx", rev: 2, part: 1, quote: excerpt };
+  const options = { docs: [note, file("docx")], text: sourceLink, link };
+  const { app, lookups } = await launch(options);
+  await app.press(note.title);
+  await app.waitFor("引用 1");
+  await app.press("引用 1");
+  await app.waitFor("原始版本不可用 · 版本 2");
+  expect(lookups).toHaveLength(0);
+  const other = await launch({ ...options, unavailable:true });
+  await other.app.press(note.title);
+  await other.app.press("label:引用");
+  await other.app.waitFor("重新核对");
+  expect(other.app.count("暂无引用")).toBe(0);
+});
+
 test("a reading note opens its exact PDF page once and keeps a matching split note in place", async () => {
-  const text = "[返回原文](#gewu-reading-12345678-1234-1234-1234-123456789abc)";
-  const { app, pages, shown, sent } = await launch({ docs: [note, file("pdf")], text });
+  const { app, pages, shown, sent } = await launch({ docs: [note, file("pdf")], text:sourceLink });
   await app.press(note.title);
   await app.press("预览");
   await app.waitFor("返回原文");
