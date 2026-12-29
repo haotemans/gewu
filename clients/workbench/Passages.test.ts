@@ -69,6 +69,28 @@ test("Word flow styles use UTF-8 byte boundaries while preserving Chinese text, 
   expect(wordParagraph(part).blocks[0]).toEqual({ type: "paragraph", content: [{ type: "text", text: part.text }] });
 });
 
+test("Word backlinks keep the exact quote highlighted across late styles, emoji and equations", () => {
+  const part = { part: 6, label: "Paragraph 7", text: "题🙂sbit 绑定位。余文" };
+  const text = (value: string) => ({ type: "text", text: value });
+  const mark = (value: string) => ({ type: "highlight", content: [text(value)] });
+  const quote = "🙂sbit 绑定";
+  const indexed = wordParagraph(part, undefined, quote).blocks[0];
+  expect(indexed.type === "paragraph" && indexed.content).toEqual([text("题"), mark(quote), text("位。余文")]);
+  const styled = wordParagraph({ ...part, metadata: { layout: "docx.flow.v1",
+    runs: [{ start: 7, end: 11, bold: true, italic: false }] } }, undefined, quote).blocks[0];
+  expect(styled.type === "paragraph" && styled.content).toEqual([
+    text("题"), mark("🙂"), { type: "strong", content: [mark("sbit")] }, mark(" 绑定"), text("位。余文"),
+  ]);
+  const formula = { ...part, text: "$x^2$ 后文", metadata: { layout: "docx.flow.v1",
+    runs: [{ start: 0, end: 5, math: true, bold: false, italic: false }] } };
+  const after = wordParagraph(formula, undefined, "后文").blocks[0];
+  expect(after.type === "paragraph" && after.content).toEqual([
+    { type: "math", tex: "x^2" }, text(" "), mark("后文"),
+  ]);
+  const repeated = { ...part, text: "甲与甲" };
+  expect(wordParagraph(repeated, undefined, "甲")).toEqual(wordParagraph(repeated));
+});
+
 test("preview checklist edits preserve Markdown source and skip fenced examples", () => {
   const fence = String.fromCharCode(96).repeat(3);
   const prefix = fence + "\n- [ ] example\n" + fence + "\n\n";

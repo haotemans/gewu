@@ -33,6 +33,7 @@ export function ReadingText(p: {
       options={options}
       styles={{
         root: { fontSize: p.compact ? 14 : 16, lineHeight: p.compact ? 23 : 28, color: tokens.ink, ...p.face },
+        highlight: { backgroundColor: tokens.creamSoft },
         currentSearchMatch: { backgroundColor: tokens.creamSoft, color: tokens.ink },
       }}
       selectable
@@ -40,8 +41,8 @@ export function ReadingText(p: {
       onLinkPress={(e) => p.link?.(e.url)}
       onTaskPress={(e) => p.task?.(e.index, e.checked)}
       onSelectionChange={(e) => { if (!e.dragging) p.select?.(e.text); }}
-      searchMatches={matches()}
-      currentSearchMatch={matches().length ? 0 : undefined}
+      searchMatches={p.document ? [] : matches()}
+      currentSearchMatch={!p.document && matches().length ? 0 : undefined}
       onLayout={() => { laidOut = true; reveal(); }}
     />
   );

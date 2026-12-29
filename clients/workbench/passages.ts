@@ -175,7 +175,38 @@ export function wordEquations(part: Part | undefined, quote: string) {
 
 // docx.flow.v1 offsets are UTF-8 bytes. Reject invalid cuts and show the
 // intact paragraph instead of slicing inside CJK text or emoji.
-export function wordParagraph(part: Part, face?: ParagraphStyle): TextViewDocument {
+// TextView search matches belong to one document revision. A late Office
+// response can replace the runs after a backlink has already been revealed.
+// Attach the citation to the rendered runs so it survives both projections.
+export function wordParagraph(part: Part, face?: ParagraphStyle, focus = ""): TextViewDocument {
+  const doc = wordContent(part, face);
+  const block = doc.blocks[0];
+  const hit = focus && quotedRange(part.text, focus);
+  if (!hit || block.type !== "paragraph") return doc;
+  const { start: from, end: to } = hit;
+  let offset = 0;
+  function mark(span: TextViewInline): TextViewInline[] {
+    if ("content" in span && span.content) return [{ ...span, content: span.content.flatMap(mark) }];
+    if (span.type === "math") {
+      // The indexed text keeps the two TeX delimiters. Never split a formula.
+      offset += span.tex.length + 2;
+      return [span];
+    }
+    if (span.type !== "text") return [span];
+    const start = Math.max(0, from - offset);
+    const end = Math.min(span.text.length, to - offset);
+    offset += span.text.length;
+    if (end <= start) return [span];
+    const fragments: TextViewInline[] = [];
+    if (start) fragments.push({ type: "text", text: span.text.slice(0, start) });
+    fragments.push({ type: "highlight", content: [{ type: "text", text: span.text.slice(start, end) }] });
+    if (end < span.text.length) fragments.push({ type: "text", text: span.text.slice(end) });
+    return fragments;
+  }
+  return { blocks: [{ ...block, content: block.content.flatMap(mark) }] };
+}
+
+function wordContent(part: Part, face?: ParagraphStyle): TextViewDocument {
   const { text, metadata } = part;
   const literal: TextViewDocument = { blocks: [{ type: "paragraph", content: [{ type: "text", text }] }] };
   if (!face && (metadata?.layout !== "docx.flow.v1" || !metadata.runs)) return literal;

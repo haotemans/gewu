@@ -36,7 +36,8 @@ function Paragraph(p: { reader: Props; entry: Entry; width: number }) {
   const number = () => p.entry.part.part + 1;
   const label = () => "选择第 " + number() + " 段";
   const images = () => style()?.pictures ?? [];
-  const rich = computed(() => wordParagraph(p.entry.part,style()));
+  const focus = () => selected() ? p.reader.focus : "";
+  const rich = computed(() => wordParagraph(p.entry.part,style(),focus()));
   const displayMath = () => rich().blocks[0]?.type === "math";
   const pictureWidth = (px?: number) => Math.min(px ? px * p.reader.zoom : 360, Math.max(40,p.width-55));
   function select(text: string) {
@@ -64,11 +65,12 @@ function Paragraph(p: { reader: Props; entry: Entry; width: number }) {
         <If when={!!marker()}>
           <Text style={{ ...face(p.entry,p.reader.zoom), minWidth: 18, textAlign: "center" }}>{marker()}</Text>
         </If>
-        <View style={{ flex: 1, gap: 5 }}>
+        <View style={{ flex: 1, gap: 5,
+          backgroundColor: focus() && displayMath() ? t.creamSoft : "transparent" }}>
           <If when={!!p.entry.part.text || !images().length && !table()}>
             <ReadingText text={p.entry.part.text || " "} plain document={rich()}
               face={displayMath() ? { fontSize: 19*p.reader.zoom, lineHeight: 31*p.reader.zoom, color: t.ink } :
-                face(p.entry,p.reader.zoom)} focus={selected() ? p.reader.focus : ""} select={select} />
+                face(p.entry,p.reader.zoom)} focus={focus()} select={select} />
           </If>
           <Each of={images()} key="index">
             {(pic) => (
