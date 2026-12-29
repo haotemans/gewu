@@ -90,25 +90,29 @@ impl Engine {
         }
         let d = document(&self.db, job.source, None)?;
         active_book(&self.db, d.book)?;
-        let Content::Note { text } = &d.content else {
-            return Err("select a note".into());
-        };
         if d.archived || d.rev != job.revision {
             return Err("source changed".into());
         }
-        let (instruction, payload) = match &job.task {
-            Task::Dialogue {
-                context,
-                digest,
-                review: false,
-            } => {
+        let (instruction, payload) = match (&job.task, &d.content) {
+            (Task::Guide { source }, _) => (
+                guide::model::INSTRUCTION,
+                guide::model::payload(&self.db, d.book, job, source)?,
+            ),
+            (
+                Task::Dialogue {
+                    context,
+                    digest,
+                    review: false,
+                },
+                Content::Note { .. },
+            ) => {
                 let evidence = checked(&self.db, d.book, context, digest)?;
                 (
                     ANSWER,
                     json!({"instruction":job.prompt,"evidence":evidence}),
                 )
             }
-            Task::Practice { topic, .. } => (
+            (Task::Practice { topic, .. }, Content::Note { text }) => (
                 PRACTICE,
                 practice_payload(&self.db, d.book, text, &job.prompt, topic)?,
             ),
@@ -143,6 +147,11 @@ where
     Fut: std::future::Future<Output = Result<String>>,
 {
     gewu_agent::renew(db, job.request, lease)?;
+    if let Task::Guide { source } = &job.task
+        && (job.approval.is_none() || &guide::model::payload(db, book, job, source)? != payload)
+    {
+        return Err("reading source changed; preview again".into());
+    }
     if matches!(&job.task, Task::Dialogue { .. } | Task::Practice { .. }) {
         let source = document(db, job.source, None)?;
         if source.archived || source.book != book || source.rev != job.revision {
@@ -237,6 +246,84 @@ mod tests {
                 review,
             },
         })
+    }
+
+    #[tokio::test]
+    async fn guide_is_one_shot_and_validates_the_index_during_commit() -> Result<()> {
+        let (temp, mut e, book, note) = fixture()?;
+        let file = Uuid::new_v4();
+        e.import(
+            Uuid::new_v4(),
+            file,
+            book,
+            "notes.txt".into(),
+            b"prefix one two",
+        )?;
+        e.extract(file, None)?;
+        let mut job = dialogue(&e, book, note, false)?;
+        job.source = file;
+        job.task = Task::Guide {
+            source: Selection {
+                id: file,
+                rev: 1,
+                part: 0,
+                quote: Some("one two".into()),
+            },
+        };
+        job.allow_cloud = true;
+        assert!(e.enqueue(&job).is_err());
+        job.allow_cloud = false;
+        let payload = e.preview_outbound(&mut job)?;
+        assert_eq!(payload["payload"]["source"]["text"], "one two");
+        job.allow_cloud = true;
+        let id = job.request;
+        e.enqueue(&job)?;
+        let other = gewu_storage::open(temp.path().join("outbound"))?;
+        let response = json!({
+            "title":"test","summary":"one and two",
+            "points":[{"label":"first","detail":"1","quote":"one"},{"label":"second","detail":"2","quote":"two"}],
+            "quiz":{"prompt":"first?","choices":["one","two","three"],"answer":0,"explanation":"one"}
+        }).to_string();
+        let result = e
+            .work_with(Some(id), |_| {
+                other
+                    .execute(
+                        "UPDATE extracted SET body='changed' WHERE doc=?",
+                        [file.to_string()],
+                    )
+                    .unwrap();
+                std::future::ready(Ok(response.clone()))
+            })
+            .await;
+        assert!(result.is_err());
+        assert!(e.query(Query::Get { id, version: None }).is_err());
+        assert_eq!(e.query(Query::Drafts { book })?, json!([]));
+        assert!(e.reset_job(id).is_err());
+        e.extract(file, None)?;
+        e.run(Request {
+            request: Uuid::new_v4(),
+            command: Command::Policy {
+                book,
+                mode: Policy::Assisted,
+            },
+        })?;
+        job.request = Uuid::new_v4();
+        job.approval = None;
+        job.allow_cloud = false;
+        e.preview_outbound(&mut job)?;
+        job.allow_cloud = true;
+        e.enqueue(&job)?;
+        e.work_with(Some(job.request), |_| {
+            std::future::ready(Ok(response.clone()))
+        })
+        .await?;
+        let view = e.query(Query::ReadingGuide {
+            book,
+            id: job.request,
+        })?;
+        assert_eq!(view["state"], "ready");
+        assert_eq!(view["quiz"]["prompt"], "first?");
+        Ok(())
     }
 
     #[tokio::test]

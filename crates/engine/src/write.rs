@@ -288,7 +288,22 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
             title,
             approval_digest,
         } => research_note::publish(db, key, book, chat, title, &approval_digest)?,
-        ReviewActivity { draft, approve } => adaptive::review(db, draft, approve)?,
+        SaveReadingNote {
+            plan,
+            approval_digest,
+        } => {
+            return Ok((
+                "reading_note",
+                reading_note::save(db, key, plan, approval_digest)?,
+            ));
+        }
+        CreateGuide { book, source } => return Ok(("guide", guide::local(db, key, book, source)?)),
+        ReviewActivity { draft, approve } => {
+            if approve {
+                guide::check_activity(db, draft)?;
+            }
+            adaptive::review(db, draft, approve)?
+        }
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
         ApplyLearningAdjustment {
             book,
@@ -308,7 +323,10 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
             expected,
             revision,
         } => library::restore_plan(db, key, book, expected, revision)?,
-        Submit { activity, reply } => adaptive::submit(db, key, activity, reply)?,
+        Submit { activity, reply } => {
+            guide::check_activity(db, activity)?;
+            adaptive::submit(db, key, activity, reply)?
+        }
         ForgetMemory {
             book,
             name,

@@ -18,6 +18,8 @@
 
 [工作空间 Engine](crates/engine/README.md) 已把笔记、引用、版本、审核和练习记录接入统一 Rust 命令。模型、备份、同步和个人服务可以分别启用。Windows 与本机 Web 预览版已共用 NSH 工作台和 Rust 引擎，支持资料管理、Markdown 编辑、检索和 Studio 练习。详见[启动与验证指南](docs/WORKBENCH.md)。
 
+打开 Markdown、PDF、Word、PowerPoint 或 Excel，选一段文字、一页幻灯片或一行数据。点「写笔记」可以边读边写并保留出处。点「交互伴读」可以离线摘录、自测，或确认选文后让已配置的模型生成要点图、步骤和清单。参见[从阅读到笔记和自测](docs/WORKBENCH.md#从阅读到笔记和自测)。
+
 - [P0–P5 后端功能、使用示例和验收范围](docs/BACKEND-P0-P5.md)
 - [架构决策、实现状态与验收条件](ARCHITECTURE.md)
 - [Windows 与 Web 开发规划](docs/ROADMAP.md) · [PDF 引用验证](docs/PDF-CITATIONS.md)

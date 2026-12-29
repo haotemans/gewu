@@ -17,6 +17,7 @@ mod orchestrator;
 pub use gewu_backup as backup;
 pub use gewu_context::{Context, Selection};
 pub use gewu_studio::adaptive;
+mod guide;
 pub mod layout;
 mod learning_adjustment;
 mod library;
@@ -27,6 +28,8 @@ pub use recovery::Checkpoint;
 mod read;
 pub mod read_tools;
 mod reader;
+mod reading_note;
+pub use reading_note::ReadingNote;
 mod research_note;
 pub use reader::{PageRange, PdfToolsUnavailable};
 pub use research_note::ResearchReviewCursor;
@@ -37,6 +40,14 @@ pub use gewu_permission::Policy;
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SaveReadingNote {
+        plan: ReadingNote,
+        approval_digest: String,
+    },
+    CreateGuide {
+        book: Uuid,
+        source: Selection,
+    },
     PublishResearchNote {
         book: Uuid,
         chat: Uuid,

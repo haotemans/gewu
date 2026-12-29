@@ -49,43 +49,61 @@ pub(super) fn preview(app: &App, body: Bytes) -> Result<Value> {
     }
     let input: Value = serde_json::from_slice(&body)?;
     let e = Engine::open(&app.path)?;
-    let book = serde_json::from_value(input["book"].clone())?;
+    let book: Uuid = serde_json::from_value(input["book"].clone())?;
     let ctx: gewu_engine::Context = serde_json::from_value(input["context"].clone())?;
     if ctx.global || ctx.sources.is_empty() {
         return Err("choose notebook sources".into());
-    }
-    let source = ctx
-        .sources
-        .iter()
-        .find_map(|s| e.find_note(s.id).ok().flatten())
-        .ok_or("select a Markdown note")?;
-    if source.book != book {
-        return Err("invalid notebook".into());
     }
     let preview = e.query(Query::Context {
         book,
         context: ctx.clone(),
     })?;
-    let task = if let Some(topic) = input.get("topic").and_then(Value::as_str) {
-        // Practice sends a whole note, never silently expand a preview of a quote.
-        let Content::Note { text } = &source.content else {
-            return Err("expected note".into());
-        };
-        if ctx.sources.len() != 1
+    let (id, rev, task) = if input.get("guide").is_some() {
+        if input["guide"] != true
+            || input.get("topic").is_some()
+            || ctx.sources.len() != 1
             || ctx.parent.is_some()
             || !ctx.memories.is_empty()
-            || preview["evidence"]["sources"][0]["text"].as_str() != Some(text)
-            || topic.trim().is_empty()
         {
-            return Err("preview one complete note".into());
+            return Err("preview one reading selection".into());
         }
-        json!({"role":"practice","topic":topic})
+        let source = &ctx.sources[0];
+        (
+            source.id,
+            source.rev,
+            json!({"role":"guide","source":source}),
+        )
     } else {
-        json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
+        let source = ctx
+            .sources
+            .iter()
+            .find_map(|s| e.find_note(s.id).ok().flatten())
+            .ok_or("select a Markdown note")?;
+        if source.book != book {
+            return Err("invalid notebook".into());
+        }
+        let task = if let Some(topic) = input.get("topic").and_then(Value::as_str) {
+            // Practice sends a whole note, never silently expand a preview of a quote.
+            let Content::Note { text } = &source.content else {
+                return Err("expected note".into());
+            };
+            if ctx.sources.len() != 1
+                || ctx.parent.is_some()
+                || !ctx.memories.is_empty()
+                || preview["evidence"]["sources"][0]["text"].as_str() != Some(text)
+                || topic.trim().is_empty()
+            {
+                return Err("preview one complete note".into());
+            }
+            json!({"role":"practice","topic":topic})
+        } else {
+            json!({"role":"dialogue","context":ctx,"digest":preview["digest"]})
+        };
+        (source.id, source.rev, task)
     };
     let custom_endpoint = (!status.base_url.trim().is_empty()).then_some(status.endpoint);
     let mut job: Job = serde_json::from_value(json!({
-        "request":Uuid::new_v4(),"source":source.id,"revision":source.rev,
+        "request":Uuid::new_v4(),"source":id,"revision":rev,
         "model":model,"provider":status.provider,"endpoint":custom_endpoint,
         "allow_cloud":false,"prompt":input["prompt"],"task":task
     }))?;

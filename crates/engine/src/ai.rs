@@ -37,6 +37,9 @@ impl Job {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Task {
+    Guide {
+        source: Selection,
+    },
     Tutor,
     Practice {
         topic: String,
@@ -69,7 +72,13 @@ impl Engine {
             return Err("select a model and authorize the job".into());
         }
         let d = document(&self.db, job.source, None)?;
-        if d.rev != job.revision || d.archived || !matches!(d.content, Content::Note { .. }) {
+        if let Task::Guide { source } = &job.task {
+            if !job.approval.as_ref().is_some_and(OutboundApproval::current) {
+                return Err("reading guides require a current preview".into());
+            }
+            guide::model::payload(&self.db, d.book, job, source)?;
+        } else if d.rev != job.revision || d.archived || !matches!(d.content, Content::Note { .. })
+        {
             return Err("invalid source".into());
         }
         active_book(&self.db, d.book)?;
@@ -167,9 +176,6 @@ impl Engine {
             return Err("source changed".into());
         }
         active_book(&self.db, d.book)?;
-        let Content::Note { text } = &d.content else {
-            return Err("select a note".into());
-        };
         if self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM events WHERE request=?)",
             [job.request.to_string()],
@@ -177,8 +183,26 @@ impl Engine {
         )? {
             return Err("request already committed".into());
         }
+        if let Task::Guide { source } = &job.task {
+            let context = guide::model::payload(&self.db, d.book, &job, source)?;
+            let response = dispatch(
+                &self.db,
+                &job,
+                lease,
+                d.book,
+                guide::model::INSTRUCTION,
+                &context,
+                &send,
+            )
+            .await?;
+            return self.commit_job(job, lease, d, response);
+        }
+        let Content::Note { text } = &d.content else {
+            return Err("select a note".into());
+        };
         let mut context = json!({"note":text,"instruction":job.prompt});
         let instruction = match job.task {
+            Task::Guide { .. } => unreachable!(),
             Task::Dialogue {
                 ref context,
                 ref digest,
@@ -283,6 +307,10 @@ impl Engine {
             )?;
         }
         let (result, actor) = match job.task {
+            Task::Guide { source } => (
+                guide::model::commit(&tx, id, d.book, source, job.prompt, &response)?,
+                "guide",
+            ),
             Task::Lesson => {
                 let child = Uuid::new_v4();
                 let assessment = Job {
@@ -347,22 +375,7 @@ impl Engine {
                     explanation: g.explanation,
                     exercise: g.exercise,
                 };
-                let mode: Option<String> = tx
-                    .query_row(
-                        "SELECT mode FROM policies WHERE book=?",
-                        [d.book.to_string()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let mode = mode
-                    .map(|s| serde_json::from_str::<Policy>(&s))
-                    .transpose()?
-                    .unwrap_or(Policy::Manual);
-                let result = if mode == Policy::Manual {
-                    adaptive::draft(&tx, id, a)?
-                } else {
-                    adaptive::create(&tx, id, a)?
-                };
+                let result = guide::publish_exercise(&tx, id, d.book, a)?;
                 (result, "practice")
             }
             Task::Study => {

@@ -158,6 +158,8 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                 Command::Apply { .. }
                     | Command::Answer { .. }
                     | Command::CreateActivity { .. }
+                    | Command::CreateGuide { .. }
+                    | Command::SaveReadingNote { .. }
                     | Command::ReviewActivity { .. }
                     | Command::SetLearningGoal { .. }
                     | Command::ClearLearningGoal { .. }
@@ -210,16 +212,21 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
     if !h.contains_key("x-gewu-session") {
         let requires_session = match op.as_str() {
             "layout" | "preview" | "ask" => true,
-            // These two operations need a current Workbench session, but older
+            // These operations need a current Workbench session, but older
             // local clients keep their existing access to other domain commands.
             "query" => matches!(
                 serde_json::from_slice(&body),
-                Ok(Query::LearningAdjustmentPreview { .. })
+                Ok(Query::LearningAdjustmentPreview { .. }
+                    | Query::ReadingGuide { .. }
+                    | Query::ReadingNotePreview { .. }
+                    | Query::ReadingNoteSource { .. })
             ),
             "run" => matches!(
                 serde_json::from_slice(&body),
                 Ok(Request {
-                    command: Command::ApplyLearningAdjustment { .. },
+                    command: Command::ApplyLearningAdjustment { .. }
+                        | Command::CreateGuide { .. }
+                        | Command::SaveReadingNote { .. },
                     ..
                 })
             ),

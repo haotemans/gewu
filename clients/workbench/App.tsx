@@ -17,7 +17,12 @@ import { exit } from "process";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { StudioVisualLab, defaultVisualExperiments } from "./StudioVisuals";
-import { Input, TextView } from "nsh/base";
+import { Input } from "nsh/base";
+import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
+import { ReadingNotes, type WritingSeed } from "./ReadingNotes";
+import { GuidePanel, type GuideSeed } from "./ReadingGuide";
+import { IndexedReader, ReadingText } from "./IndexedReader";
+import { exactExcerpt, excerptLimit, partLabel, pdfLocation, quotedRange } from "./passages";
 import {
   api,
   reader,
@@ -51,6 +56,7 @@ import {
   type Answer,
   type Exercise,
   type Part,
+  type ReadingGuide,
   type Config,
   type Draft,
   type AiConfig,
@@ -142,8 +148,14 @@ function App() {
     globalSearch = signal(""),
     rightTab = signal<"chat" | "studio">("studio"),
     studioFilter = signal<"all" | "visual" | "flashcard" | "choice" | "input">("all"),
-    visualUnderstood = signal<Record<string, boolean>>({}),
-    attachedQuote = signal("");
+    visualUnderstood = signal<Record<string, boolean>>({});
+  const writing = signal<WritingSeed | undefined>(undefined);
+  const guide = signal<GuideSeed | undefined>(undefined),
+    guidePaused = signal(false),
+    fileParts = signal<Part[]>([]),
+    fileIndex = signal(0),
+    focusQuote = signal("");
+  let selectedText = "";
   const aiProvider = signal<"deepseek" | "openai">("deepseek"),
     aiModel = signal(""),
     aiBaseUrl = signal(""),
@@ -245,6 +257,10 @@ function App() {
     }
   };
   const leave = () => {
+    if (writing()) {
+      error.set("请先保存或关闭侧边笔记。");
+      return false;
+    }
     if (dirty() || busy() || noteComposing) {
       error.set(noteComposing ? "请先确认正在输入的文字" : dirty() ? "请先保存或放弃编辑" : "操作中，请稍候");
       return false;
@@ -298,6 +314,8 @@ function App() {
         page.set(undefined);
         error.set("资料已移动或归档");
       } else if (v.rev !== opened.rev) {
+        clearTextSelection();
+        fileParts.set([]);
         note.set({ ...v, kind: v.content.kind });
         if (v.content.kind === "note") body.set(v.content.text);
         else if (v.content.kind === "file" && page() && !pinned()) {
@@ -412,6 +430,8 @@ function App() {
     }
   }
   function edited(text: string) {
+    if (guide()) closeGuide();
+    focusQuote.set("");
     body.set(text);
     dirty.set(true);
     draftState.set("等待保存草稿");
@@ -465,6 +485,7 @@ function App() {
     });
   }
   function closeEditor() {
+    if (writing()) return;
     safe(async () => {
       readingIntent++;
       // Leaving settings is not an instruction to delete the active window layout.
@@ -1006,6 +1027,15 @@ function App() {
       noteComposing = false;
     }
   }
+  effect(() => {
+    const quote = focusQuote();
+    if (!quote || rendered() || busy() || note()?.kind !== "note" || !noteEditor) return;
+    const range = quotedRange(body(), quote);
+    if (range) {
+      noteEditor.focus();
+      noteEditor.setSelection(range.start, range.end);
+    }
+  });
   async function appendSelection() {
     if (!range().length || !paired()) return;
     if (conflict()) {
@@ -1173,7 +1203,29 @@ function App() {
           : "引用暂不可用",
     );
   }
+  function taskPress(index: number, checked: boolean) {
+    if (busy() || publishing() || writing() || noteComposing || note()?.kind !== "note") return;
+    const updated = sections().length === 1 ? toggleMarkdownTask(body(), index, checked) : undefined;
+    if (updated === undefined) {
+      error.set("无法唯一定位清单项，请切换到编辑模式修改。");
+      return;
+    }
+    clearTextSelection();
+    edited(updated);
+  }
   function followLink(url: string) {
+    const request = /^#gewu-reading-([a-f0-9-]{36})$/i.exec(url)?.[1];
+    if (request && note() && scope()) {
+      if (!leave()) return;
+      void safe(async () => {
+        const pin = await api.readingNoteSource(scope()!, note()!.id, request);
+        const d = docs().find((item) => item.id === pin.id && item.book === scope() && item.rev === pin.rev);
+        if (!d) throw Error("笔记来源已移动或更新。");
+        if (!await openPart(d, pin.part)) return;
+        highlightPart(pin.quote);
+      });
+      return;
+    }
     const c = links().find((l) => url === "#gewu-" + l.link);
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
@@ -1195,6 +1247,7 @@ function App() {
     }
     if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
+    const parts: Part[] = [];
     const citations = reviewedLinks ?? await reader.links(d.id);
     let pdf: Page | undefined, pdfFailure: string | undefined;
     if (v.content.kind === "file" && (loc || start !== undefined || v.title.toLowerCase().endsWith(".pdf"))) {
@@ -1213,7 +1266,6 @@ function App() {
       }
     }
     if (v.content.kind === "file" && !pdf) {
-      const parts: Part[] = [];
       while (true) {
         const batch = await query<Part[]>("parts", {
           id: d.id,
@@ -1222,9 +1274,9 @@ function App() {
         parts.push(...batch);
         if (batch.length < 25) break;
       }
-      const extracted = parts.map((p) => p.text).join("\n\n");
-      const readable = !!extracted.trim();
-      text = readable ? extracted : "已保留原件，暂无可预览的文本。";
+      const readable = parts.some((item) => item.text.trim());
+      text = readable ? "" : "已保留原件，暂无可预览的文本。";
+      if (!readable) parts.length = 0;
       if (pdfFailure && readable) pdfFailure += " 已显示原有索引文本。";
     }
     if (intent !== readingIntent || stop.signal.aborted || sourceBook !== scope()) return false;
@@ -1247,6 +1299,10 @@ function App() {
     resetDraft();
     closeHistory();
     readerReview.set(undefined);
+    closeGuide();
+    clearTextSelection();
+    fileParts.set(parts);
+    fileIndex.set(0);
     note.set({ ...v, kind: v.content.kind });
     body.set(text ?? "");
     focusLink.set("");
@@ -2011,10 +2067,10 @@ function App() {
     });
   }
   const narrow = () => width() < 930;
-  const leftOn = () => !practicing() && !paired() && showL() && (!narrow() || !showR()),
+  const leftOn = () => !writing() && !guide() && !practicing() && !paired() && showL() && (!narrow() || !showR()),
     rightOn = () =>
-      practicing() ? !narrow() && !hideActivities() : !paired() && showR() && (!narrow() || !showL());
-  const solo = () => width() < 640 && (leftOn() || rightOn());
+      practicing() ? !narrow() && !hideActivities() : !writing() && !guide() && !paired() && showR() && (!narrow() || !showL());
+  const solo = () => guideSolo() || (width() < 640 && (leftOn() || rightOn()));
   const suggestions = () =>
     archived()
       ? []
@@ -2043,13 +2099,197 @@ function App() {
     if (f === "input") return activities().filter((a) => a.kind !== "flashcard" && a.kind !== "multiple");
     return [];
   };
+  function closeGuide() {
+    guide.set(undefined);
+    guidePaused.set(false);
+    focusQuote.set("");
+  }
+  function clearTextSelection() {
+    selectedText = "";
+    noteSelection = undefined;
+    focusQuote.set("");
+  }
+  function movePart(index: number) {
+    if (busy() || !fileParts()[index]) return;
+    clearTextSelection();
+    fileIndex.set(index);
+  }
+  function fileSelection(text: string) {
+    selectedText = text;
+    if (text && text !== focusQuote()) focusQuote.set("");
+  }
+  const activeGuide = () => !!writing() || (!!guide() && !guidePaused());
+  const paperGuide = () => activeGuide() && paired() && (writing() ?? guide())?.doc.id === pinned()?.id;
+  const guideSolo = () => activeGuide() && width() < 840;
+  const guideWidth = () => guideSolo() ? width() - 20 : Math.min(660, Math.floor(width() * 0.46));
+  effect(() => {
+    const g = guide();
+    if (!g) return;
+    const current = g.doc.id === pinned()?.id ? pinned() : note();
+    if (mode() !== "阅读" || archived() || sessionInvalid() || reviewingReader() || historyOpen() ||
+        scope() !== g.doc.book || current?.id !== g.doc.id || current.rev !== g.doc.rev ||
+        !docs().some((d) => d.id === g.doc.id && d.rev === g.doc.rev && d.book === g.doc.book)) {
+      closeGuide();
+    }
+  });
+  function availableReader() {
+    return mode() === "阅读" && !reviewingReader() && !historyOpen() && !archived() &&
+      !!scope() && note()?.book === scope() && !sessionInvalid();
+  }
+  async function captureSource(d: Doc) {
+    if (d.book !== scope() || !availableReader()) throw Error("请从当前笔记本打开资料。");
+    const pdf = page() && (pinned() ?? note())?.id === d.id ? page() : undefined;
+    const current = fileParts()[fileIndex()];
+    const part = pdf?.index ?? current?.part ?? 0;
+    let text: string, selection: string, label: string | undefined;
+    if (pdf) {
+      selection = excerpt();
+      const indexed = (await query<Part[]>("parts", { id: d.id, offset: part })).find((item) => item.part === part);
+      if (!indexed) throw Error("当前 PDF 页没有索引文字，请先提取文本或进行 OCR。");
+      text = indexed.text;
+      label = indexed.label;
+    } else if (d.kind === "file") {
+      if (!current) throw Error("这份文件尚无可读的索引文字。");
+      text = current.text;
+      label = current.label;
+      selection = selectedText;
+    } else {
+      text = body();
+      const range = noteSelection;
+      selection = rendered() ? selectedText :
+        range ? text.slice(Math.min(range.start, range.end), Math.max(range.start, range.end)) : "";
+    }
+    const quote = exactExcerpt(text, selection);
+    if (!quote) throw Error("当前部分没有可读文字，请另选一段。");
+    if (Array.from(quote).length > excerptLimit) throw Error("选文超过 8000 个字符，请划选较短的段落。");
+    return {
+      doc: d, label: partLabel(d.title, part, label), selected: !!selection.trim(),
+      source: { id: d.id, rev: d.rev, part, quote },
+    };
+  }
+  async function prepareGuide(d: Doc, goal?: string) {
+    const seed = await captureSource(d);
+    guide.set({ ...seed, key: crypto.randomUUID(), goal });
+    guidePaused.set(false);
+  }
+  function writeBeside() {
+    const doc = note();
+    if (!doc || !leave()) return;
+    void safe(async () => {
+      try {
+        writing.set(await captureSource(doc));
+      } catch (e) {
+        if (e instanceof SessionChanged) throw e;
+        // Writing a personal memo remains possible on a scan or a long page.
+        writing.set({ doc, label: "未选取原文" });
+        error.set("当前内容无法附加为摘录，仍可写下自己的笔记。");
+      }
+    });
+  }
+  function writeFromGuide(view: ReadingGuide) {
+    const seed = guide();
+    if (!seed || !leave()) return;
+    writing.set({ doc: seed.doc, label: seed.label, source: seed.source, guide: view });
+  }
+  function openWrittenNote(doc: Doc) {
+    const beside = width() >= 930 ? reviewablePaper() : undefined;
+    void safe(async () => {
+      if (await read({ ...doc, exactRevision: true }, undefined, false, beside)) {
+        writing.set(undefined);
+        rememberReader();
+      }
+    });
+  }
+  function beginGuide(fromPaper = false, goal?: string) {
+    const d = fromPaper ? pinned() ?? note() : note();
+    if (!d || !leave()) return;
+    if (guidePaused() && guide()?.doc.id === d.id) {
+      guidePaused.set(false);
+      return;
+    }
+    void safe(() => prepareGuide(d, goal));
+  }
   function askFromSelection() {
-    const quote = excerpt().trim();
-    if (!quote) return;
-    attachedQuote.set(quote);
-    question.set(`结合这段原文解释关键要点：“${quote.slice(0, 120)}”`);
-    rightTab.set("chat");
-    if (!paired() && !narrow()) showR.set(true);
+    if (excerpt().trim()) beginGuide(true);
+  }
+  function chooseGuide(d?: Doc) {
+    if (!leave()) return;
+    const chosenDoc = d ?? (selected().length === 1 ? selected()[0] : undefined);
+    if (!chosenDoc) {
+      if (!selected().length) error.set("请先勾选要阅读的资料");
+      else form("选择伴读资料");
+      return;
+    }
+    const goal = question().trim();
+    void safe(async () => {
+      if (!await read({ ...chosenDoc, exactRevision: true })) return;
+      rememberReader();
+      await prepareGuide(note()!, goal);
+    });
+  }
+  async function openPart(doc: Doc, part: number) {
+    if (!await read({ ...doc, exactRevision: true })) return false;
+    if (page() && page()?.index !== part) {
+      page.set(await reader.resumePage(doc, part));
+      scrollOrigin = undefined;
+    }
+    if (doc.kind === "file" && !page()) {
+      const i = fileParts().findIndex((item) => item.part === part);
+      if (i < 0) throw Error("来源原文已不可用。");
+      fileIndex.set(i);
+    }
+    rememberReader();
+    return true;
+  }
+  function highlightPart(quote: string) {
+    const pdf = page();
+    if (pdf) {
+      const loc = pdfLocation(pdf, quote);
+      pick(-1);
+      locateCitation(loc, pdf);
+      if (!loc) error.set("已打开对应页，未能唯一定位引句，请对照原文核实。");
+      return;
+    }
+    const text = fileParts()[fileIndex()]?.text ?? body();
+    if (!quotedRange(text, quote)) throw Error("无法在此部分唯一定位该引句。");
+    clearTextSelection();
+    rendered.set(false);
+    focusQuote.set(quote);
+  }
+  async function reopenGuide(id: string) {
+    const book = scope();
+    if (!book || archived()) return;
+    const old = await api.readingGuide(book, id);
+    const source = old.source;
+    const doc = docs().find((d) => d.id === source.id && d.book === book && d.rev === source.rev);
+    if (!doc || !await openPart(doc, source.part)) throw Error("伴读来源已更新或归档。");
+    guide.set({
+      key: crypto.randomUUID(), doc, saved: old,
+      source: { id: doc.id, rev: doc.rev, part: source.part, quote: source.quote },
+      label: partLabel(doc.title, source.part, fileParts()[fileIndex()]?.label),
+    });
+    guidePaused.set(false);
+  }
+  function locateGuide(g: ReadingGuide, quote: string) {
+    if (!leave()) return;
+    void safe(async () => {
+      const { source } = await api.readingGuide(g.book, g.id);
+      const d = guide()?.doc;
+      if (!d || d.id !== source.id || d.rev !== source.rev || !source.quote.includes(quote))
+        throw Error("伴读来源已变动，请重新打开。");
+      if (d.kind === "file" && page()) {
+        const pdf = page()!.index === source.part ? page()! : await reader.resumePage(d, source.part);
+        if (page() !== pdf) scrollOrigin = undefined;
+        page.set(pdf);
+        rememberReader();
+      } else if (d.kind === "file") {
+        const i = fileParts().findIndex((item) => item.part === source.part);
+        if (i < 0) throw Error("来源原文已不可用。");
+        fileIndex.set(i);
+      }
+      highlightPart(quote);
+      if (guideSolo()) guidePaused.set(true);
+    });
   }
   function activityList(list: () => Activity[]) {
     return (
@@ -2130,7 +2370,7 @@ function App() {
           height: Math.max(48, desktopAvailable ? windowTitleBar().height : 48),
           paddingLeft: 12 + (desktopAvailable ? windowTitleBar().left : 0),
           paddingRight: 12 + (desktopAvailable ? windowTitleBar().right : 0),
-          gap: 8,
+          gap: width() < 560 ? 3 : 8,
           backgroundColor: tokens.glassHeader,
           glassEffect: "regular",
           glassTintColor: tokens.glassTint,
@@ -2150,9 +2390,11 @@ function App() {
           hoverStyle={{ backgroundColor: "rgba(28, 33, 48, 0.05)" }}
         >
           <Logo size={24} />
-          <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink }}>格物</Text>
+          <If when={width() >= 560}>
+            <Text style={{ fontSize: 13.5, fontWeight: 650, color: ink }}>格物</Text>
+          </If>
         </View>
-        <Text style={{ fontSize: 14, color: tokens.tertiary }}>/</Text>
+        <If when={width() >= 560}><Text style={{ fontSize: 14, color: tokens.tertiary }}>/</Text></If>
         <View
           role="button"
           onPress={() => form("切换笔记本")}
@@ -2167,7 +2409,7 @@ function App() {
               backgroundColor: scope() ? tokens.mistBlue : tokens.lavender,
             }}
           />
-          <Text style={{ numberOfLines: 1, fontSize: 13, fontWeight: 550, maxWidth: 196, color: ink }}>
+          <Text style={{ numberOfLines: 1, fontSize: 13, fontWeight: 550, maxWidth: Math.max(46, Math.min(196, width() - 322)), color: ink }}>
             {heading()}
           </Text>
           <Icon name="chevron-down" size={14} color={tokens.tertiary} />
@@ -2243,7 +2485,7 @@ function App() {
           style={{
             ...row,
             height: 30,
-            paddingHorizontal: 10,
+            paddingHorizontal: width() < 560 ? 6 : 10,
             borderRadius: 999,
             backgroundColor: "rgba(255, 255, 255, 0.84)",
             borderWidth: 1,
@@ -2252,7 +2494,7 @@ function App() {
           }}
           hoverStyle={{ borderColor: tokens.lavenderBorder }}
         >
-          <View style={{ width: 48, height: 5, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.18)", overflow: "hidden" }}>
+          <View style={{ display: width() < 560 ? "none" : "flex", width: 48, height: 5, borderRadius: 999, backgroundColor: "rgba(118, 134, 174, 0.18)", overflow: "hidden" }}>
             <View
               style={{
                 height: 5,
@@ -2276,7 +2518,9 @@ function App() {
               accessibilityLabel="切换左栏"
               tooltip={tip("显示 / 收起左栏（资料与笔记）")}
               onPress={() => {
-                const next = !showL();
+                if (writing() || (busy() && guide())) return;
+                const next = !leftOn();
+                if (guide()) closeGuide();
                 showL.set(next);
                 if (next && narrow()) showR.set(false);
               }}
@@ -2305,7 +2549,9 @@ function App() {
                   hideActivities.set(!hideActivities());
                   return;
                 }
-                const next = !showR();
+                if (writing() || (busy() && guide())) return;
+                const next = !rightOn();
+                if (guide()) closeGuide();
                 showR.set(next);
                 if (next && narrow()) showL.set(false);
               }}
@@ -2614,14 +2860,14 @@ function App() {
               />
               <View style={{ flex: 1 }} />
               <If when={!!scope()}>
-                <Button icon="square-pen" label="写笔记" action={() => form("新建笔记")} />
+                <Button icon="square-pen" label="写笔记" action={() => availableReader() ? writeBeside() : form("新建笔记")} />
               </If>
             </View>
           </View>
           <Grip right={false} />
         </If>
-        <If when={paired() && !narrow()}>
-          <View style={{ ...panel, width: paperWidth() }}>
+        <If when={paired() && !guideSolo() && (activeGuide() ? paperGuide() : !narrow())}>
+          <View style={{ ...panel, width: paperGuide() ? width() - guideWidth() - 30 : paperWidth() }}>
             <View style={h}>
               <Icon name="book-open" color={violet} size={21} />
               <Text style={{ ...title, flex: 1 }}>{pinned()?.title}</Text>
@@ -2695,7 +2941,7 @@ function App() {
               </View>
             </View>
           </View>
-          <Divider />
+          <If when={!activeGuide()}><Divider /></If>
         </If>
         <If when={practicing()}>
           <View style={{ ...panel, flex: 1, minWidth: 0 }}>
@@ -2871,9 +3117,9 @@ function App() {
             </Scroll>
           </View>
         </If>
-        <If when={!solo() && !practicing()}>
+        <If when={!solo() && !practicing() && !paperGuide()}>
           <View style={{ ...panel, flex: 1, minWidth: 0 }}>
-            <View style={h}>
+            <View style={{ ...h, paddingHorizontal: width() < 530 ? 10 : 15, gap: width() < 530 ? 3 : 8 }}>
               <Icon name={mode() === "阅读" ? "file-text" : "message-square"} color={violet} size={21} />
               <Text style={title}>{reviewingReader() ? "审阅稿" : paired() ? "笔记" : mode() || "对话"}</Text>
               <View style={{ flex: 1 }} />
@@ -2881,16 +3127,20 @@ function App() {
                 <PdfZoomControls />
               </If>
               <If when={!reviewingReader() && mode() === "阅读" && note()?.kind === "note" && !historyOpen()}>
-                <Button icon="clock" label="历史" action={openHistory} />
+                <Button icon="clock" label={width() < 470 ? undefined : "历史"} accessibleLabel="历史" action={openHistory} />
                 <Button
                   icon="book-open"
                   label={rendered() ? "编辑" : "预览"}
                   action={() => {
-                    if (!busy() && !noteComposing) rendered.set(!rendered());
+                    if (!busy() && !noteComposing) {
+                      clearTextSelection();
+                      rendered.set(!rendered());
+                    }
                   }}
                 />
                 <If when={!paired()}>
-                  <Button icon="layers" label={"引用 " + links().length} action={showLinks} />
+                  <Button icon="layers" label={width() < 470 ? undefined : "引用 " + links().length}
+                    accessibleLabel={"引用 " + links().length} action={showLinks} />
                 </If>
                 <If when={paired() && narrow()}>
                   <Button icon="x" label="结束分屏" action={unpin} />
@@ -3153,6 +3403,13 @@ function App() {
                       <ResearchPublication book={scope()!} onOpen={openResearchReceipt}
                         onSaved={() => void refresh().catch(() => {})} />
                     </If>
+                    <If when={mode() === "选择伴读资料"}>
+                      <Text style={title}>选择一份资料开始阅读</Text>
+                      <Text style={small}>伴读只使用当前部分或你划选的文字。</Text>
+                      <Each of={selected()} key={(d) => d.id}>
+                        {(d) => <Button icon="book-open" label={d().title} action={() => chooseGuide(d())} />}
+                      </Each>
+                    </If>
                     <If when={mode() === "对话历史"}>
                       <Each of={threads()} key={(d) => d.id}>
                         {(d) => (
@@ -3162,6 +3419,10 @@ function App() {
                             action={() =>
                               safe(async () => {
                                 const v = await api.get(d().id);
+                                if (v.reading_guide) {
+                                  await reopenGuide(v.id);
+                                  return;
+                                }
                                 parent.set(v.id);
                                 prompt.set(v.content.prompt);
                                 response.set(v.content.response);
@@ -3474,7 +3735,11 @@ function App() {
                     </If>
                     <If when={mode() === "对话" || mode() === "发送预览"}>
                       <Text style={title}>{prompt()}</Text>
-                      <Text style={{ fontSize: 16, lineHeight: 26, color: ink }}>{response()}</Text>
+                      <If when={mode() === "对话"} else={
+                        <View selectable><Text style={{ fontSize: 16, lineHeight: 26, color: ink }}>{response()}</Text></View>
+                      }>
+                        <ReadingText text={response()} />
+                      </If>
                       <If when={mode() === "发送预览"}>
                         <Button
                           primary
@@ -3488,7 +3753,7 @@ function App() {
                 </Scroll>
               }
             >
-              <View style={{ flex: 1, padding: paired() ? 16 : 24, gap: paired() ? 12 : 18 }}>
+              <View style={{ flex: 1, padding: paired() || width() < 560 ? 16 : 24, gap: paired() ? 12 : 18 }}>
                 <If when={note()?.kind === "note" && visibleTabs().length > 1 && !historyOpen()}>
                   <View style={{ ...row, gap: 4 }}>
                     <Scroll horizontal testID="note-tabs" style={{ flex: 1, height: 44 }}
@@ -3511,7 +3776,16 @@ function App() {
                     </Each>
                   </View>
                 </If>
-                <Text style={{ ...title, fontSize: paired() ? 21 : 25 }}>{note()?.title}</Text>
+                <View style={{ ...row, flexWrap: "wrap" }}>
+                  <Text style={{ ...title, flex: 1, minWidth: 110, numberOfLines: 2, fontSize: paired() ? 21 : 25 }}>
+                    {note()?.title}
+                  </Text>
+                  <If when={availableReader() && !writing()}>
+                    <Button icon="square-pen" label="写笔记" accessibleLabel="边读边写" action={writeBeside} />
+                    <Button icon="sparkles" label={guidePaused() ? "返回伴读" : activeGuide() ? "重新选文" : "交互伴读"}
+                      primary={!activeGuide()} action={() => beginGuide()} />
+                  </If>
+                </View>
                 <Each of={researchSourceNotes()} key={(d) => d.id}>
                   {(d) => <ResearchSources note={d()} canOpen={leave} isCurrent={researchSourceIsCurrent} />}
                 </Each>
@@ -3528,18 +3802,30 @@ function App() {
                           <If
                             when={rendered() && note()?.kind === "note"}
                             else={
-                              <Input
-                                multiline
-                                testID="note-editor"
-                                ref={trackNoteEditor}
-                                onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
-                                onCompositionChange={(e) => { noteComposing = e.composing; }}
-                                style={{ ...field, lineHeight: 27, fontSize: 16 }}
-                                readonly={busy() || publishing() || note()?.kind !== "note"}
-                                value={body()}
-                                onChange={(e) => edited(e.value)}
-                                placeholder="开始写 Markdown…"
-                              />
+                              <If when={note()?.kind === "file" && !!fileParts().length} else={
+                                <>
+                                  <If when={note()?.kind === "note" && !writing()}>
+                                    <MarkdownTools text={body()} editor={() => noteEditor} selection={() => noteSelection}
+                                      disabled={busy() || publishing()} composing={() => noteComposing}
+                                      onComposing={() => error.set("请先确认正在输入的文字")} />
+                                  </If>
+                                  <Input
+                                    multiline
+                                    testID="note-editor"
+                                    ref={trackNoteEditor}
+                                    onSelectionChange={(e) => { noteSelection = { start: e.start, end: e.end }; }}
+                                    onCompositionChange={(e) => { noteComposing = e.composing; }}
+                                    style={{ ...field, lineHeight: 27, fontSize: 16 }}
+                                    readonly={busy() || publishing() || !!writing() || note()?.kind !== "note"}
+                                    value={body()}
+                                    onChange={(e) => edited(e.value)}
+                                    placeholder="开始写 Markdown…"
+                                  />
+                                </>
+                              }>
+                                <IndexedReader doc={note()!} parts={fileParts()} index={fileIndex()}
+                                  focus={focusQuote()} move={movePart} select={fileSelection} clearFocus={() => focusQuote.set("")} />
+                              </If>
                             }
                           >
                             <Scroll ref={previewScroll} style={{ flex: 1 }}>
@@ -3559,13 +3845,7 @@ function App() {
                                           previewScroll?.scrollTo({ y: Math.max(0, e.bounds.origin.y - 32) });
                                       }}
                                     >
-                                      <TextView
-                                        markdown={section().value}
-                                        options={{ math: true, html: false, images: false }}
-                                        selectable
-                                        links="report"
-                                        onLinkPress={(e) => followLink(e.url)}
-                                      />
+                                      <ReadingText text={section().value} select={fileSelection} link={followLink} task={taskPress} />
                                     </View>
                                   )}
                                 </Each>
@@ -3654,7 +3934,10 @@ function App() {
                     {"已选 " + chosen().length + " 项"}
                   </Text>
                   <View style={{ flex: 1 }} />
-                  <Text style={small}>{cloud() ? config().model : "本地检索"}</Text>
+                  <If when={!!scope() && !!selected().length}>
+                    <Button icon="sparkles" label="交互伴读" action={() => chooseGuide()} />
+                  </If>
+                  <If when={width() >= 730}><Text style={small}>{cloud() ? config().model : "本地检索"}</Text></If>
                   <View
                     role="button"
                     onPress={() => send()}
@@ -3677,6 +3960,22 @@ function App() {
             </If>
           </View>
         </If>
+        <If when={!!writing()}>
+          <View style={{ ...panel, width: guideWidth(), marginLeft: guideSolo() ? 0 : 10 }}>
+            <ReadingNotes seed={writing()!} notes={docs()} busy={busy()} task={safe} refresh={refresh}
+              close={() => writing.set(undefined)} open={openWrittenNote} />
+          </View>
+        </If>
+        <Each of={guide() ? [guide()!] : []} key={(g) => g.key}>
+          {(g) => (
+            <View style={{
+              ...panel, display: writing() || guidePaused() ? "none" : "flex", width: guideWidth(), marginLeft: guideSolo() ? 0 : 10,
+            }}>
+              <GuidePanel seed={g()} model={config().model} busy={busy()} drafts={drafts()} task={safe}
+                refresh={refresh} close={closeGuide} onSource={locateGuide} write={writeFromGuide} />
+            </View>
+          )}
+        </Each>
         <If when={rightOn()}>
           <Grip right={true} />
           <View style={{ ...glassPanel, width: solo() ? width() - 20 : Math.min(right(), width() * 0.32) }}>
@@ -3916,26 +4215,12 @@ function App() {
                           borderColor: tokens.borderSubtle,
                         }}
                       >
-                        <Text style={{ fontSize: 13, lineHeight: 20, color: ink }}>{response()}</Text>
+                        <ReadingText text={response()} plain={mode() === "发送预览"} compact />
                       </View>
                     </If>
-                    <If when={!!attachedQuote()}>
-                      <View
-                        style={{
-                          padding: 10,
-                          borderRadius: 12,
-                          backgroundColor: tokens.mistBlueSoft,
-                          borderWidth: 1,
-                          borderColor: tokens.mistBlueBorder,
-                          gap: 4,
-                        }}
-                      >
-                        <View style={{ ...row, justifyContent: "space-between" }}>
-                          <Text style={{ fontSize: 11, fontWeight: 600, color: violet }}>已附带划选原文</Text>
-                          <Button icon="x" action={() => attachedQuote.set("")} />
-                        </View>
-                        <Text style={{ fontSize: 12, color: muted, numberOfLines: 2 }}>{attachedQuote()}</Text>
-                      </View>
+                    <If when={!!scope() && !archived() && !!selected().length}>
+                      <Button icon="sparkles" label="随文生成要点和练习"
+                        action={() => availableReader() ? beginGuide(false, question().trim()) : chooseGuide()} />
                     </If>
                     <View
                       style={{

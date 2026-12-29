@@ -14,6 +14,19 @@ pub(crate) fn bytes(db: &Connection, d: &Document) -> Result<Vec<u8>> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    ReadingNotePreview {
+        request: Uuid,
+        plan: ReadingNote,
+    },
+    ReadingNoteSource {
+        book: Uuid,
+        note: Uuid,
+        request: Uuid,
+    },
+    ReadingGuide {
+        book: Uuid,
+        id: Uuid,
+    },
     ResearchNotePreview {
         book: Uuid,
         chat: Uuid,
@@ -193,6 +206,13 @@ impl Engine {
                 tx.commit()?;
                 preview
             }
+            ReadingNotePreview { request, plan } => reading_note::preview(db, request, plan)?,
+            ReadingNoteSource {
+                book,
+                note,
+                request,
+            } => reading_note::resolve(db, book, note, request)?,
+            ReadingGuide { book, id } => guide::read(db, book, id)?,
             Drafts { book } => adaptive::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,
             Graph { book } => {
@@ -226,7 +246,10 @@ impl Engine {
             Literature { book, text, offset } => {
                 gewu_storage::views::literature(db, book, text, offset)?
             }
-            Activity { id, reveal } => adaptive::preview(db, id, reveal)?,
+            Activity { id, reveal } => {
+                guide::check_activity(db, id)?;
+                adaptive::preview(db, id, reveal)?
+            }
             LearningAdjustmentPreview { book } => {
                 let tx = db.unchecked_transaction()?;
                 let result = learning_adjustment::preview(&tx, book)?;
@@ -291,7 +314,14 @@ impl Engine {
             Parts { id, offset } => library::parts(db, id, offset)?,
             References { id } => gewu_storage::references_for(db, id)?,
             History { id, before } => gewu_storage::history(db, id, before)?,
-            Get { id, version } => json!(document(db, id, version)?),
+            Get { id, version } => {
+                let d = document(db, id, version)?;
+                let mut item = json!(d);
+                if matches!(d.content, Content::Chat { .. }) && guide::is_guide(db, id)? {
+                    item["reading_guide"] = json!(true);
+                }
+                item
+            }
             Search {
                 book,
                 text,

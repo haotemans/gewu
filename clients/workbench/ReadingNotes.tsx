@@ -1,0 +1,217 @@
+import { Scroll, Text, View, signal, type InputRef } from "nsh";
+import { Checkbox, Input } from "nsh/base";
+import { Icon } from "./Art";
+import { ReadingText } from "./IndexedReader";
+import { MarkdownTools } from "./MarkdownTools";
+import {
+  api, type Doc, type ReadingGuide, type ReadingNotePlan, type ReadingNotePreview, type ReadingSource,
+} from "./sdk";
+import { tokens as t } from "./theme";
+
+export type WritingSeed = { doc: Doc; label: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean };
+type Confirm = { request: string; plan: ReadingNotePlan; preview: ReadingNotePreview };
+const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
+const heading = { fontSize: 15, fontWeight: 650, color: t.ink } as const;
+const small = { color: t.secondary, fontSize: 12.5, lineHeight: 19 };
+const field = {
+  borderWidth: 1, borderColor: t.borderStrong, borderRadius: 10, padding: 12,
+  fontSize: 15, color: t.ink, backgroundColor: t.paper,
+} as const;
+
+function Option(p: { text: string; checked: boolean; disabled: boolean; toggle: () => void }) {
+  return (
+    <Checkbox checked={p.checked} disabled={p.disabled} accessibilityLabel={p.text} onChange={p.toggle}
+      style={{ ...row, paddingVertical: 6 }}>
+      <View style={{ width: 18, height: 18, borderRadius: 5, alignItems: "center", justifyContent: "center",
+        borderWidth: 1, borderColor: p.checked ? t.mistBlue : t.tertiary,
+        backgroundColor: p.checked ? t.mistBlue : t.paper }}>
+        <If when={p.checked}><Icon name="check" color={t.paper} size={13} /></If>
+      </View>
+      <Text style={{ ...small, fontSize: 14, color: t.ink, flex: 1 }}>{p.text}</Text>
+    </Checkbox>
+  );
+}
+
+function Button(p: { text: string; primary?: boolean; disabled: boolean; action: () => void }) {
+  return (
+    <View role="button" disabled={p.disabled} disabledStyle={{ opacity: 0.45 }} onPress={p.action}
+      style={{ ...row, justifyContent: "center", minHeight: 38, paddingHorizontal: 12, borderRadius: 999,
+        backgroundColor: p.primary ? t.ink : t.paperSubtle }} hoverStyle={{ opacity: 0.84 }}>
+      <Text style={{ fontSize: 14, color: p.primary ? t.paper : t.ink, fontWeight: 600 }}>{p.text}</Text>
+    </View>
+  );
+}
+
+export function ReadingNotes(p: {
+  seed: WritingSeed; notes: Doc[]; busy: boolean; close: () => void; refresh: () => Promise<void>;
+  task: (fn: () => Promise<void>) => Promise<void>; open: (d: Doc) => void;
+}) {
+  const { doc, source, guide, label } = p.seed;
+  const target = signal<Doc | undefined>(undefined), choosing = signal(false), filter = signal("");
+  const initialTitle = Array.from(guide?.title ?? doc.title).slice(0, 100).join("") + " · 阅读笔记";
+  const name = signal(initialTitle), memo = signal(""), linked = signal(!!source);
+  const include = signal(!!p.seed.selected);
+  const tasks = signal(guide?.layout === "checklist");
+  const points = signal(guide?.points.map((_, i) => i) ?? []);
+  const confirm = signal<Confirm | undefined>(undefined), saved = signal<Doc | undefined>(undefined);
+  const notice = signal(""), discarding = signal(false);
+  let editor: InputRef | undefined, selection: { start: number; end: number } | undefined;
+  let composing = false;
+  const candidates = () => p.notes.filter((d) => d.kind === "note" && d.id !== doc.id && d.book === doc.book);
+  const targets = () => candidates().filter((d) => d.title.toLowerCase().includes(filter().trim().toLowerCase()));
+  const stale = () => !!target() && !candidates().some((d) => d.id === target()?.id && d.rev === target()?.rev);
+  const canWrite = () => !!(memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
+  const compositionNotice = () => notice.set("请先确认正在输入的文字。");
+  function close() {
+    if (p.busy) return;
+    if (composing) return compositionNotice();
+    if (!saved() && (memo() || name() !== initialTitle || confirm())) discarding.set(true);
+    else p.close();
+  }
+  function preview() {
+    if (composing) return compositionNotice();
+    if (!canWrite() || stale()) return;
+    const indices = linked() ? points() : [];
+    const plan: ReadingNotePlan = {
+      book: doc.book, title: target() ? "" : name().trim(), memo: memo(),
+      source: linked() ? source : undefined, include_quote: linked() && include(),
+      target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
+      guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
+    };
+    void p.task(async () => {
+      notice.set("");
+      const request = crypto.randomUUID();
+      const value = await api.previewReadingNote(request, plan);
+      confirm.set({ request, plan, preview: value });
+    });
+  }
+  function save() {
+    const c = confirm();
+    if (!c || saved() || stale()) return;
+    void p.task(async () => {
+      const result = await api.saveReadingNote(c.request, c.plan, c.preview.approval_digest);
+      saved.set({ ...result, title: c.preview.title, kind: "note" });
+      await p.refresh();
+    });
+  }
+  return (
+    <View style={{ flex: 1 }} testID="reading-notes">
+      <View style={{ ...row, height: 50, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: t.divider }}>
+        <Icon name="square-pen" size={18} color={t.mistBlueText} />
+        <Text style={{ ...heading, flex: 1 }}>{saved() ? "笔记已保存" : confirm() ? "保存预览" : "写笔记"}</Text>
+        <View role="button" accessibilityLabel="关闭随读笔记" onPress={close} style={{ padding: 7 }}>
+          <Icon name="x" color={t.secondary} size={17} />
+        </View>
+      </View>
+      <If when={discarding()}>
+        <View style={{ padding: 12, gap: 8, backgroundColor: t.dangerBg }}>
+          <Text style={{ ...small, color: t.dangerText }}>还有未保存的内容，关闭后将丢失。</Text>
+          <View style={row}>
+            <Button text="继续写" action={() => discarding.set(false)} disabled={p.busy} />
+            <Button text="放弃这次笔记" action={p.close} disabled={p.busy} />
+          </View>
+        </View>
+      </If>
+      <Scroll style={{ flex: 1 }}>
+        <View style={{ padding: 18, gap: 14 }}>
+          <If when={!!saved()}>
+            <Text style={{ ...heading, fontSize: 20 }}>{saved()?.title}</Text>
+            <Text style={small}>{"版本 " + saved()?.rev + " · 已保存到当前笔记本。"}</Text>
+            <Button primary text="打开已保存的笔记" action={() => p.open(saved()!)} disabled={p.busy} />
+            <Button text="继续阅读" action={p.close} disabled={p.busy} />
+          </If>
+          <If when={!saved() && !confirm()}>
+            <View style={row}>
+              <Text style={{ ...heading, flex: 1 }}>{target() ? "追加到已有笔记" : "新建笔记"}</Text>
+              <If when={!!candidates().length || !!target()}>
+                <Button text={choosing() ? "收起" : "选择保存位置"} disabled={p.busy}
+                  action={() => choosing.set(!choosing())} />
+              </If>
+            </View>
+            <If when={choosing()}>
+              <View style={{ gap: 6 }}>
+                <Button text="新建一篇笔记" action={() => { target.set(undefined); choosing.set(false); }} disabled={p.busy} />
+                <Input value={filter()} onChange={(e) => filter.set(e.value)} placeholder="查找本册其他笔记" style={field} />
+                <Scroll style={{ maxHeight: 174 }}>
+                  <View style={{ gap: 4 }}>
+                    <Each of={targets().slice(0, 60)} key={(d) => d.id}>
+                      {(d) => (
+                        <View role="button" disabled={p.busy} style={{ ...row, padding: 9, borderRadius: 8 }}
+                          hoverStyle={{ backgroundColor: t.mistBlueSoft }}
+                          onPress={() => { target.set(d()); choosing.set(false); }}>
+                          <Text style={{ ...small, flex: 1, numberOfLines: 1, color: t.ink }}>{d().title}</Text>
+                          <Text style={small}>{"版本 " + d().rev + " · " + d().id.slice(0, 6)}</Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </Scroll>
+              </View>
+            </If>
+            <If when={!!target()} else={
+              <Input testID="reading-note-title" style={field} value={name()} readonly={p.busy} placeholder="笔记标题"
+                onChange={(e) => name.set(e.value)} onCompositionChange={(e) => { composing = e.composing; }} />
+            }>
+              <Text style={{ ...heading, color: t.mistBlueText }}>{target()?.title + " · 版本 " + target()?.rev}</Text>
+            </If>
+            <MarkdownTools text={memo()} editor={() => editor} selection={() => selection} disabled={p.busy}
+              composing={() => composing} onComposing={compositionNotice} />
+            <Input multiline ref={editor} testID="reading-note-memo" maxLength={32000}
+              placeholder="写下自己的理解、推导或待办，支持 Markdown 和公式。"
+              style={{ ...field, height: 220, lineHeight: 25 }}
+              value={memo()} readonly={p.busy}
+              onSelectionChange={(e) => { selection = { start: e.start, end: e.end }; }}
+              onCompositionChange={(e) => { composing = e.composing; }}
+              onChange={(e) => { memo.set(e.value); notice.set(""); }} />
+            <If when={!!source}>
+              <View style={{ padding: 12, gap: 5, borderRadius: 12, backgroundColor: t.paperSubtle }}>
+                <Text style={{ ...small, fontWeight: 600, color: t.mistBlueText }}>{doc.title + " · " + label}</Text>
+                <Option checked={linked()} text="保留返回原文的链接" disabled={p.busy} toggle={() => linked.set(!linked())} />
+                <If when={linked()}>
+                  <Option text="附上原文摘录" checked={include()} disabled={p.busy} toggle={() => include.set(!include())} />
+                  <If when={include()}>
+                    <Text style={{ ...small, numberOfLines: 3 }}>{source?.quote}</Text>
+                  </If>
+                  <If when={!!guide}>
+                    <Text style={{ ...small, fontWeight: 600 }}>{guide?.local ? "选择摘录" : "选择要保留的 AI 要点"}</Text>
+                    <Each of={guide?.points ?? []} key={(point) => point.label}>
+                      {(point, i) => (
+                        <Option text={point().label} checked={points().includes(i())} disabled={p.busy}
+                          toggle={() => points.set(points().includes(i())
+                            ? points().filter((it) => it !== i()) : [...points(), i()].sort((a, b) => a - b))} />
+                      )}
+                    </Each>
+                    <If when={!!points().length}>
+                      <Option text="把要点保存为可勾选的任务" checked={tasks()} disabled={p.busy} toggle={() => tasks.set(!tasks())} />
+                    </If>
+                  </If>
+                </If>
+              </View>
+            </If>
+            <Text style={small}>仅保存在本地，确认前内容只在当前窗口中保留。</Text>
+          </If>
+          <If when={!!confirm() && !saved()}>
+            <Text style={{ ...heading, fontSize: 20 }}>{confirm()?.preview.title}</Text>
+            <Text style={small}>{target() ? "以下内容将追加到现有正文末尾。" : "以下内容将保存为新笔记。"}</Text>
+            <ReadingText text={confirm()?.preview.markdown ?? ""} />
+          </If>
+        </View>
+      </Scroll>
+      <If when={!saved()}>
+        <View style={{ padding: 15, gap: 8, borderTopWidth: 1, borderColor: t.divider }}>
+          <If when={stale() || !!notice()}>
+            <Text style={{ ...small, color: t.dangerText }}>
+              {stale() ? "目标笔记已改变，请重新选择保存位置。你的输入仍在。" : notice()}
+            </Text>
+          </If>
+          <If when={!!confirm()} else={
+            <Button primary text="预览笔记" disabled={p.busy || !canWrite() || stale()} action={preview} />
+          }>
+            <Button primary text={target() ? "确认追加" : "确认保存笔记"} action={save} disabled={p.busy || stale()} />
+            <Button text="返回编辑" action={() => confirm.set(undefined)} disabled={p.busy} />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}

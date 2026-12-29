@@ -1,6 +1,7 @@
 export type Doc = { id: string; book: string; rev: number; title: string; kind: string };
 export type RecordDoc = Doc & {
   archived?: boolean;
+  reading_guide?: boolean;
   content: { kind: string; text: string; prompt: string; response: string };
 };
 export type NoteVersion = { rev: number; created: number | null };
@@ -135,7 +136,37 @@ export class PdfToolsUnavailable extends Error {}
 let session = "";
 export type Source = { id: string; rev: number; part: number };
 export type Exercise = { prompt: string; exercise: { kind: string; choices?: string[] }; back?: string };
-export type Part = { part: number; label: string; text: string };
+export type Part = {
+  part: number; label: string; text: string;
+  metadata?: {
+    layout?: string; align?: "left" | "center" | "right" | "justify"; hidden?: boolean;
+    runs?: { start: number; end: number; bold: boolean; italic: boolean }[];
+    cell?: { table: number; row: number; column: number; span: number } | null;
+  } | null;
+};
+export type ReadingSource = Source & { quote: string };
+export type GuidePoint = { label: string; detail: string; quote: string };
+export type ReadingGuide = {
+  id: string;
+  book: string;
+  local: boolean;
+  layout?: "map" | "steps" | "checklist";
+  prompt: string;
+  title: string;
+  summary: string;
+  source: ReadingSource & { title: string };
+  points: GuidePoint[];
+  state: "pending" | "ready" | "rejected";
+  quiz?: Exercise;
+};
+export type GuidePreview = Omit<OutboundPreview, "payload"> & {
+  payload: { instruction: string; source: Source & { title: string; text: string } };
+};
+export type ReadingNotePlan = {
+  book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
+  target?: { id: string; rev: number }; source?: ReadingSource; guide?: string;
+};
+export type ReadingNotePreview = { title: string; markdown: string; approval_digest: string };
 export type Answer = { correct: boolean; answer: unknown; explanation: string };
 export const endpoint = "http://127.0.0.1:8792/ui/";
 async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSignal): Promise<T> {
@@ -159,6 +190,18 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
   if (op === "run" && res.status === 409 &&
       (body as { command?: { op?: string } }).command?.op === "apply_learning_adjustment")
     throw new LearningAdjustmentRejected("调整未保存，请重新查看建议。");
+  if (res.status === 409) {
+    const input = body as { op?: string; guide?: boolean; command?: { op?: string } };
+    const action = op === "run" ? input.command?.op : op === "query" ? input.op : undefined;
+    if (op === "preview" && input.guide)
+      throw new Error("无法预览伴读请求，请核对资料版本、选文长度和模型设置。");
+    if (action === "reading_note_source")
+      throw new Error("无法核对笔记来源。请检查原文版本、索引和笔记本位置。");
+    if (action === "reading_note_preview" || action === "save_reading_note")
+      throw new Error("笔记未写入，请核对标题、来源和保存位置后重新预览。输入仍在当前窗口。");
+    if (action === "reading_guide" || action === "create_guide")
+      throw new Error("无法核对伴读来源，请重新打开本册资料并选择原文。");
+  }
   if (op === "ai-config" && res.status === 409)
     throw new Error("保存失败：请确认远程接口使用 https://（http:// 仅支持本机回环地址），且 API Key 不含空格");
   if (!res.ok)
@@ -170,7 +213,7 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
 export function query<T>(op: string, args: object = {}): Promise<T> {
   return post<T>("query", { op, ...args });
 }
-export function run<T>(command: object, request = crypto.randomUUID()): Promise<T> {
+export function run<T>(command: object, request: string = crypto.randomUUID()): Promise<T> {
   return post<T>("run", { request, command });
 }
 // Book omission asks for the most recently saved reader, not the last UI route.
@@ -244,6 +287,15 @@ export const api = {
     post<{ indexed: boolean }>("import/" + book + "/" + encodeURIComponent(file.name), {}, file),
   preview: (book: string, context: object, prompt: string, topic?: string) =>
     post<OutboundPreview>("preview", { book, context, prompt, topic }),
+  previewReadingNote: (request: string, plan: ReadingNotePlan) =>
+    query<ReadingNotePreview>("reading_note_preview", { request, plan }),
+  saveReadingNote: (request: string, plan: ReadingNotePlan, approval_digest: string) =>
+    run<{ id: string; book: string; rev: number }>({ op: "save_reading_note", plan, approval_digest }, request),
+  readingNoteSource: (book: string, note: string, request: string) =>
+    query<ReadingSource>("reading_note_source", { book, note, request }),
+  readingGuide: (book: string, id: string) => query<ReadingGuide>("reading_guide", { book, id }),
+  previewGuide: (book: string, source: ReadingSource, prompt: string) =>
+    post<GuidePreview>("preview", { book, guide: true, context: { sources: [source], global: false }, prompt }),
   ask: (request: string) =>
     post<{ id: string; draft?: string }>("ask", { allow_cloud: true, request }),
   aiConfig: {

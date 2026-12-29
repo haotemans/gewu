@@ -30,7 +30,7 @@ gh run watch <RUN_ID> --exit-status
   ```powershell
   gh run view <RUN_ID> --log-failed
   ```
-- CI 覆盖三项检查：`backend`（Ubuntu 后端测试、clippy、依赖边界与迁移检查）、`native-shell`（NSH 0.10.1 与 TypeScript 5.9.3 构建/测试）、`windows`（构建 `gewu-workbench.exe` / `gewu-engine.exe`，并通过 `scripts/package-workbench.py` 打包 Windows 便携包并执行无 GUI 宿主冒烟测试）。
+- CI 覆盖三项检查：`backend`（Ubuntu 后端测试、clippy、依赖边界与迁移检查）、`native-shell`（NSH 0.11.1 与 TypeScript 5.9.3 构建/测试）、`windows`（构建 `gewu-workbench.exe` / `gewu-engine.exe`，并通过 `scripts/package-workbench.py` 打包 Windows 便携包并执行无 GUI 宿主冒烟测试）。
 
 ### 第三步：下载 Windows 产物（含单文件 `GEWU.exe`）回 `dist/`
 `windows` job 成功后，会上传与当前提交 SHA 绑定的两份 Windows Artifact（均保留 7 天，同时上传 `windows-build-evidence-<FULL_SHA>` 日志，保留 14 天）：
