@@ -4,7 +4,7 @@ import { Icon } from "./Art";
 import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReference } from "./agentBoard";
 import { GuideVisuals } from "./GuideVisuals";
 import { AgentSources, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
-import { elapsed } from "./StudyInfo";
+import { elapsed, requestedColumn } from "./StudyInfo";
 import { StudyIntake, studyGoal } from "./StudyIntake";
 import { StudyPackView } from "./StudyPackView";
 import { ReadingText } from "./IndexedReader";
@@ -238,6 +238,7 @@ export function ReaderAgent(p: {
     const parts=await sourceClips(p.docs,value.sources);
     if (closed || generation!==epoch) return;
     locations.set(new Map(parts.map((c) => [c.source.id+"/"+c.source.part,c.label])));
+    metric.set(requestedColumn(value));
     pack.set(value);
     scroll?.scrollTo({y:0});
     await p.refresh();

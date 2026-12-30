@@ -107,6 +107,10 @@ fn geometry(xml: &str, info: &str) -> Result<Value> {
 // Keep child output off the heap until checked. Each renderer is short lived;
 // a corrupt document should not hold a page worker indefinitely.
 fn output(cmd: &mut Command) -> Result<String> {
+    execute(cmd, None)
+}
+
+fn execute(cmd: &mut Command, diagnostics: Option<&std::fs::File>) -> Result<String> {
     use std::{
         io::{ErrorKind, Seek},
         process::Stdio,
@@ -115,7 +119,10 @@ fn output(cmd: &mut Command) -> Result<String> {
     let mut file = tempfile::tempfile()?;
     let mut child = cmd
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(match diagnostics {
+            Some(log) => Stdio::from(log.try_clone()?),
+            None => Stdio::null(),
+        })
         .stdout(file.try_clone()?)
         .spawn()
         .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
@@ -133,7 +140,10 @@ fn output(cmd: &mut Command) -> Result<String> {
             }
             break;
         }
-        if start.elapsed() > Duration::from_secs(20) || file.metadata()?.len() > LIMIT as u64 {
+        if start.elapsed() > Duration::from_secs(20)
+            || file.metadata()?.len() > LIMIT as u64
+            || diagnostics.is_some_and(|f| !f.metadata().is_ok_and(|m| m.len() <= LIMIT as u64))
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err("PDF tool exceeded resource limit".into());
@@ -147,6 +157,20 @@ fn output(cmd: &mut Command) -> Result<String> {
     let mut result = String::new();
     file.read_to_string(&mut result)?;
     Ok(result)
+}
+
+// A successful pdftoppm may omit every glyph of an unavailable PDF
+// font. Only report page-specific failures. Some installations also
+// complain about unused standard fonts each time they start.
+fn missing_glyphs(diagnostics: &[u8]) -> bool {
+    String::from_utf8_lossy(diagnostics).lines().any(|line| {
+        let Some(message) = line.strip_prefix("Syntax Error: ") else {
+            return false;
+        };
+        (message.starts_with("Couldn't find a font for ") && !message.contains(", subst is "))
+            || message.starts_with("Couldn't create a font for ")
+            || message.starts_with("Couldn't find a font to substitute for ")
+    })
 }
 
 fn tool(name: &str) -> Command {
@@ -201,8 +225,10 @@ impl Page {
         })
     }
     pub fn render(mut self) -> Result<Value> {
+        use std::io::Seek;
         let dir = self.root.path();
-        output(
+        let mut log = tempfile::tempfile()?;
+        execute(
             tool("pdftoppm")
                 .args([
                     "-scale-to",
@@ -216,7 +242,16 @@ impl Page {
                 ])
                 .arg(dir.join("source.pdf"))
                 .arg(dir.join("page")),
+            Some(&log),
         )?;
+        // Diagnostics can contain untrusted document text or local paths.
+        // Keep only a bounded prefix in memory and expose a boolean.
+        log.rewind()?;
+        let mut diagnostic = Vec::new();
+        log.take(64 * 1024).read_to_end(&mut diagnostic)?;
+        if missing_glyphs(&diagnostic) {
+            self.layout["font_warning"] = json!(true);
+        }
         let image = std::fs::read(dir.join("page.png"))?;
         if image.len() > 16 * 1024 * 1024 || !image.starts_with(b"\x89PNG") {
             return Err("invalid page image".into());
@@ -229,6 +264,22 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_only_font_failures_specific_to_the_rendered_page() {
+        let warning = b"Syntax Error: No display font for 'Courier'\r\n";
+        assert!(!missing_glyphs(warning));
+        assert!(!missing_glyphs(b"Syntax Error: Invalid stream\n"));
+        assert!(!missing_glyphs(
+            b"Syntax Error: Couldn't find a font for 'SomeFont', subst is 'Helvetica'"
+        ));
+        assert!(missing_glyphs(
+            b"\xff\r\nSyntax Error: Couldn't find a font for 'STSong-Light'\r\n"
+        ));
+        assert!(missing_glyphs(
+            b"Syntax Error: Couldn't create a font for 'Example'"
+        ));
+    }
+
     #[test]
     fn rejects_ambiguous_or_empty_page_counts() {
         for info in ["", "Pages: 0", "Pages: -3", "Pages: 4\nPages: 9"] {

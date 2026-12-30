@@ -18,6 +18,7 @@ import {
 import { Application, currentWindow, isAvailable as desktopAvailable, titleBar as windowTitleBar } from "nsh/desktop";
 import { exit } from "process";
 import { Paper, type PdfCitationFocus } from "./Paper";
+import { pdfView, PdfMode, PdfFontSize } from "./PdfText";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { createVisualLab, StudioVisualLab, VisualDialog, defaultVisualExperiments } from "./StudioVisuals";
 import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePanelGroup, ResizablePanel } from "nsh/base";
@@ -1018,7 +1019,15 @@ function App() {
   function togglePdfZoom() {
     setPdfZoom((zoomPercent() ?? 100) > 100 ? 100 : 200);
   }
+  const pdfDisplay = pdfView(page, () => (pinned() ?? note())?.id);
   function PdfZoomControls() {
+    return (
+      <If when={pdfDisplay.text()} else={<PageZoomControls />}>
+        <PdfFontSize view={pdfDisplay} />
+      </If>
+    );
+  }
+  function PageZoomControls() {
     return (
       <View style={{ ...row, gap: 1 }}>
         <Button icon="minus" accessibleLabel="缩小 PDF" action={() => setPdfZoom((zoomPercent() ?? 100) - 25)} />
@@ -2719,7 +2728,7 @@ function App() {
                 </If>
               </View>
               <View style={{ flex: 1, paddingHorizontal: 9, paddingBottom: 6, gap: 4 }}>
-                <Paper
+                <Paper view={pdfDisplay}
                   whole={wholePage()}
                   zoom={zoomPercent()}
                   toggleZoom={togglePdfZoom}
@@ -2748,6 +2757,7 @@ function App() {
                     </Text>
                   </View>
                   <Tool icon="chevron-right" name="下一页" disabled={(page()?.index ?? 0)+1 >= (page()?.pages ?? 1)} onPress={() => navigate(1)} />
+                  <PdfMode view={pdfDisplay} compact={paperWidth() < 530} />
                   <Text style={{ ...small(), flex: 1, numberOfLines: 1 }}>
                     {paperWidth() > 640
                       ? range().length
@@ -3510,7 +3520,7 @@ function App() {
                             </If>
                           }
                         >
-                          <Paper
+                          <Paper view={pdfDisplay}
                             whole={wholePage()}
                             zoom={zoomPercent()}
                             toggleZoom={togglePdfZoom}
@@ -3526,6 +3536,7 @@ function App() {
                             <Tool icon="chevron-left" label="上一页" disabled={!page()?.index} onPress={() => navigate(-1)} />
                             <Text style={small()}>{(page()?.index ?? 0) + 1 + " / " + page()?.pages}</Text>
                             <Tool icon="chevron-right" label="下一页" disabled={(page()?.index ?? 0)+1 >= (page()?.pages ?? 1)} onPress={() => navigate(1)} />
+                            <PdfMode view={pdfDisplay} compact={readerSpan() < 460} />
                             <Button primary icon="pencil-line" label="引用" action={showLinks} />
                           </View>
                         </If>

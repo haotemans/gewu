@@ -9,6 +9,32 @@ import { tabularNums, tokens as t, ui } from "./theme";
 
 const caption = () => ({ ...ui.caption, ...tabularNums, fontSize: 12.5, lineHeight: 19 });
 
+// The model may explain a table without choosing a chart. A question
+// naming one verified column can still open that local comparison. Keep it
+// separate from the model's citations, and never revive a rejected chart.
+export function requestedColumn(pack: StudyPack) {
+  const prompt = pack.prompt ?? "";
+  if (pack.local || pack.chart || pack.chart_omitted || !pack.metrics?.length) return;
+  if (!/比较|对比|图表|柱状|折线|绘图|画图|作图|最大值|最小值|\b(chart|plot|compare)\b/i.test(prompt) ||
+      /不要|不需要|无需|不用|不必|无须|别画|\b(no|without|avoid|skip|don't)\b/i.test(prompt)) return;
+  // If several excerpts can independently define the same column, a
+  // column letter alone is not enough to disambiguate the source.
+  const sheets = pack.sources.filter((s) => /\.xlsx$/i.test(s.title));
+  if (sheets.length !== 1) return;
+  const matches = pack.metrics.filter(({ chart }) => {
+    if (pack.sources[chart.items[0]?.source - 1] !== sheets[0]) return false;
+    const name = chart.title.replace(/（选段(?:前 8 项)?）$/, "");
+    if (name.length < 2 || /^工作表 · [A-Z]+ 列$/.test(name)) return false;
+    const goal = prompt.toLowerCase(), label = name.toLowerCase();
+    for (let i = goal.indexOf(label); i >= 0; i = goal.indexOf(label,i + 1)) {
+      if (!/[a-z0-9_]{2}/.test(goal.slice(Math.max(0,i-1),i+1)) &&
+          !/[a-z0-9_]{2}/.test(goal.slice(i+label.length-1,i+label.length+1))) return true;
+    }
+    return false;
+  });
+  if (matches.length === 1) return matches[0].column;
+}
+
 export function elapsed(seconds: number) {
   if (seconds < 1) return "不足 1 秒";
   const minutes = Math.floor(seconds / 60);
@@ -48,7 +74,7 @@ export function StudyInfo(p: EvidenceActions & { pack: StudyPack; groups: Return
           <Text style={{ ...caption(), color: t.ink, fontSize: 14, lineHeight: 22 }}>{p.pack.prompt}</Text>
         </View>
       </If>
-      <If when={!p.pack.local && !!p.pack.chart?.bounds}>
+      <If when={!p.pack.local && (!!p.pack.chart?.bounds || !!requestedColumn(p.pack))}>
         <View style={{ gap: 5, backgroundColor: t.paper, padding: 10, borderRadius: 8 }}>
           <Text style={{ ...caption(), color: t.creamText }}>模型原摘要 · 结论可能有误，数值请以原表为准</Text>
           <View selectable>

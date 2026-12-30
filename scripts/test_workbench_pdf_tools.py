@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import tempfile
 
@@ -119,8 +120,28 @@ def verify(args, root):
         assert expect("query", {"op": "get", "id": note}, h)["content"]["text"] == edited
         assert expect("query", {"op": "progress", "book": book}, h)["earned"] == 1
 
+    # Keep rendering with real Poppler. Simulate a missing display font on
+    # stderr independently of the fonts installed on the CI machine.
+    warning = root / "font-warning"
+    warning.mkdir()
+    for name in ("pdfinfo", "pdftotext"):
+        (warning / name).symlink_to(real[name])
+    wrapper = warning / "pdftoppm"
+    wrapper.write_text("#!/bin/sh\n"
+                       "echo \"Syntax Error: Couldn't find a font for 'private-font-name'\" >&2\n"
+                       f"exec {shlex.quote(real['pdftoppm'])} \"$@\"\n")
+    wrapper.chmod(0o700)
+    with workbench(args.workbench, db, {**env, "PATH": str(warning)}) as session:
+        h = credentials(session)
+        warned = expect("page", page_request, h)
+        assert warned == {**original_page, "font_warning": True}
+        # Rendering diagnostics must not change the word layer or token.
+        result = expect("cite", dict(source=indexed["id"], index=0, token=original_page["token"],
+                                     first=0, last=1, note=note, rev=2, request=fresh()), h)
+        assert result["rev"] == 3
+
     print("PASS isolated PATH: unavailable PDF tools -> HTTP 424; "
-          "indexed fallback, intact imports, Markdown edit, Studio grading, original Poppler recovery")
+          "indexed fallback, intact imports, Markdown edit, Studio grading, original Poppler recovery, font warning and citation")
 
 
 if __name__ == "__main__":

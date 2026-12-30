@@ -2,7 +2,7 @@ import { effect, keymap, signal, Text, token, View } from "nsh";
 import { Button, Checkbox, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { CheckMark, hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
-import { sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
+import { requestedColumn, sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { DraftReview, SingleChoice, SubmitAnswer, choiceName } from "./StudyReview";
 import { chartState, Evidence, StudyData, StudyMap, type EvidenceActions } from "./StudyVisuals";
@@ -219,6 +219,7 @@ export function StudyPackView(
 ) {
   const metric = () => p.pack.metrics?.find((m) => m.column === p.metric) ?? p.pack.metrics?.[0];
   const fromSheet = !p.pack.chart && !!p.pack.metrics?.length;
+  const suggested = requestedColumn(p.pack);
   const practice = practiceState(p.pack),
     chart = chartState();
   const expanded = signal(false),
@@ -228,13 +229,13 @@ export function StudyPackView(
   const tabs = [
     { id: "map", shortcut: "alt+1", label: p.pack.layout === "steps" ? "步骤" : "图解", icon: "network" },
     ...(p.pack.chart || fromSheet
-      ? [{ id: "chart", shortcut: "alt+2", label: fromSheet ? "原表" : "图表", icon: "chart-no-axes-column" }]
+      ? [{ id: "chart", shortcut: "alt+2", label: fromSheet && !suggested ? "原表" : "图表", icon: "chart-no-axes-column" }]
       : []),
     { id: "list", shortcut: "alt+3", label: "清单", icon: "list-checks" },
     ...(p.pack.questions.length ? [{ id: "quiz", shortcut: "alt+4", label: "自测", icon: "graduation-cap" }] : []),
   ];
   const compact = signal(false),
-    active = signal(p.pack.chart ? "chart" : "map"),
+    active = signal(p.pack.chart || suggested ? "chart" : "map"),
     index = signal(0);
   function selectTab(id: string) {
     if (id === "chart" && fromSheet && !p.metric) p.selectMetric(metric()?.column);
@@ -367,7 +368,11 @@ export function StudyPackView(
       </If>
       <If when={active() === "chart" && (!!p.pack.chart || fromSheet)}>
         <If when={fromSheet}>
-          <Text style={{ ...small(), color: t.mistBlueText }}>以下数据由本机从首份可对比的工作表选段读取。</Text>
+          <Text style={{ ...small(), color: t.mistBlueText }}>
+            {suggested === metric()?.column
+              ? "本机按问题中的列名绘图，数值取自原表。"
+              : "以下数据由本机从首份可对比的工作表选段读取。"}
+          </Text>
         </If>
         <If when={!!p.pack.metrics?.length}>
           <Tabs accessibilityLabel="同表指标" style={{ ...rail, gap: 6, flexWrap: "wrap" }}>
@@ -478,7 +483,7 @@ export function StudyPackView(
           locate={p.locate}
         />
       </If>
-      <If when={!p.pack.local && !p.pack.chart && active() === "map"}>
+      <If when={!p.pack.local && !p.pack.chart && !suggested && active() === "map"}>
         <Text style={{ ...small(), color: t.creamText }}>
           {(p.pack.chart_omitted ? "模型图表未通过原文核对，已略过。" : "未生成图表。") +
             (fromSheet ? "可在「原表」中直接对比工作表数据。" : "")}

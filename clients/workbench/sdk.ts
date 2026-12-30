@@ -415,6 +415,7 @@ export type Box = { left: number; right: number; top: number; bottom: number };
 export type Word = Box & { line: number; text: string };
 export type Page = {
   src: string;
+  font_warning?: boolean;
   index: number;
   pages: number;
   width: number;

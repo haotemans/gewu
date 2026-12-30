@@ -109,7 +109,8 @@ async function launch(model = true, response = "请检查两条依据。", ready
       },
       ["POST "+endpoint+"office-print"]:({body})=>{
         prints.push(body!);
-        return {body:{index:0,pages:1,width:600,height:760,src:"",rotation:0,x:0,y:0,words:[]}};
+        return {body:{index:0,pages:1,width:600,height:760,src:"",rotation:0,x:0,y:0,
+          words:[{line:1,left:10,right:98,top:10,bottom:35,text:"bit 保存状态。"}]}};
       },
       ["POST "+endpoint+"agent-preview"]:({body})=>{
         const requested=JSON.parse(body!);
@@ -189,6 +190,14 @@ test("keyboard, Word outline and optional local print do not start a model or a 
   await app.press("生成本地预览");
   await app.waitFor("label:下一预览页");
   expect(JSON.parse(prints[0])).toEqual({id:"docx",book:"b",rev:3,local_print:true,index:0});
+  await app.press("label:切换到文字版");
+  await app.waitFor("id:pdf-word-0");
+  await app.press("id:pdf-word-0");
+  await app.waitFor("定位第 2 段");
+  await app.press("label:查看原页");
+  await app.waitFor("id:pdf-page");
+  await app.waitFor("定位第 2 段");
+  expect(prints.length).toBe(1);
   await app.press("返回阅读");
   await app.keyboard.press("alt+r");
   await app.waitFor("退出专注");

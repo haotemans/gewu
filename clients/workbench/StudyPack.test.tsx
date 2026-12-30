@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint, type Doc, type StudyPack } from "./sdk";
-import { elapsed, highlights, sourcesByDocument } from "./StudyInfo";
+import { elapsed, highlights, requestedColumn, sourcesByDocument } from "./StudyInfo";
 import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
 
@@ -605,4 +605,53 @@ test("switching study panels preserves the comparison and an unsubmitted answer"
   await app.press("提交答案");
   await app.waitFor("再练一次");
   expect(starts).toHaveLength(0);
+});
+
+function withSheet(pack: StudyPack) {
+  const data = pack.chart!;
+  pack.sources[1].title = "阅读成绩.xlsx";
+  pack.metrics = [
+    { column: "B", primary: false, chart: { ...data, title: "用时分钟（选段）" } },
+    { column: "C", primary: false, chart: { ...data, title: "错题数（选段前 8 项）", unit: "" } },
+  ];
+  pack.chart = null;
+  pack.prompt = "请比较工作表中的错题数，并给我一道题。";
+  return pack;
+}
+
+test("a local comparison needs an unambiguous header and must never override a rejected or accepted chart", () => {
+  const base = withSheet(sample());
+  expect(requestedColumn(base)).toBe("C");
+  expect(requestedColumn({ ...base, chart: sample().chart })).toBe(undefined);
+  expect(requestedColumn({ ...base, chart_omitted: true })).toBe(undefined);
+  expect(requestedColumn({ ...base, prompt: "不要生成错题数图表" })).toBe(undefined);
+  expect(requestedColumn({ ...base, prompt: "对比用时分钟和错题数" })).toBe(undefined);
+  expect(requestedColumn({ ...base, prompt: "讲解错题数的含义" })).toBe(undefined);
+  expect(requestedColumn({ ...base, sources: [...base.sources, { ...base.sources[1], part: 2 }] })).toBe(undefined);
+  base.metrics![0].chart.title = "Rate（选段）";
+  expect(requestedColumn({ ...base, prompt: "Plot the separate groups" })).toBe(undefined);
+  expect(requestedColumn({ ...base, prompt: "Plot the rate by group" })).toBe("B");
+});
+
+test("a question naming a column opens its local plot without another request and allows omitting it from a note", async () => {
+  const {app,pack,starts,notes} = await launch();
+  withSheet(pack);
+  await app.press("id:studio-generate");
+  await app.press("预览 Agent 任务");
+  await app.waitFor("确认调用 Agent");
+  await app.press("确认调用 Agent");
+  await app.waitFor("本机按问题中的列名绘图，数值取自原表。");
+  await app.waitFor("id:study-chart");
+  await app.waitFor("本机核算 · 错题数 · 图中 2 项");
+  await app.press("id:pack-metric-B");
+  await app.waitFor("本机核算 · 用时分钟 · 图中 2 项");
+  await app.press("id:pack-metric-C");
+  await app.press("id:pack-save");
+  const label = "附上本地原表 · 错题数（选段前 8 项）";
+  await app.waitFor(label);
+  await app.press(label);
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[0]).plan.pack.metric).toBe(undefined);
+  expect(starts).toHaveLength(1);
 });

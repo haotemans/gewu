@@ -2,6 +2,7 @@ import { cleanup, computed, signal, Text, View } from "nsh";
 import { Toolbar } from "nsh/base";
 import { api, type Doc, type Page, type Part } from "./sdk";
 import { Paper } from "./Paper";
+import { pdfView, PdfMode, PdfFontSize } from "./PdfText";
 import { Icon } from "./Art";
 import { Meter, Rule, Tool, rail } from "./ReaderControls";
 import { printedMatch } from "./office";
@@ -15,6 +16,7 @@ export function OfficePrint(p: {
   const page = signal<Page | undefined>(undefined), busy = signal(false), issue = signal("");
   const whole = signal(true), zoom = signal<number | undefined>(undefined);
   const range = signal<number[]>([]);
+  const display = pdfView(page, () => p.doc.id);
   const words = () => range().length ? page()?.words.slice(Math.min(...range()),Math.max(...range())+1) ?? [] : [];
   const target = computed(() => printedMatch(p.parts, words()));
   let closed = false;
@@ -52,9 +54,16 @@ export function OfficePrint(p: {
               onPress={() => void show(page()!.index+1)} />
           </Toolbar>
           <Toolbar accessibilityLabel="预览页大小" style={rail}>
-            <Tool name="缩小预览" icon="minus" disabled={zoom() === 50} onPress={() => step(-25)} />
-            <Tool name="切换预览缩放" label={zoom() ? zoom() + "%" : whole() ? "整页" : "适宽"} onPress={fit} />
-            <Tool name="放大预览" icon="plus" disabled={zoom() === 300} onPress={() => step(25)} />
+            <PdfMode view={display} />
+            <If when={display.text()} else={
+              <>
+                <Tool name="缩小预览" icon="minus" disabled={zoom() === 50} onPress={() => step(-25)} />
+                <Tool name="切换预览缩放" label={zoom() ? zoom() + "%" : whole() ? "整页" : "适宽"} onPress={fit} />
+                <Tool name="放大预览" icon="plus" disabled={zoom() === 300} onPress={() => step(25)} />
+              </>
+            }>
+              <PdfFontSize view={display} />
+            </If>
             <Rule />
             <Tool icon="x" name="清除选区" disabled={!range().length} onPress={() => range.set([])} />
           </Toolbar>
@@ -76,7 +85,7 @@ export function OfficePrint(p: {
           </View>
         </View>
       }>
-        <Paper page={page()!} whole={whole()} zoom={zoom()} toggleZoom={fit}
+        <Paper view={display} page={page()!} whole={whole()} zoom={zoom()} toggleZoom={fit}
           viewOrigin={() => ({})} moved={() => undefined} didReveal={() => undefined}
           highlights={words()} pick={(i) => range.set(i < 0 ? [] : range().length === 1 ? [range()[0],i] : [i])} />
         <View style={rail}>
