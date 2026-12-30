@@ -35,6 +35,9 @@ test("top progress capsule popover and Studio interactive visual lab work with l
   expect(app.texts()).not.toContain("格物");
   expect(app.count("label:格物，返回全部笔记本")).toBe(1);
   expect(app.texts()).toContain("探究万物，知其所以然");
+  expect(app.texts()).toContain("累计练习 2 次");
+  expect(app.texts()).not.toContain("0 / 0");
+  expect(app.count("label:本笔记本进度")).toBe(0);
 
   // Toggle progress capsule popover
   await app.press("label:查看学习进度");

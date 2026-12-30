@@ -3884,19 +3884,21 @@ function App() {
               <If when={sideChat() && canCompose()}>
                 <Composer side />
               </If>
-              <If when={!inspectorPage() && (practicing() || (!chatTab() && activities().length > 0))}>
+              <If when={!inspectorPage() && (practicing() || !chatTab())}>
                 <View style={{ paddingHorizontal: 18, paddingVertical: 13, gap: 8, borderTopWidth: 1, borderColor: tokens.hairline }}>
                   <View style={rail}>
                     <Text style={{ ...ui.text, flex: 1, fontWeight: 600 }}>{scope() ? "学习进度" : "全局进度"}</Text>
                     <Text style={{ ...ui.caption, fontWeight: 650, color: tokens.mistBlueText, ...tabularNums }}>
-                      {doneActivities() + " / " + activities().length}
+                      {activities().length ? doneActivities() + " / " + activities().length : "累计练习 " + progress().attempts + " 次"}
                     </Text>
                   </View>
-                  <Meter label={scope() ? "本笔记本进度" : "全局练习进度"} value={completionPct()} />
-                  <Text style={{ ...ui.caption, ...tabularNums }}>
-                    {"累计练习 " + progress().attempts + " 次" + (progress().possible ?
-                      "    ·    得分 " + progress().earned + " / " + progress().possible : "")}
-                  </Text>
+                  <If when={activities().length > 0}>
+                    <Meter label={scope() ? "本笔记本进度" : "全局练习进度"} value={completionPct()} />
+                    <Text style={{ ...ui.caption, ...tabularNums }}>
+                      {"累计练习 " + progress().attempts + " 次" + (progress().possible ?
+                        "    ·    得分 " + progress().earned + " / " + progress().possible : "")}
+                    </Text>
+                  </If>
                 </View>
               </If>
             </View>
