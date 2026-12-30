@@ -20,6 +20,7 @@ export function ModelSwitcher(p: {
       (v.model + " " + providers[v.provider] + " " + v.provider).toLowerCase().includes(term));
   });
   const pages = () => Math.ceil(matches().length / perPage);
+  const multiple = computed(() => new Set(options().map((v) => v.provider)).size > 1);
   const rows = () => matches().slice(page() * perPage, (page() + 1) * perPage);
   let revision = 0;
   cleanup(() => { revision++; });
@@ -34,7 +35,7 @@ export function ModelSwitcher(p: {
     loading.set(true); open.set(true);
     try {
       // The local host owns profiles. Opening this menu never polls a provider.
-      const status = await api.aiConfig.get();
+      const status = await api.aiConfig.choices();
       if (current === revision) options.set(chatOptions(status));
     } catch {
       if (current === revision) problem.set("无法读取已保存的模型，请重新打开列表。");
@@ -59,8 +60,8 @@ export function ModelSwitcher(p: {
   return (
     <Popover open={open()} onOpenChange={(e) => e.open ? void show() : close()}
       placement="top" align="start" margin={8} offset={8}
-      popupStyle={{ width: 318, padding: 8, gap: 4, borderWidth: 1, borderColor: t.hairline,
-        backgroundColor: t.paper, borderRadius: 14, boxShadow: t.raised }}
+      popupStyle={{ width: 272, padding: 6, gap: 2, borderWidth: 1, borderColor: t.hairline,
+        backgroundColor: t.paper, borderRadius: 12, boxShadow: t.raised }}
       trigger={<View testID="composer-model" accessibilityLabel="切换对话模型"
         tooltip={hint(p.model + (p.inBook ? " · 切换对话模型" : " · 进入笔记本后可用，跨本仅本地检索"))}
         style={{ ...rail, height: 32, gap: 5, minWidth: 0, maxWidth: p.maxWidth, paddingHorizontal: 7,
@@ -70,35 +71,37 @@ export function ModelSwitcher(p: {
         <Text style={{ ...ui.caption, color: t.ink, fontSize: 13, fontWeight: 550, flexShrink: 1, numberOfLines: 1 }}>{p.model}</Text>
         <Icon name={open() ? "chevron-up" : "chevron-down"} size={13} color={t.secondary} />
       </View>}>
-      <View style={{ ...rail, backgroundColor: t.paperSubtle, borderRadius: 8, paddingHorizontal: 9, height: 34 }}>
-        <Icon name="search" size={15} color={t.secondary} />
-        <Input testID="quick-model-search" accessibilityLabel="搜索已保存的模型" placeholder="搜索模型或服务商"
-          value={query()} onChange={(e) => { page.set(0); query.set(e.value); }}
-          style={{ flex: 1, minWidth: 0, height: 32, fontSize: 13, color: t.ink }} focusStyle={toolFocus()} />
-        <Text style={ui.caption}>{loading() ? "" : matches().length + " 个"}</Text>
-      </View>
+      <If when={options().length > perPage}>
+        <View style={{ ...rail, backgroundColor: t.paperSubtle, borderRadius: 8, paddingHorizontal: 9, height: 34 }}>
+          <Icon name="search" size={15} color={t.secondary} />
+          <Input testID="quick-model-search" accessibilityLabel="搜索已保存的模型" placeholder="搜索模型或服务商"
+            value={query()} onChange={(e) => { page.set(0); query.set(e.value); }}
+            style={{ flex: 1, minWidth: 0, height: 32, fontSize: 13, color: t.ink }} focusStyle={toolFocus()} />
+          <Text style={ui.caption}>{matches().length + " 个"}</Text>
+        </View>
+      </If>
       <If when={!!problem()}>
         <Text style={{ ...ui.caption, color: t.dangerText, padding: 7 }}>{problem()}</Text>
       </If>
       <If when={!problem() && !rows().length}>
         <Text style={{ ...ui.caption, padding: 9 }}>{loading() ? "读取中…" :
-          query().trim() ? "没有匹配的模型" : "在模型设置中获取并保存模型后，即可在这里切换。"}</Text>
+          query().trim() ? "没有匹配的模型" : "在模型设置里勾选并保存常用模型。"}</Text>
       </If>
       <Each of={rows()} key={(v) => v.provider + ":" + v.model}>
         {(item) => (
           <Button accessibilityLabel={"切换至 " + providers[item().provider] + " · " + item().model}
             selected={item().active} disabled={p.busy || saving()} onPress={() => void choose(item())}
-            tooltip={hint(item().model + "\n" + (item().base_url || providers[item().provider]))}
-            style={{ ...rail, height: 46, paddingHorizontal: 10, borderRadius: 8,
+            tooltip={hint(item().model + "\n" + providers[item().provider] + " · " + protocols[item().protocol ?? "chat"]
+              + (item().base_url ? "\n" + item().base_url : ""))}
+            style={{ ...rail, height: 36, gap: 7, paddingHorizontal: 9, borderRadius: 7,
               backgroundColor: item().active ? t.mistBlueSoft : "transparent" }}
             hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.75 }}>
-            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text style={{ fontSize: 13.5, fontWeight: 600, numberOfLines: 1,
-                color: item().active ? t.mistBlueText : t.ink }}>{item().model}</Text>
-              <Text style={{ ...ui.caption, numberOfLines: 1, fontSize: 11.5 }}>
-                {providers[item().provider] + " · " + protocols[item().protocol ?? "chat"]}
-              </Text>
-            </View>
+            <Text style={{ fontSize: 13.5, flex: 1, minWidth: 0, fontWeight: item().active ? 600 : 450,
+              numberOfLines: 1, textOverflow: "ellipsis-middle",
+              color: item().active ? t.mistBlueText : t.ink }}>{item().model}</Text>
+            <If when={multiple()}>
+              <Text style={{ ...ui.caption, numberOfLines: 1, fontSize: 11.5 }}>{providers[item().provider]}</Text>
+            </If>
             <If when={item().active}><Icon name="check" size={16} color={t.mistBlueText} /></If>
           </Button>
         )}

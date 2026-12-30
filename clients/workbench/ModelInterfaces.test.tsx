@@ -48,7 +48,8 @@ async function launch(imagesReady = true, profiles: ModelProfile[] = [
           if (!image) current = provider;
           profiles = [...profiles.filter((v) => v.provider !== provider), {
             provider, model: req.model, base_url: req.base_url, protocol: req.protocol ?? "chat",
-            catalog: req.catalog_id ? { models: probe.models, truncated: false } : prior?.catalog,
+            checked_models: req.checked_models ?? (req.clear_key || req.api_key || req.base_url !== prior?.base_url
+              ? undefined : prior?.checked_models),
           }];
         }
         return { body: { provider, profiles, model: req.model ?? prior?.model ?? "",
@@ -91,20 +92,21 @@ test("fetch, search and test a draft model using an unsaved key without sending 
   await app.press("label:下一页模型");
   await app.waitFor("route/last");
   await app.type("id:ai-model-search", "NONE");
-  await app.waitFor("没有匹配的模型，可在上方手动填写模型 ID。");
+  await app.waitFor("没有匹配的模型");
   await app.clear("id:ai-model-search");
   await app.type("id:ai-model-search", "LAST");
-  await app.press("label:选择模型 route/last");
+  await app.press("label:勾选模型 route/last");
   expect(app.value("id:ai-model-input")).toBe("route/last");
   expect(app.value("id:ai-key-input")).toBe(key);
-  expect(app.count("id:ai-model-search")).toBe(0);
+  expect(app.value("id:ai-model-search")).toBe("LAST");
   await app.press("测试连接");
   await app.waitFor("连接成功，模型已回复 · 142 ms");
   expect(JSON.parse(checks[1])).toEqual({ ...params, op: "test", model: "route/last" });
   expect(app.texts().join("").includes("test-fixture")).toBe(false);
   expect(app.value("id:ai-key-input")).toBe(key);
   await app.press("label:展开模型列表");
-  await app.press("label:选择模型 first");
+  await app.press("label:勾选模型 first");
+  await app.press("label:使用模型 first");
   expect(app.count("测试通过")).toBe(0);
   expect(checks).toHaveLength(2);
   expect(saved).toHaveLength(0);
@@ -112,7 +114,8 @@ test("fetch, search and test a draft model using an unsaved key without sending 
   expect(diagrams).toHaveLength(0);
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
-  expect(JSON.parse(saved[0])).toEqual({ ...params, op: "save", model: "first", clear_key: false, catalog_id: "discovery-1" });
+  expect(JSON.parse(saved[0])).toEqual({ ...params, op: "save", model: "first", clear_key: false,
+    catalog_id: "discovery-1", checked_models: ["route/last", "first"] });
   expect(app.value("id:ai-key-input")).toBe("");
 });
 
@@ -122,17 +125,32 @@ test("saved discovery can be switched from either composer without losing the qu
   await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
   await app.press("获取模型");
   await app.waitFor("已获取 7 个模型");
-  await app.press("label:选择模型 first");
+  await app.waitFor("已选 0");
+  await app.press("label:勾选模型 first");
+  await app.press("label:勾选模型 second");
+  await app.press("label:勾选模型 third");
+  await app.press("label:勾选模型 fourth");
+  await app.press("label:下一页模型");
+  await app.press("label:勾选模型 route/last");
+  await app.waitFor("已选 5");
+  await app.press("label:只看已选模型");
+  await app.waitFor("label:勾选模型 first");
+  expect(app.count("label:勾选模型 vision-image")).toBe(0);
+  await app.press("label:勾选模型 fourth");
+  await app.waitFor("已选 4");
+  expect(app.count("label:勾选模型 fourth")).toBe(0);
   await app.press("保存模型配置");
-  await app.waitFor("已保存 7 个");
+  await app.waitFor("已保存 4 个");
+  expect(JSON.parse(saved[0]).checked_models).toEqual(["first", "second", "third", "route/last"]);
   await app.press("label:关闭工作空间设置");
   await app.waitFor("first");
   await app.type("id:workspace-question", "用实例解释光的折射");
   await app.press("label:切换对话模型");
   await app.waitFor("label:切换至 OpenAI / 兼容 · second");
-  await app.press("label:下一页对话模型");
-  await app.waitFor("route/last");
-  await app.type("id:quick-model-search", "LAST");
+  expect(app.count("id:quick-model-search")).toBe(0);
+  expect(app.count("label:切换至 OpenAI / 兼容 · fourth")).toBe(0);
+  expect(app.count("label:切换至 OpenAI / 兼容 · fifth")).toBe(0);
+  expect(app.count("label:切换至 OpenAI / 兼容 · vision-image")).toBe(0);
   await app.press("label:切换至 OpenAI / 兼容 · route/last");
   await app.waitFor("id:composer-model");
   expect(app.count("id:quick-model-search")).toBe(0);
@@ -165,9 +183,9 @@ test("saved discovery can be switched from either composer without losing the qu
 
 test("the menu distinguishes identical IDs by service, excludes image profiles and keeps manual aliases", async () => {
   const { app, checks, switches } = await launch(true, [
-    { provider: "openai", model: "tutor", protocol: "responses", catalog: { models: ["tutor", "alias"], truncated: false } },
-    { provider: "glm", model: "tutor", protocol: "chat" },
-    { provider: "images", model: "private-image", catalog: { models: ["picture"], truncated: false } },
+    { provider: "openai", model: "tutor", protocol: "responses", checked_models: ["tutor", "alias", "a", "b"] },
+    { provider: "glm", model: "tutor", protocol: "chat", checked_models: ["tutor", "glm-extra"] },
+    { provider: "images", model: "private-image", checked_models: ["picture"] },
   ]);
   await app.press("label:切换对话模型");
   await app.waitFor("label:切换至 智谱 GLM · tutor");
@@ -177,6 +195,10 @@ test("the menu distinguishes identical IDs by service, excludes image profiles a
   await app.press("label:切换至 OpenAI / 兼容 · tutor");
   expect(switches).toHaveLength(0);
   await app.press("label:切换对话模型");
+  await app.waitFor("label:下一页对话模型");
+  await app.press("label:下一页对话模型");
+  await app.waitFor("label:切换至 智谱 GLM · glm-extra");
+  expect(app.count("picture")).toBe(0);
   await app.type("id:quick-model-search", "智谱");
   await app.waitFor("label:切换至 智谱 GLM · tutor");
   expect(app.count("alias")).toBe(0);
@@ -189,9 +211,71 @@ test("the menu distinguishes identical IDs by service, excludes image profiles a
   expect(checks).toHaveLength(0);
 });
 
+test("legacy lists stay out of the menu until explicitly curated and can be cleared offline", async () => {
+  const { app, checks, saved } = await launch(true, [
+    { provider: "openai", model: "tutor", catalog: { models: ["tutor", "legacy", "hidden"], truncated: false } },
+  ]);
+  await app.press("label:切换对话模型");
+  await app.waitFor("在模型设置里勾选并保存常用模型。");
+  expect(app.count("label:切换至 OpenAI / 兼容 · tutor")).toBe(0);
+  await app.press("模型设置");
+  await app.waitFor("选择常用模型");
+  await app.press("label:展开模型列表");
+  await app.waitFor("已选 0");
+  await app.press("label:勾选模型 legacy");
+  await app.press("保存模型配置");
+  await app.waitFor("已保存 1 个");
+  expect(JSON.parse(saved[0]).checked_models).toEqual(["legacy"]);
+  await app.press("label:展开模型列表");
+  await app.waitFor("已选 1");
+  expect(app.count("label:勾选模型 hidden")).toBe(0);
+  await app.press("label:勾选模型 legacy");
+  await app.press("保存模型配置");
+  await app.waitFor("模型配置已保存，立即生效");
+  expect(JSON.parse(saved[1]).checked_models).toEqual([]);
+  await app.press("label:关闭工作空间设置");
+  await app.press("label:切换对话模型");
+  await app.waitFor("在模型设置里勾选并保存常用模型。");
+  expect(checks).toHaveLength(0);
+});
+
+test("refreshing a large catalog retains only checked IDs and does not mount off-page rows", async () => {
+  const { app, probe, saved } = await launch();
+  probe.models = Array.from({ length: 4096 }, (_, n) => "model-" + n);
+  await app.press("label:工作空间设置");
+  await app.waitFor("获取模型");
+  await app.press("获取模型");
+  await app.waitFor("已获取 4096 个模型");
+  expect(app.count("label:勾选模型 model-5")).toBe(0);
+  await app.press("label:勾选模型 model-1");
+  await app.type("id:ai-model-search", "4095");
+  await app.press("label:勾选模型 model-4095");
+  await app.press("获取模型");
+  await app.waitFor("已选 2");
+  await app.press("label:勾选模型 model-1");
+  expect(app.value("id:ai-model-input")).toBe("model-4095");
+  await app.press("保存模型配置");
+  await app.waitFor("已保存 1 个");
+  expect(JSON.parse(saved[0]).checked_models).toEqual(["model-4095"]);
+});
+
+test("a manual model without discovery is opt-in and editing its ID resets the check", async () => {
+  const { app, saved, checks } = await launch();
+  await app.press("label:工作空间设置");
+  await app.waitFor("label:添加到对话模型菜单");
+  await app.press("label:添加到对话模型菜单");
+  await app.clear("id:ai-model-input");
+  await app.type("id:ai-model-input", "my-alias");
+  await app.press("label:添加到对话模型菜单");
+  await app.press("保存模型配置");
+  await app.waitFor("已保存 1 个");
+  expect(JSON.parse(saved[0]).checked_models).toEqual(["my-alias"]);
+  expect(checks).toHaveLength(0);
+});
+
 test("a failed refresh keeps the saved picker and editing the gateway drops the pending catalog", async () => {
   const { app, probe, saved } = await launch(true, [
-    { provider: "openai", model: "tutor", catalog: { models: ["tutor", "fallback"], truncated: false } },
+    { provider: "openai", model: "tutor", checked_models: ["tutor", "fallback"] },
   ]);
   await app.press("label:工作空间设置");
   await app.waitFor("已保存 2 个");
@@ -200,7 +284,7 @@ test("a failed refresh keeps the saved picker and editing the gateway drops the 
   await app.waitFor("认证失败，请检查 API Key 和访问权限。");
   await app.press("label:展开模型列表");
   await app.waitFor("已保存 2 个模型");
-  await app.press("label:选择模型 fallback");
+  await app.press("label:使用模型 fallback");
   probe.error = "";
   await app.press("获取模型");
   await app.waitFor("已获取 7 个模型");
@@ -209,12 +293,13 @@ test("a failed refresh keeps the saved picker and editing the gateway drops the 
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
   expect(JSON.parse(saved[0]).catalog_id).toBe(undefined);
+  expect(JSON.parse(saved[0]).checked_models).toBe(undefined);
 });
 
 test("a long gateway ID leaves room for send and model switching in the narrow sidebar", async () => {
   const long = "router/" + "long-model-name-".repeat(12);
   const { app, switches } = await launch(true, [
-    { provider: "openai", model: "tutor", protocol: "chat", catalog: { models: ["tutor", long], truncated: false } },
+    { provider: "openai", model: "tutor", protocol: "chat", checked_models: ["tutor", long] },
   ]);
   await app.press("label:侧栏对话");
   await app.waitFor("id:side-question");
@@ -280,7 +365,7 @@ test("image discovery is separate from a confirmed fixed-prompt image test", asy
   await app.type("id:ai-key-input", "image-fixture");
   await app.press("获取模型");
   await app.waitFor("已获取 7 个模型");
-  await app.press("label:选择模型 vision-image");
+  await app.press("label:勾选模型 vision-image");
   await app.press("测试连接");
   await app.waitFor("确认生成测试图");
   await app.press("取消测试");

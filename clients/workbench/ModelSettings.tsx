@@ -1,9 +1,9 @@
 import { batch, cleanup, signal, Text, View } from "nsh";
-import { Input, Toggle, ToggleGroup } from "nsh/base";
+import { Checkbox, Input, Toggle, ToggleGroup } from "nsh/base";
 import { Icon } from "./Art";
 import { ModelPicker } from "./ModelPicker";
 import { providers, protocols } from "./modelProfiles";
-import { Modes, rail, Tool, toolFocus } from "./ReaderControls";
+import { CheckMark, Modes, rail, Tool, toolFocus } from "./ReaderControls";
 import { api, type AiConfig, type ModelCatalog, type ModelProfile, type Protocol, type Provider } from "./sdk";
 import { tokens as t, ui } from "./theme";
 
@@ -106,6 +106,7 @@ export function ModelSettings(p: {
   const active = signal<AiConfig | undefined>(undefined), saving = signal(false), loading = signal(true);
   const checking = signal<Check | "">(""), confirmImage = signal(false), passed = signal("");
   const catalog = signal<ModelCatalog | undefined>(undefined), picking = signal(false), listError = signal("");
+  const checked = signal<string[]>([]), legacy = signal(false);
   const image = () => provider() === "images";
   const disabled = () => saving() || loading();
   const suggested = () => defaultModel(provider(), protocol());
@@ -117,15 +118,17 @@ export function ModelSettings(p: {
     : provider() === "gemini" ? ["gemini", "chat"] : [protocol()];
   let disposed = false, pending: AbortController | undefined;
   cleanup(() => { disposed = true; pending?.abort(); secret.set(""); });
-  function resetCheck(dropCatalog = true) {
+  function resetCheck(dropCatalog = true, keepPicker = false) {
     pending?.abort(); pending = undefined;
     checking.set(""); confirmImage.set(false); passed.set("");
-    notice.set(""); error.set(""); listError.set(""); picking.set(false);
-    if (dropCatalog) catalog.set(undefined);
+    notice.set(""); error.set(""); listError.set("");
+    if (!keepPicker) picking.set(false);
+    if (dropCatalog) { catalog.set(undefined); checked.set([]); legacy.set(false); }
   }
-  function editModel(value: string) {
+  function editModel(value: string, keepPicker = false) {
     batch(() => {
-      resetCheck(false);
+      resetCheck(false, keepPicker);
+      if (!catalog() && model().trim() !== value.trim()) checked.set([]);
       if (protocol() === "gemini" && value !== model()) {
         base.set(base().trim().replace(/\/models\/[^/]+:generateContent\/?$/, ""));
       }
@@ -137,6 +140,23 @@ export function ModelSettings(p: {
       Number(image() && /image|dall-e|flux|绘图/i.test(id));
     catalog.set(list?.models.length ? { ...list, models: [...list.models].sort((a, b) => favored(b) - favored(a)) } : undefined);
   }
+  function restoreChoices(id: Provider) {
+    const profile = active()?.profiles?.find((v) => v.provider === id);
+    const saved = profile?.checked_models ?? [];
+    checked.set(saved);
+    // Old versions persisted the entire response, without any user selection.
+    legacy.set(!saved.length && !!profile?.catalog);
+    displayCatalog(saved.length ? { models: saved, truncated: false } : profile?.catalog);
+  }
+  function toggle(id: string, on: boolean) {
+    if (disabled()) return;
+    const next = on ? [...checked(), id] : checked().filter((v) => v !== id);
+    batch(() => {
+      if (next.length && !next.includes(model().trim())) editModel(next[0], true);
+      checked.set(next);
+      notice.set(""); error.set("");
+    });
+  }
   function select(id: Provider, saved?: ModelProfile) {
     const mode = initial(id, saved);
     batch(() => {
@@ -145,7 +165,7 @@ export function ModelSettings(p: {
       protocol.set(mode);
       base.set(saved?.base_url || "");
       model.set(saved?.model?.trim() || defaultModel(id, mode));
-      displayCatalog(active()?.profiles?.find((v) => v.provider === id)?.catalog);
+      restoreChoices(id);
     });
   }
   function choose(name: string) {
@@ -207,6 +227,13 @@ export function ModelSettings(p: {
           listError.set("服务未返回可选模型，可手动填写模型 ID。");
           return;
         }
+        const available = new Set(result.models);
+        const kept = checked().filter((id) => available.has(id));
+        if (kept.length < checked().length) {
+          listError.set("部分已选模型已不在服务商列表中，请核对后再保存。");
+        }
+        checked.set(kept);
+        legacy.set(false);
         displayCatalog(result);
         picking.set(true);
       } else if (result.ok) {
@@ -225,10 +252,11 @@ export function ModelSettings(p: {
     saving.set(true); p.onBusy(true); resetCheck(false);
     try {
       const status = await api.aiConfig.save({ ...draft(clear), clear_key: clear,
+        ...(!clear && (catalog() || checked().length) ? { checked_models: checked() } : {}),
         catalog_id: clear ? undefined : catalog()?.catalog_id });
       if (disposed) return;
       active.set(status); secret.set("");
-      displayCatalog(status.profiles?.find((v) => v.provider === status.provider)?.catalog);
+      restoreChoices(status.provider);
       notice.set(clear ? "已清除保存的密钥" : image() ? "讲解图配置已保存" : "模型配置已保存，立即生效");
       p.onSave(status);
     } catch (e) {
@@ -291,7 +319,8 @@ export function ModelSettings(p: {
               onPress={() => editModel(suggested())} />
           </If>
           <If when={!!catalog() && !picking()}>
-            <Tool name="展开模型列表" label={(catalog()?.catalog_id ? "已获取 " : "已保存 ") + (catalog()?.models.length ?? 0) + " 个"} icon="chevron-down"
+            <Tool name="展开模型列表" label={legacy() && !checked().length ? "选择常用模型" :
+              (catalog()?.catalog_id || legacy() || checked().length !== catalog()?.models.length ? "已选 " : "已保存 ") + checked().length + " 个"} icon="chevron-down"
               compact disabled={disabled() || !!checking()} onPress={() => picking.set(true)} />
           </If>
           <Tool icon={checking() === "models" ? "x" : "list"} kind="subtle" compact
@@ -304,11 +333,16 @@ export function ModelSettings(p: {
           onChange={(e) => editModel(e.value)}
           placeholder={image() ? "填写图片模型 ID" : "填写 " + providers[provider()] + " 的模型 ID"} />
         <If when={picking() && !!catalog()}>
-          <ModelPicker catalog={catalog()!} selected={model().trim()} image={image()} pick={editModel} close={() => picking.set(false)} />
+          <ModelPicker catalog={catalog()!} current={model().trim()} checked={checked()} image={image()} legacy={legacy()}
+            toggle={toggle} use={(id) => editModel(id, true)} close={() => picking.set(false)} />
         </If>
-        <If when={!!catalog()?.catalog_id}>
-          <Text style={ui.caption}>{image() ? "保存配置后可直接从列表选择讲解图模型。" :
-            "保存配置后，点对话框底部的模型名即可切换。"}</Text>
+        <If when={!image() && !catalog() && !!model().trim()}>
+          <Checkbox checked={checked().includes(model().trim())} disabled={disabled()} accessibilityLabel="添加到对话模型菜单"
+            style={{ ...rail, alignSelf: "flex-start", gap: 7, height: 28, borderRadius: 6, paddingHorizontal: 3 }}
+            focusVisibleStyle={toolFocus()} onChange={(e) => toggle(model().trim(), e.checked)}>
+            <CheckMark on={checked().includes(model().trim())} />
+            <Text style={ui.caption}>添加到对话模型菜单</Text>
+          </Checkbox>
         </If>
         <If when={!!listError()}>
           <Text style={{ ...ui.caption, color: t.dangerText }}>{listError()}</Text>

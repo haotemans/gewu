@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { Icon } from "./Art";
-import { FileBadge } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Doc, ModelSelection } from "./sdk";
@@ -46,9 +46,8 @@ export function WorkspaceComposer(p: {
                 gap: 2, borderRadius: 10, backgroundColor: t.paperSubtle }}>
                 <View accessibilityLabel={"查看资料 · " + doc().title}
                   style={{ ...rail, minWidth: 0, flexShrink: 1, gap: 6, borderRadius: 6 }}
-                  tooltip={hint(doc().title)}>
-                  <FileBadge doc={doc()} small />
-                  <Text style={{ ...ui.caption, color: t.ink, numberOfLines: 1, flexShrink: 1 }}>{doc().title}</Text>
+                  tooltip={hint(documentName(doc()))}>
+                  <Text style={{ ...ui.caption, ...filenameStyle, paddingLeft: 5, color: t.ink, flexShrink: 1 }}>{documentName(doc())}</Text>
                 </View>
                 <Button onPress={() => p.remove(doc().id)} accessibilityLabel={"取消选用 " + doc().title}
                   tooltip={hint("从本次提问移除")} disabled={p.busy}

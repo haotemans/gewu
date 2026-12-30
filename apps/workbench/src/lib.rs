@@ -361,17 +361,44 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
     if !h.contains_key("x-gewu-session") {
         return Err(StatusCode::PRECONDITION_FAILED);
     }
-    if body.len() > 32 * 1024 {
+    if body.len() > 2 * 1024 * 1024 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    static SETTINGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let lock = SETTINGS.lock().await;
     let mut input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let op = input
         .as_object_mut()
         .and_then(|v| v.remove("op"))
         .ok_or(StatusCode::BAD_REQUEST)?;
+    // Only explicit selections may exceed the normal 32 KiB settings limit.
+    let checked = if op == "save" {
+        input
+            .as_object_mut()
+            .and_then(|v| v.remove("checked_models"))
+    } else {
+        None
+    };
+    if body.len() > 32 * 1024
+        && (checked.is_none()
+            || serde_json::to_vec(&input)
+                .map_err(|_| StatusCode::BAD_REQUEST)?
+                .len()
+                > 32 * 1024)
+    {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    static SETTINGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let lock = SETTINGS.lock().await;
     match op.as_str() {
+        Some("choices") => {
+            let status = app
+                .ai_status
+                .read()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(Json(
+                json!({"provider":status.provider,"model":status.model,
+                "profiles":gewu_engine::ai::chat_choices()}),
+            ))
+        }
         Some("get") => {
             let status = gewu_engine::ai::load_ai_config().await;
             if let Ok(mut guard) = app.ai_status.write() {
@@ -422,11 +449,11 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
                     .transpose()
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
                 let update = serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
-                if let Some(id) = ticket {
-                    app.catalogs.save(update, id).await
-                } else {
-                    gewu_engine::ai::save_ai_config(update).await
-                }
+                let checked = checked
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                app.catalogs.save(update, ticket, checked).await
             }
             .map_err(|_| StatusCode::CONFLICT)?;
             if saved.is_image() {
@@ -441,7 +468,11 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
                 app.previews.clear();
                 *guard = saved.clone();
             }
-            configuration_json(saved)
+            if action == "switch" {
+                Ok(Json(json!(saved)))
+            } else {
+                configuration_json(saved)
+            }
         }
         _ => Err(StatusCode::BAD_REQUEST),
     }

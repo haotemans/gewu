@@ -1,7 +1,7 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Icon } from "./Art";
-import { FileBadge } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import { partLabel } from "./passages";
 import { api, SessionChanged, type Doc, type ReadingLink } from "./sdk";
@@ -81,16 +81,13 @@ export function NoteSources(p: {
           const title = () => doc()?.title ?? "来源已移动或归档";
           const detail = () => (ok() ? location(doc()!, row()) : "原始版本不可用") + " · 版本 " + row().rev;
           return (
-            <Button disabled={!ok()} onPress={() => p.open(row().request)} tooltip={hint(title() + " · " + detail())}
+            <Button disabled={!ok()} onPress={() => p.open(row().request)} tooltip={hint((documentName(doc()) || title()) + " · " + detail())}
               accessibilityLabel={"来源 " + (i()+1) + " · " + title() + " · " + detail()}
               style={{ ...rail, gap: 10, borderWidth: 1, borderColor: t.hairline, borderRadius: ui.radius,
                 padding: 11, backgroundColor: t.paper }}
               focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.mistBlueSoft, borderColor: t.mistBlueBorder }}>
-              <If when={!!doc()} else={<Icon name="file-text" color={t.tertiary} size={18} />}>
-                <FileBadge doc={doc()!} />
-              </If>
               <View style={{ flex: 1, gap: 3 }}>
-                <Text style={{ color: t.ink, fontSize: 13.5, fontWeight: 600, numberOfLines: 2 }}>{title()}</Text>
+                <Text style={{ color: t.ink, fontSize: 13.5, fontWeight: 500, ...filenameStyle }}>{documentName(doc()) || title()}</Text>
                 <Text style={{ color: ok() ? t.secondary : t.dangerText, fontSize: 12 }}>{detail()}</Text>
               </View>
               <If when={ok()}><Icon name="corner-up-left" color={t.mistBlueText} size={15} /></If>

@@ -1,19 +1,19 @@
 import { computed, effect, List, type ListRef, platform, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Toggle, ToggleGroup } from "nsh/base";
 import { Icon } from "./Art";
-import { FileBadge, formatOf } from "./LibraryControls";
+import { documentName, filenameStyle, formatOf } from "./LibraryControls";
 import { CheckMark, hint, Tool, toolFocus, rail } from "./ReaderControls";
 import type { Doc } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
 
 const types = ["全部","文档","笔记"];
-const rowSize = platform.idiom === "desktop" ? 44 : 50;
+const rowSize = platform.idiom === "desktop" ? 36 : 48;
 export function visibleSources(docs: Doc[], query: string, category: string) {
   const q = query.trim().toLowerCase();
   return docs.filter((doc) => {
     if (category === "笔记" && doc.kind !== "note") return false;
     if (category === "文档" && doc.kind !== "file") return false;
-    return !q || doc.title.toLowerCase().includes(q) || !!formatOf(doc)?.[1].toLowerCase().includes(q);
+    return !q || documentName(doc).toLowerCase().includes(q) || formatOf(doc).toLowerCase().includes(q);
   });
 }
 
@@ -145,13 +145,13 @@ export function SourceNavigator(p: {
               <View style={{ ...rail, flex: 1, gap: 0, borderRadius: 8,
                 backgroundColor: current() ? t.selected : "transparent" }}
                 hoverStyle={{ backgroundColor: current() ? t.selected : t.hover }}>
-                <Button selected={current()} onPress={() => p.open(doc())} tooltip={hint(doc().title)}
+                <Button selected={current()} onPress={() => p.open(doc())} accessibilityLabel={doc().title} tooltip={hint(documentName(doc()))}
                   focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }}
                   style={{ ...rail, flex: 1, minWidth: 0, paddingLeft: 8, height: rowSize-2, gap: 9, borderRadius: 7 }}>
-                  <FileBadge doc={doc()} small />
-                  <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 17, numberOfLines: 2,
-                    fontWeight: current() ? 650 : 500, color: current() ? t.selectionText : t.ink }}>
-                    {doc().title}
+                  <If when={doc().kind === "book"}><Icon name="notebook-text" size={15} color={t.secondary} /></If>
+                  <Text style={{ ...filenameStyle, flex: 1, fontSize: 13.5, lineHeight: 18,
+                    fontWeight: current() ? 600 : 450, color: current() ? t.selectionText : t.ink }}>
+                    {documentName(doc())}
                   </Text>
                 </Button>
                 <If when={!p.archive} else={

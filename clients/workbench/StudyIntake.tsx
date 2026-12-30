@@ -1,6 +1,6 @@
 import { computed, signal, Scroll, Text, View } from "nsh";
 import { Checkbox, Input } from "nsh/base";
-import { FileBadge } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { CheckMark, Modes, Tool, rail, toolFocus } from "./ReaderControls";
 import type { Doc, StudySelection } from "./sdk";
 import type { Clip } from "./AgentSources";
@@ -43,7 +43,7 @@ export function StudyIntake(p: {
     picked.set(ids);
   }
   const active = () => p.selection?.coverage.map((d) => d.id) ?? [...new Set(p.clips.map((c) => c.doc.id))];
-  const shown = computed(() => docs().filter((d) => d.title.toLocaleLowerCase().includes(filter().trim().toLocaleLowerCase())));
+  const shown = computed(() => docs().filter((d) => documentName(d).toLocaleLowerCase().includes(filter().trim().toLocaleLowerCase())));
   const remaining = computed(() => shown().filter((d) => !picked().includes(d.id)));
   const coverage = () => p.selection?.coverage ?? [];
   function toggle(value: boolean) {
@@ -116,8 +116,7 @@ export function StudyIntake(p: {
                   onChange={(e) => picked.set(e.checked ? [...picked(), d().id] : picked().filter((id) => id !== d().id))}
                 >
                   <CheckMark on={picked().includes(d().id)} />
-                  <FileBadge doc={d()} small />
-                  <Text style={{ color: t.ink, fontSize: 14, flex: 1, numberOfLines: 2 }}>{d().title}</Text>
+                  <Text style={{ color: t.ink, fontSize: 14, flex: 1, ...filenameStyle }}>{documentName(d())}</Text>
                   <If when={picked().includes(d().id)}>
                     <Text style={{ ...small(), ...tabularNums, color: t.mistBlueText }}>{position(d().id)}</Text>
                   </If>
@@ -135,8 +134,7 @@ export function StudyIntake(p: {
               {(d, i) => (
                 <View style={{ ...rail, gap: 6, minHeight: 46, paddingHorizontal: 4, borderBottomWidth: 1, borderColor: t.hairline }}>
                   <Text style={{ ...small(), ...tabularNums, color: t.mistBlueText }}>{position(d().id)}</Text>
-                  <FileBadge doc={d()} small />
-                  <Text style={{ flex: 1, fontSize: 14, color: t.ink, numberOfLines: 2 }}>{d().title}</Text>
+                  <Text style={{ flex: 1, fontSize: 14, color: t.ink, ...filenameStyle }}>{documentName(d())}</Text>
                   <Tool name={"上移 " + d().title} icon="chevron-up" disabled={p.disabled || i() === 0}
                     onPress={() => move(d().id, -1)} />
                   <Tool name={"下移 " + d().title} icon="chevron-down" disabled={p.disabled || i() === chosen().length - 1}
@@ -160,7 +158,7 @@ export function StudyIntake(p: {
           {(c) => (
             <View style={rail}>
               <Text style={{ ...small(), color: t.ink, flex: 1, numberOfLines: 1 }}>
-                {byId().get(c().id)?.title}
+                {documentName(byId().get(c().id))}
               </Text>
               <Text style={{ ...small(), ...tabularNums, color: !c().used ? t.creamText : t.secondary }}>
                 {c().used

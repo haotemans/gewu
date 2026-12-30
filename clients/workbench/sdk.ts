@@ -62,7 +62,8 @@ export type Config = {
 export type Provider = "openai" | "claude" | "gemini" | "grok" | "deepseek" | "qwen" | "kimi" | "glm" | "sensenova" | "images";
 export type Protocol = "chat" | "responses" | "anthropic" | "gemini" | "images";
 export type ModelSelection = { provider: Provider; protocol?: Protocol; model: string; base_url?: string };
-export type ModelProfile = ModelSelection & { catalog?: ModelCatalog };
+export type ModelProfile = ModelSelection & { catalog?: ModelCatalog; checked_models?: string[] };
+export type ModelChoices = Pick<AiConfig, "provider" | "model" | "profiles">;
 type ModelDraft = ModelSelection & { base_url: string; api_key?: string };
 type ModelProbeFailure = { error: string };
 type ModelTest = { ok: true; elapsed_ms: number } | ModelProbeFailure;
@@ -435,6 +436,7 @@ export const api = {
   },
   aiConfig: {
     get: () => post<AiConfig>("ai-config", { op: "get" }),
+    choices: () => post<ModelChoices>("ai-config", { op: "choices" }),
     image: () => post<AiConfig>("ai-config", { op: "image-get" }),
     models: (draft: ModelDraft, signal: AbortSignal) =>
       post<ModelCatalog | ModelProbeFailure>("ai-config", { op: "models", ...draft }, undefined, signal),
@@ -442,7 +444,8 @@ export const api = {
       post<ModelTest>("ai-config", { op: "test", ...draft }, undefined, signal),
     testImage: (draft: ModelDraft, signal: AbortSignal) =>
       post<ModelTest>("ai-config", { op: "test-image", ...draft, allow_cloud: true }, undefined, signal),
-    save: (update: ModelDraft & { clear_key?: boolean; catalog_id?: string }) => post<AiConfig>("ai-config", { op: "save", ...update }),
+    save: (update: ModelDraft & { clear_key?: boolean; catalog_id?: string; checked_models?: string[] }) =>
+      post<AiConfig>("ai-config", { op: "save", ...update }),
     switchModel: ({ provider, model, protocol, base_url }: ModelSelection) =>
       post<AiConfig>("ai-config", { op: "switch", provider, model, protocol, base_url }),
   },

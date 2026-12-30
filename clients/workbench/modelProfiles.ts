@@ -1,4 +1,4 @@
-import type { AiConfig, ModelProfile, ModelSelection, Protocol, Provider } from "./sdk";
+import type { ModelChoices, ModelSelection, Protocol, Provider } from "./sdk";
 
 export const providers: Record<Provider, string> = {
   openai: "OpenAI / 兼容", claude: "Claude", gemini: "Gemini", grok: "Grok",
@@ -12,20 +12,17 @@ export const protocols: Record<Protocol, string> = {
 
 export type ChatOption = ModelSelection & { active: boolean };
 
-// Keep the last choice from each provider on top, even with a very large gateway.
-// Model IDs are unique within a provider only. Match the provider as well as the ID.
-export function chatOptions(status: AiConfig): ChatOption[] {
-  const profiles = (status.profiles ?? []).filter((v) => v.provider !== "images" && v.protocol !== "images")
-    .sort((a, b) => Number(b.provider === status.provider) - Number(a.provider === status.provider));
+// Only explicit choices belong here. Older profiles held an entire unfiltered
+// catalog, and an active model may have been manually entered for testing.
+export function chatOptions(status: ModelChoices): ChatOption[] {
   const result: ChatOption[] = [];
-  function add({ provider, protocol, base_url }: ModelProfile, model: string) {
-    if (model) result.push({ provider, protocol, base_url, model,
-      active: provider === status.provider && model === status.model });
-  }
-  for (const profile of profiles) add(profile, profile.model);
-  for (const profile of profiles) {
-    for (const model of profile.catalog?.models ?? []) {
-      if (model !== profile.model) add(profile, model);
+  for (const { provider, protocol, base_url, checked_models } of status.profiles ?? []) {
+    if (provider === "images" || protocol === "images") continue;
+    for (const model of checked_models ?? []) {
+      const active = provider === status.provider && model === status.model;
+      const option = { provider, protocol, base_url, model, active };
+      if (active) result.unshift(option);
+      else result.push(option);
     }
   }
   return result;

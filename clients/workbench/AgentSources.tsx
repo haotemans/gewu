@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input, Toolbar } from "nsh/base";
-import { FileBadge } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { Icon } from "./Art";
 import { Tool, rail, toolFocus } from "./ReaderControls";
 import { excerptLimit, partLabel } from "./passages";
@@ -63,7 +63,7 @@ export function AgentSources(p: {
   const doc = signal<Doc | undefined>(undefined), parts = signal<Part[]>([]), offset = signal(0);
   const edit = signal<Clip | undefined>(undefined), quote = signal(""), working = signal(false);
   const available = () => p.docs.filter((d) => d.book === p.book && ["file", "note"].includes(d.kind) &&
-    d.title.toLowerCase().includes(filter().trim().toLowerCase()));
+    documentName(d).toLowerCase().includes(filter().trim().toLowerCase()));
   let closed = false;
   cleanup(() => { closed = true; });
   function reset() {
@@ -128,8 +128,7 @@ export function AgentSources(p: {
                 <Button accessibilityLabel={"选择资料 " + d().title} disabled={working()} onPress={() => choose(d(),0)}
                   style={{ ...rail, padding: 7, borderRadius: 7 }} hoverStyle={{ backgroundColor: t.mistBlueSoft }}
                   focusVisibleStyle={toolFocus()}>
-                  <FileBadge doc={d()} small />
-                  <Text style={{ ...title(), flex: 1, numberOfLines: 1 }}>{d().title}</Text>
+                  <Text style={{ ...title(), ...filenameStyle, flex: 1 }}>{documentName(d())}</Text>
                   <Icon name="chevron-right" size={14} />
                 </Button>
               )}
@@ -142,7 +141,7 @@ export function AgentSources(p: {
                 if (edit()) edit.set(undefined); else doc.set(undefined);
                 notice.set("");
               }} />
-              <Text style={{ ...title(), flex: 1, numberOfLines: 1 }}>{doc()?.title}</Text>
+              <Text style={{ ...title(), ...filenameStyle, flex: 1 }}>{documentName(doc())}</Text>
               <If when={!edit() && (offset() > 0 || more())}>
                 <Tool label="前 25 段" disabled={!offset() || working()} onPress={() => choose(doc()!,Math.max(0,offset()-25))} />
                 <Tool label="后 25 段" disabled={!more() || working()}
@@ -181,7 +180,7 @@ export function AgentSources(p: {
               <Text style={{ ...title(), fontSize: 12.5, color: t.mistBlueText }}>{i()+1}</Text>
             </View>
             <View style={{ flex: 1, gap: 3 }}>
-              <Text style={{ ...title(), numberOfLines: 1 }}>{item().doc.title + " · " + item().label}</Text>
+              <Text style={{ ...title(), numberOfLines: 1 }}>{documentName(item().doc) + " · " + item().label}</Text>
               <Text style={{ ...small(), numberOfLines: 2 }}>{item().source.quote}</Text>
             </View>
             <Tool name={"移除选文 " + (i()+1)} icon="x" disabled={p.disabled}

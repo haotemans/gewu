@@ -1,5 +1,5 @@
 //! Model discovery is read-only. The local host retains a few recent results so a
-//! later explicit save needs only a ticket, even for a catalog with thousands of IDs.
+//! later explicit save can validate just the checked IDs against the matching ticket.
 use super::*;
 use gewu_chat::{ModelCatalog, Protocol};
 use std::{

@@ -1,7 +1,7 @@
 import { token, computed, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Icon, OpenBook } from "./Art";
-import { FileBadge, formatOf } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Activity, Doc } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
@@ -67,12 +67,9 @@ export function LibraryHome(p: {
     }
     return progress;
   });
-  const label = (doc: Doc) => {
-    if (doc.kind === "book") {
-      const value = totals().get(doc.id);
-      return value ? "已练习 " + value.done + " / " + value.count : "笔记本";
-    }
-    return (formatOf(doc)?.[1] ?? "文件") + "  ·  版本 " + doc.rev;
+  const bookProgress = (doc: Doc) => {
+    const value = totals().get(doc.id);
+    return value ? "已练习 " + value.done + " / " + value.count : "笔记本";
   };
   const heading = () => p.archive ? "已归档" : p.book?.title ?? "全部笔记本";
   const caption = () => p.docs.length + (p.book ? " 份资料" : " 个笔记本") +
@@ -126,18 +123,18 @@ export function LibraryHome(p: {
           <Each of={p.docs.slice(0,6)} key={(d) => d.id}>
             {(d) => (
               <Button onPress={() => p.open(d())} focusVisibleStyle={toolFocus()}
-                accessibilityLabel={(p.archive ? "恢复 " : "打开 ") + d().title} tooltip={hint(d().title)}
-                style={{ ...rail, gap: 12, paddingHorizontal: 9, borderRadius: ui.radius, minHeight: p.book ? 49 : 63 }}
+                accessibilityLabel={(p.archive ? "恢复 " : "打开 ") + d().title} tooltip={hint(documentName(d()))}
+                style={{ ...rail, gap: 12, paddingHorizontal: 9, borderRadius: ui.radius, minHeight: d().kind === "book" ? 58 : 36 }}
                 hoverStyle={{ backgroundColor: t.paperSubtle }} activeStyle={{ backgroundColor: t.pressed }}>
-                <If when={d().kind === "book"} else={<FileBadge doc={d()} />}>
-                  <Cover id={d().id} />
-                </If>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ ...ui.text, fontWeight: 550, fontSize: 14.5, numberOfLines: 1 }}>{(p.archive ? "恢复  ·  " : p.book ? "阅读  ·  " : "打开  ·  ") + d().title}</Text>
-                  <If when={compact()}><Text style={ui.caption}>{label(d())}</Text></If>
+                <If when={d().kind === "book"}><Cover id={d().id} /></If>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={{ ...ui.text, ...filenameStyle, fontWeight: 500, fontSize: 14 }}>{documentName(d())}</Text>
+                  <If when={compact() && d().kind === "book"}><Text style={ui.caption}>{bookProgress(d())}</Text></If>
                 </View>
-                <If when={!compact()}><Text style={{ ...ui.caption, ...tabularNums }}>{label(d())}</Text></If>
-                <Icon name={p.archive ? "rotate-ccw" : "arrow-up-right"} size={15} color={t.tertiary} />
+                <If when={!compact() && d().kind === "book"}>
+                  <Text style={{ ...ui.caption, ...tabularNums }}>{bookProgress(d())}</Text>
+                </If>
+                <If when={p.archive}><Icon name="rotate-ccw" size={15} color={t.tertiary} /></If>
               </Button>
             )}
           </Each>

@@ -1,7 +1,7 @@
 import { Clipboard, Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Icon } from "./Art";
-import { FileBadge } from "./LibraryControls";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { ReadingText } from "./ReadingText";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Doc } from "./sdk";
@@ -76,8 +76,7 @@ export function ChatTranscript(p: {
                 {(d) => (
                   <Button style={{ ...rail, gap: 8, padding: 6, borderRadius: 8 }} onPress={() => p.open(d())}
                     tooltip={hint(d().title)} hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}>
-                    <FileBadge doc={d()} small />
-                    <Text style={{ ...ui.text, flex: 1, numberOfLines: 2, color: t.mistBlueText }}>{d().title}</Text>
+                    <Text style={{ ...ui.text, ...filenameStyle, flex: 1, color: t.mistBlueText }}>{documentName(d())}</Text>
                     <Icon name="arrow-up-right" color={t.mistBlueText} size={14} />
                   </Button>
                 )}

@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint } from "./sdk";
-import { orderByTitle } from "./SourceNavigator";
+import { orderByTitle, visibleSources } from "./SourceNavigator";
+import { documentName } from "./LibraryControls";
 import { reviewDetails } from "./StudyReview";
 
 const book = { id: "b", book: "b", kind: "book", title: "温习", rev: 1 };
@@ -46,6 +47,19 @@ async function launch(options: { single?: boolean; appearance?: string } = {}) {
   await app.waitFor(docs[0].title);
   return { app, sent, lookups, writes };
 }
+
+test("compact source names retain searchable extensions without changing titles or duplicating suffixes", async () => {
+  const note = docs[0], md = { ...note, title: "复习.MD" }, pdf = { ...note, kind: "file", title: "讲义.pdf" };
+  expect([book, note, md, pdf].map(documentName)).toEqual(["温习", "第 12 章.md", "复习.MD", "讲义.pdf"]);
+  expect(visibleSources([book, note, md, pdf], ".md", "全部")).toEqual([note, md]);
+  expect(visibleSources([book, note, md, pdf], "Markdown", "笔记")).toEqual([note, md]);
+  expect(visibleSources([book, note, md, pdf], ".PDF", "文档")).toEqual([pdf]);
+  const { app } = await launch();
+  await app.waitFor("第 12 章.md");
+  expect(app.texts().includes("MD")).toBe(false);
+  expect(app.texts().some((v) => v.includes("阅读  ·  ") || v.includes("Markdown  ·  版本"))).toBe(false);
+  expect(note.title).toBe("第 12 章");
+});
 
 test("one multiline composer follows the active pane and leaves its draft and selection intact", async () => {
   const { app, sent } = await launch();

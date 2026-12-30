@@ -4,6 +4,7 @@
 use super::*;
 use gewu_chat::{ChatError, ModelCatalog, Protocol, endpoint_for, is_loopback_http};
 use std::{
+    collections::HashSet,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -20,8 +21,12 @@ struct StoredSettings {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
+    // Older builds persisted the entire discovery result. It is offered in
+    // Settings for migration, never interpreted as an explicit menu selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<ModelCatalog>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked_models: Vec<String>,
 }
 
 /// A quick switch can only select from a saved profile. The address and protocol
@@ -159,10 +164,20 @@ fn read_settings(dir: &Path, selected: Option<Vendor>) -> Option<StoredSettings>
 
 /// Metadata only. No credential lookups or plaintext keys in the profile picker.
 pub fn ai_profiles() -> Value {
+    profile_metadata(false)
+}
+
+pub fn chat_choices() -> Value {
+    profile_metadata(true)
+}
+
+fn profile_metadata(menu: bool) -> Value {
     let dir = config_dir();
     let saved = Vendor::ALL
         .into_iter()
+        .filter(|v| !menu || *v != Vendor::Images)
         .filter_map(|v| read_settings(&dir, Some(v)))
+        .filter(|s| !menu || !s.checked_models.is_empty())
         .collect::<Vec<_>>();
     json!(saved)
 }
@@ -388,13 +403,44 @@ pub async fn save_ai_config_at(
     update: AiConfigUpdate,
     use_os_store: bool,
 ) -> Result<AiConfigStatus> {
-    save_profile(dir, update, use_os_store, None).await
+    save_profile(dir, update, use_os_store, None, None).await
 }
 
 impl ModelCatalogs {
-    pub async fn save(&self, update: AiConfigUpdate, ticket: Uuid) -> Result<AiConfigStatus> {
-        save_profile(&config_dir(), update, true, Some((self, ticket))).await
+    pub async fn save(
+        &self,
+        update: AiConfigUpdate,
+        ticket: Option<Uuid>,
+        checked: Option<Vec<String>>,
+    ) -> Result<AiConfigStatus> {
+        save_profile(
+            &config_dir(),
+            update,
+            true,
+            ticket.map(|id| (self, id)),
+            checked,
+        )
+        .await
     }
+}
+
+fn validate_choices(
+    checked: Vec<String>,
+    available: &[String],
+    manual: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut allowed: HashSet<_> = available.iter().map(String::as_str).chain(manual).collect();
+    if checked.len() > 4096
+        || checked.iter().any(|id| {
+            id.trim().is_empty()
+                || id.len() > 256
+                || id.chars().any(char::is_control)
+                || !allowed.remove(id.as_str())
+        })
+    {
+        return Err("invalid model selection".into());
+    }
+    Ok(checked)
 }
 
 async fn save_profile(
@@ -402,6 +448,7 @@ async fn save_profile(
     update: AiConfigUpdate,
     use_os_store: bool,
     discovery: Option<(&ModelCatalogs, Uuid)>,
+    checked: Option<Vec<String>>,
 ) -> Result<AiConfigStatus> {
     let model = update.model.trim().to_owned();
     let base_url = update
@@ -441,7 +488,7 @@ async fn save_profile(
         return Err("切换接口地址时请重新填写密钥或清除已保存的密钥".into());
     }
 
-    let catalog = if let Some((catalogs, id)) = discovery {
+    let checked_models = if let Some((catalogs, id)) = discovery {
         if update.clear_key {
             return Err("cannot use a list while clearing its credential".into());
         }
@@ -452,15 +499,35 @@ async fn save_profile(
         };
         let scope =
             catalog::CatalogScope::new(update.provider, protocol, &endpoint, key.as_deref());
-        Some(catalogs.get(id, &scope)?)
-    } else if changed_gateway
-        || previous_protocol != protocol
-        || update.clear_key
-        || (entered.is_some() && stored_key_at(dir, update.provider).await.as_deref() != entered)
-    {
-        None
+        let list = catalogs.get(id, &scope)?;
+        validate_choices(
+            checked.ok_or("select models before saving")?,
+            &list.models,
+            None,
+        )?
+    } else if update.clear_key {
+        Vec::new()
     } else {
-        previous.and_then(|s| s.catalog)
+        let same_profile = !changed_gateway
+            && previous_protocol == protocol
+            && (entered.is_none()
+                || stored_key_at(dir, update.provider).await.as_deref() == entered);
+        let prior = previous.as_ref().filter(|_| same_profile);
+        if let Some(checked) = checked {
+            // A saved list can be pruned offline. A manually entered model can
+            // also be explicitly included when a service has no /models route.
+            let available = prior
+                .map(|s| {
+                    s.catalog
+                        .as_ref()
+                        .map_or(&s.checked_models, |c| &c.models)
+                        .as_slice()
+                })
+                .unwrap_or_default();
+            validate_choices(checked, available, Some(&model))?
+        } else {
+            prior.map(|s| s.checked_models.clone()).unwrap_or_default()
+        }
     };
     if update.clear_key {
         #[cfg(windows)]
@@ -498,7 +565,8 @@ async fn save_profile(
         protocol: Some(protocol),
         model,
         base_url,
-        catalog,
+        catalog: None,
+        checked_models,
     };
     persist_profile(dir, settings).await
 }
@@ -520,8 +588,9 @@ async fn persist_profile(dir: &Path, mut settings: StoredSettings) -> Result<AiC
         false,
     )?;
     if settings.provider != Vendor::Images {
-        // Keep frequent active-model reads small. The catalog lives only in the profile.
+        // Keep frequent active-model reads small. Choices live only in the profile.
         settings.catalog = None;
+        settings.checked_models.clear();
         write_atomic(
             &dir.join(SETTINGS_FILE),
             &serde_json::to_vec_pretty(&settings)?,
@@ -538,6 +607,7 @@ pub async fn switch_ai_model(choice: ModelSelection) -> Result<AiConfigStatus> {
         .protocol
         .unwrap_or_else(|| saved.provider.default_protocol());
     if saved.provider == Vendor::Images
+        || !saved.checked_models.contains(&choice.model)
         || choice.protocol != saved.protocol
         || choice.base_url != saved.base_url
         || choice.model.trim().is_empty()
@@ -547,17 +617,6 @@ pub async fn switch_ai_model(choice: ModelSelection) -> Result<AiConfigStatus> {
         return Err("invalid model selection".into());
     }
     if saved.model != choice.model {
-        let catalog = saved.catalog.as_mut().ok_or("no saved models")?;
-        if !catalog.models.contains(&choice.model) {
-            return Err("model not in saved list".into());
-        }
-        // A working manually entered alias may not appear in GET /models.
-        if !saved.model.is_empty()
-            && !catalog.models.contains(&saved.model)
-            && catalog.models.len() <= 4096
-        {
-            catalog.models.push(saved.model);
-        }
         saved.model = choice.model;
         if protocol == Protocol::Gemini {
             saved.base_url = saved

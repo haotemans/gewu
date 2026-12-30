@@ -1,37 +1,26 @@
-import { token, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { hint, toolFocus, rail } from "./ReaderControls";
 import type { Activity, Doc } from "./sdk";
 import { tokens as t, ui, tabularNums } from "./theme";
 
-// The same file keeps the same visual identity when filtering or reordering.
-const formats = {
-  docx: ["W", "Word", "word-text", "word-tile"],
-  pptx: ["P", "PowerPoint", "slide-text", "slide-tile"],
-  xlsx: ["X", "Excel", "sheet-text", "sheet-tile"],
-  pdf: ["PDF", "PDF", "pdf-text", "pdf-tile"],
-  md: ["MD", "Markdown", "note-text", "note-tile"],
-} as const;
-
-export function formatOf(doc?: Doc) {
-  if (!doc || doc.kind === "book") return;
-  const ext = doc.kind === "note" ? "md" : doc.title.split(".").pop()?.toLowerCase() ?? "";
-  return Object.prototype.hasOwnProperty.call(formats,ext) ? formats[ext as keyof typeof formats] : undefined;
+// Display only. Keep the original title for edits, references and storage.
+export function documentName(doc?: Doc) {
+  if (!doc) return "";
+  return doc.kind === "note" && !/\.(md|markdown)$/i.test(doc.title) ? doc.title + ".md" : doc.title;
 }
 
-export function FileBadge(p: { doc: Doc; small?: boolean }) {
-  const type = () => formatOf(p.doc);
-  const size = () => p.small ? 25 : 30;
-  return (
-    <View style={{ width: size(), height: size(), borderRadius: 7, alignItems: "center", justifyContent: "center",
-      backgroundColor: type() ? token(type()![3]) : t.mistBlueSoft }}>
-      <If when={!!type()} else={<Icon name={p.doc.kind === "book" ? "notebook-text" : "file-text"} size={16} color={t.mistBlueText} />}>
-        <Text style={{ fontSize: type()?.[0].length === 3 ? 9.5 : type()?.[0].length === 2 ? 11.5 : 15,
-          fontWeight: 750, color: token(type()![2]) }}>{type()?.[0]}</Text>
-      </If>
-    </View>
-  );
+export const filenameStyle = { minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis-middle" } as const;
+
+const formats = { docx: "Word", pptx: "PowerPoint", xlsx: "Excel", pdf: "PDF", md: "Markdown" } as const;
+
+// Keep full format names searchable without displaying a second label.
+export function formatOf(doc: Doc) {
+  if (doc.kind === "note") return formats.md;
+  if (doc.kind !== "file") return "";
+  const ext = doc.title.split(".").pop()?.toLowerCase() ?? "";
+  return Object.prototype.hasOwnProperty.call(formats, ext) ? formats[ext as keyof typeof formats] : "";
 }
 
 export function StudioTabs(p: { current: "chat" | "studio"; pending: number; set: (value: "chat" | "studio") => void }) {

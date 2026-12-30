@@ -21,7 +21,7 @@ import { pdfView, PdfMode, PdfFontSize } from "./PdfText";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { createVisualLab, StudioVisualLab, VisualDialog, defaultVisualExperiments } from "./StudioVisuals";
 import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePanelGroup, ResizablePanel } from "nsh/base";
-import { ActivityRow, FileBadge, StudioTabs, StudioTool, formatOf } from "./LibraryControls";
+import { ActivityRow, documentName, filenameStyle, StudioTabs, StudioTool } from "./LibraryControls";
 import { Meter, Tool, hint, rail, toolFocus } from "./ReaderControls";
 import { ReaderAgent } from "./ReaderAgent";
 import { passages as agentPassages, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
@@ -1423,21 +1423,20 @@ function App() {
         <View
           role="button"
           accessibilityLabel={"切换：" + props.doc.title}
-          tooltip={tip(props.doc.title)}
+          tooltip={tip(documentName(props.doc))}
           style={{ ...chip, height: 32, paddingHorizontal: 10 }}
           onPress={() => switchTab(props.doc)}
         >
-          <Icon name="file-text" size={14} color={active() ? tokens.mistBlueText : tokens.secondary} />
           <Text
             style={{
-              numberOfLines: 1,
+              ...filenameStyle,
               maxWidth: 142,
               fontSize: 13,
               fontWeight: active() ? 600 : 500,
               color: active() ? tokens.mistBlueText : tokens.ink,
             }}
           >
-            {props.doc.title}
+            {documentName(props.doc)}
           </Text>
         </View>
         <View
@@ -3119,19 +3118,17 @@ function App() {
           <If when={!solo() && !practicing() && !paperGuide()}>
             <View style={{ ...ui.pane, flex: 1, minWidth: 0 }}>
               <View style={{ ...ui.panelHeader, paddingHorizontal: width() < 530 ? 10 : 15, gap: width() < 530 ? 3 : 8 }}>
-                <If when={mode() === "阅读" && !!note() && !reviewingReader()} else={
+                <If when={mode() !== "阅读" || !note() || reviewingReader()}>
                   <Icon name={showHome() ? "library" : mode() === "工作空间设置" ? "settings" : "message-square"}
                     color={tokens.mistBlueText} size={19} />
-                }>
-                  <FileBadge doc={note()!} small />
                 </If>
                 <If when={documentHeading()} else={
                   <Text role="header" style={{ ...title(), flex: 1, numberOfLines: 1 }}>
                     {reviewingReader() ? "审阅稿" : paired() ? "笔记" : paneTitle()}
                   </Text>
                 }>
-                  <Text role="header" tooltip={hint(note()?.title ?? "")}
-                    style={{ ...title(), flex: 1, numberOfLines: 1, fontSize: 16 }}>{note()?.title}</Text>
+                  <Text role="header" tooltip={hint(documentName(note()))}
+                    style={{ ...title(), ...filenameStyle, flex: 1, fontSize: 16 }}>{documentName(note())}</Text>
                   <If when={headerActions()}><ReadingActions /></If>
                 </If>
                 <If when={mode() === "阅读" && !paired() && !activeGuide() && !reviewingReader() && !historyOpen() && width() >= 760}>
@@ -3391,10 +3388,10 @@ function App() {
                   <If when={!documentHeading()} else={<If when={!headerActions()}><ReadingActions /></If>}>
                     <View style={{ ...row, flexDirection: stackReadingActions() ? "column" : "row",
                       alignItems: stackReadingActions() ? "stretch" : "center", gap: 7 }}>
-                      <Text role="header" testID="reader-title" tooltip={hint(note()?.title ?? "")}
-                        style={{ ...title(), flex: stackReadingActions() ? undefined : 1, minWidth: 100, numberOfLines: 2,
+                      <Text role="header" testID="reader-title" tooltip={hint(documentName(note()))}
+                        style={{ ...title(), ...filenameStyle, flex: stackReadingActions() ? undefined : 1, minWidth: 100,
                           fontSize: headingSize(), lineHeight: headingSize() + 8 }}>
-                        {note()?.title}
+                        {documentName(note())}
                       </Text>
                       <ReadingActions />
                     </View>
@@ -3501,7 +3498,7 @@ function App() {
                         </If>
                         <View style={{ ...rail, flexWrap: "wrap" }}>
                           <Text style={{ ...small(), flex: 1, numberOfLines: 1 }}>
-                            {(note()?.kind === "file" && formatOf(note()) ? formatOf(note())![1] + "   /   " : "") + "版本 " + note()?.rev}
+                            {"版本 " + note()?.rev}
                           </Text>
                           <If when={scope() === note()?.book && !activeGuide()}>
                             <If when={books().length > 1}>

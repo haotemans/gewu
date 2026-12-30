@@ -1,7 +1,7 @@
 import { computed, keymap, reduceMotion, signal, Text, View } from "nsh";
 import { Button, Command, type CommandItem, Dialog, Popover, Toggle } from "nsh/base";
 import { Icon } from "./Art";
-import { FileBadge, formatOf } from "./LibraryControls";
+import { documentName, filenameStyle, formatOf } from "./LibraryControls";
 import { hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Doc, Progress } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
@@ -106,8 +106,8 @@ export function WorkspaceSearch(p: {
     for (const d of [...p.docs, ...p.threads]) {
       const id = "doc/" + d.id;
       const group = d.kind === "book" ? "笔记本" : d.kind === "chat" ? "对话与伴读" : "资料与笔记";
-      const keywords = [formatOf(d)?.[1] ?? "", group, d.kind === "note" ? "笔记" : ""];
-      index.set(id, { doc: d, item: { id, group, label: d.title, keywords } });
+      const keywords = [formatOf(d), group, d.kind === "note" ? "笔记" : ""];
+      index.set(id, { doc: d, item: { id, group, label: documentName(d), keywords } });
     }
     return index;
   });
@@ -171,14 +171,11 @@ export function WorkspaceSearch(p: {
             const obj = entries().get(entry.id);
             return (
               <View style={{ ...rail, flex: 1, gap: 10 }}>
-                <If when={!!obj?.doc && obj.doc.kind !== "chat"} else={
-                  <View style={{ width: 25, alignItems: "center" }}>
-                    <Icon name={obj?.icon ?? (entry.id === "lookup" ? "search" : "message-square")} size={16} color={t.secondary} />
-                  </View>
-                }>
-                  <FileBadge doc={obj!.doc!} small />
+                <If when={!obj?.doc || obj.doc.kind === "chat" || obj.doc.kind === "book"}>
+                  <Icon name={obj?.icon ?? (entry.id === "lookup" ? "search" : obj?.doc?.kind === "book" ? "notebook-text" : "message-square")}
+                    size={16} color={t.secondary} />
                 </If>
-                <Text style={{ ...ui.text, flex: 1, numberOfLines: 1 }}>{entry.label}</Text>
+                <Text style={{ ...ui.text, ...filenameStyle, flex: 1 }}>{entry.label}</Text>
                 <If when={!!entry.shortcutLabel}><KeyCap text={entry.shortcutLabel!} /></If>
               </View>
             );
