@@ -99,6 +99,7 @@ function Timeline(p: { run?: AgentStatus }) {
 
 export function ReaderAgent(p: {
   seed: AgentSeed; visible: boolean; docs: Doc[]; model: string | null; configure?: (draft: AgentSeed) => void; close: () => void;
+  returnToNote?: () => void; detachNote: () => void;
   returnToReader?: () => void; capture: () => Promise<Clip>; publish: boolean; onOpen: (receipt: ResearchReceipt) => Promise<void>;
   onLocate: (clip: Clip) => void; write: (clip: Clip, answer: AgentReference) => void;
   refresh: () => Promise<void>; offline: () => void;
@@ -153,6 +154,7 @@ export function ReaderAgent(p: {
   }
   cleanup(() => { closed = true; stopPolling(); });
   function reset() {
+    p.detachNote();
     stopPolling();
     run.set(undefined);
     startedHere.set(false);
@@ -421,6 +423,18 @@ export function ReaderAgent(p: {
           <Tool icon="x" name="关闭 Agent" disabled={pending()} onPress={p.close} />
         </Toolbar>
       </View>
+      <If when={!!pack() && !!p.seed.origin}>
+        <View style={{ ...rail, gap: 9, paddingHorizontal: 15, paddingVertical: 8, backgroundColor: t.mistBlueSoft }}>
+          <Icon name="notebook-text" color={t.mistBlueText} size={15} />
+          <Text style={{ ...small(), color: t.mistBlueText, flex: 1 }}>
+            勾选和答题只更新学习包，已保存的笔记不变。
+          </Text>
+          <If when={!!p.returnToNote}>
+            <Tool compact label="回看笔记" testID="study-origin" icon="arrow-left" disabled={pending()}
+              tip={p.seed.origin?.note.title} onPress={() => p.returnToNote?.()} />
+          </If>
+        </View>
+      </If>
       <Scroll ref={scroll} style={{ flex: 1 }}>
         <View style={{ padding: 18, gap: 16 }}>
           <If when={preparing()}>

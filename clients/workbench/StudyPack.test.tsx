@@ -53,7 +53,7 @@ function sample(): StudyPack {
   };
 }
 
-async function launch(online = true, windows = false, missing = false, requested?: number) {
+async function launch(online = true, windows = false, missing = false, requested?: number, initial?: "saved" | "unknown") {
   let correction: string | undefined;
   const pack = sample();
   // A storage snapshot is ordered by id, independently of the visible titles.
@@ -66,7 +66,13 @@ async function launch(online = true, windows = false, missing = false, requested
     starts: string[] = [],
     notes: string[] = [];
   const add = () => entries.push({ ...book, id: pack.id, kind: "chat", title: "学习包 · " + pack.title, study_pack: true });
+  const savedText = "[打开交互学习包](#gewu-study-" + link + ")\n\n[返回原文](#gewu-reading-" + link + "-2)";
   let lastNote = "";
+  if (initial) {
+    entries.push(saved);
+    add();
+    lastNote = "我的复习记录\n\n" + savedText;
+  }
   let failReview = false;
   const app = await open("./App.tsx", {
     width: 1400,
@@ -121,9 +127,10 @@ async function launch(online = true, windows = false, missing = false, requested
             return { body: pack };
           case "reading_note_preview":
             notes.push(body!);
-            lastNote = "[打开交互学习包](#gewu-study-" + link + ")\n\n[返回原文](#gewu-reading-" + link + "-2)";
+            lastNote = savedText;
             return { body: { title: saved.title, markdown: lastNote, approval_digest: "shown" } };
           case "reading_note_links":
+            if (initial === "unknown") return { body: [] };
             return { body: [{ id: file.id, rev: 1, part: 1, request: link + "-2", pack: pack.id }] };
           case "reading_note_pack":
             return { body: { id: pack.id } };
@@ -243,7 +250,7 @@ async function launch(online = true, windows = false, missing = false, requested
     },
   });
   await app.waitFor("id:studio-generate");
-  return { app, pack, previews, starts, commands, requests, notes, rejectReview: () => { failReview = true; } };
+  return { app, pack, previews, starts, commands, requests, notes, saved, rejectReview: () => { failReview = true; } };
 }
 
 test("the Studio shelf starts a scoped model review and opens a live multi-source result", async () => {
@@ -1101,4 +1108,108 @@ test("checklist evidence tracks the revised point and its restored source", asyn
   await app.press("预览笔记");
   await app.waitFor("确认保存笔记");
   expect(JSON.parse(notes[0]).plan.pack.task_revisions === undefined).toBe(true);
+});
+
+test("a saved study note stays readable beside its live exercise, including on a source round-trip", async () => {
+  const { app, requests, starts, commands, pack } = await launch(false, true, false, undefined, "saved");
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  expect(app.count("id:note-editor")).toBe(0);
+  expect(requests.filter((s) => JSON.parse(s).op === "reading_note_links")).toHaveLength(1);
+  await app.press("打开学习包");
+  await app.waitFor("id:study-chart");
+  await app.waitFor("勾选和答题只更新学习包，已保存的笔记不变。");
+  expect(app.count("打开学习包")).toBe(1);
+  expect(app.count("id:study-origin")).toBe(0);
+  await app.press("id:pack-list");
+  await app.press("id:pack-check-1");
+  await app.waitFor("1 / 2 已完成");
+  expect(pack.checked).toEqual([1]);
+  await app.press("id:pack-map");
+  await app.press("id:study-node-1");
+  await app.press("label:定位来源 2");
+  await app.waitFor("label:选择第 2 段");
+  await app.press("id:study-origin");
+  await app.waitFor("打开学习包");
+  expect(app.count("id:study-origin")).toBe(0);
+  expect(app.count("乙组样本更大。")).toBe(1);
+  expect(app.count("id:note-editor")).toBe(0);
+  await app.press("编辑");
+  await app.waitFor("id:note-editor");
+  expect(app.value("id:note-editor")?.startsWith("我的复习记录")).toBe(true);
+  expect(commands.map((s) => JSON.parse(s).command.op)).toEqual(["set_study_checks"]);
+  expect(starts).toHaveLength(0);
+});
+
+test("narrow note and quiz navigation keeps the unsent choice, without another model call or a grade", async () => {
+  const { app, requests, starts, commands } = await launch(false, false, false, undefined, "saved");
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  await app.setViewport(392, 750);
+  await app.press("打开学习包");
+  await app.waitFor("id:pack-quiz");
+  await app.press("id:pack-quiz");
+  await app.press("下一题");
+  await app.waitFor("id:pack-choice-0");
+  await app.press("id:pack-choice-0");
+  expect(app.enabled("提交答案")).toBe(true);
+  await app.press("id:study-origin");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("提交答案");
+  expect(app.enabled("提交答案")).toBe(true);
+  expect(requests.filter((s) => JSON.parse(s).op === "study_pack")).toHaveLength(1);
+  expect(starts).toHaveLength(0);
+  expect(commands).toHaveLength(0);
+});
+
+test("a typed study URL without a matching receipt stays in the Markdown editor", async () => {
+  const { app, starts, requests } = await launch(false, false, false, undefined, "unknown");
+  await app.press("复习笔记");
+  await app.waitFor("id:note-editor");
+  expect(app.count("打开学习包")).toBe(0);
+  expect(app.value("id:note-editor")?.includes("#gewu-study-")).toBe(true);
+  expect(requests.some((s) => JSON.parse(s).op === "study_pack")).toBe(false);
+  expect(starts).toHaveLength(0);
+});
+
+test("a newer version cannot silently replace the note during a source lookup", async () => {
+  const { app, starts, saved } = await launch(false, false, false, undefined, "saved");
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:pack-map");
+  await app.press("id:pack-map");
+  await app.press("id:study-node-1");
+  await app.press("label:定位来源 2");
+  await app.waitFor("label:选择第 2 段");
+  saved.rev++;
+  await app.press("id:study-origin");
+  await app.waitFor("Error: 已保存笔记已更新、移动或归档，请从资料列表打开当前版本。");
+  expect(app.count("label:选择第 2 段")).toBe(1);
+  expect(app.count("id:study-origin")).toBe(1);
+  expect(starts).toHaveLength(0);
+});
+
+
+test("new task setup leaves the paired exercise without uploading the learner's own note", async () => {
+  const { app, pack, requests, previews, starts } = await launch(true, false, false, undefined, "saved");
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:study-chart");
+  await app.press("再次生成");
+  await app.waitFor("id:agent-question");
+  expect(app.value("id:agent-question")).toBe(pack.prompt);
+  expect(app.count("勾选和答题只更新学习包，已保存的笔记不变。")).toBe(0);
+  await app.press("预览 Agent 任务");
+  await app.waitFor("确认调用 Agent");
+  expect(JSON.parse(previews[0]).context.sources).toEqual(sources);
+  expect(previews[0].includes("我的复习记录")).toBe(false);
+  await app.press("label:关闭 Agent");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:study-chart");
+  expect(requests.filter((s) => JSON.parse(s).op === "reading_note_pack")).toHaveLength(2);
+  expect(starts).toHaveLength(0);
 });

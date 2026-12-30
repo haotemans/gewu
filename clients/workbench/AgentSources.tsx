@@ -12,6 +12,7 @@ export type Clip = { doc: Doc; label: string; source: ReadingSource; selected?: 
 export type AgentSeed = {
   key: string; doc: Doc; clips: Clip[]; goal: string; diagram?: boolean; warning?: string;
   study?: boolean; pack?: StudyPack; selection?: StudySelection;
+  origin?: { note: Doc; request: string };
 };
 
 // Preserve the server's source numbering. A display label never changes

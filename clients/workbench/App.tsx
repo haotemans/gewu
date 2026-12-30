@@ -970,7 +970,7 @@ function App() {
     let openedNote = false;
     if (memo) {
       try {
-        openedNote = await read(memo, undefined, false, undefined, undefined, intent);
+        openedNote = await read(memo, undefined, "study", undefined, undefined, intent);
       } catch {
         // The document may have moved since the snapshot.
       }
@@ -1269,8 +1269,15 @@ function App() {
     if (saved && note() && scope()) {
       if (!leave()) return;
       void safe(async () => {
-        const pack = await api.readingNotePack(scope()!,note()!.id,saved);
-        await reopenPack(pack.id);
+        const current = note()!;
+        const origin = agent()?.origin;
+        if (origin?.request === saved && origin.note.id === current.id && origin.note.rev === current.rev) {
+          guidePaused.set(false);
+          return;
+        }
+        const pack = await api.readingNotePack(scope()!,current.id,saved);
+        if (note() === current && current.book === scope())
+          await reopenPack(pack.id, { note: current, request: saved });
       });
       return;
     }
@@ -1285,7 +1292,10 @@ function App() {
           await revealPaperQuote(d, pin.part, pin.quote);
           return;
         }
-        if (!await openPart(d, pin.part)) return;
+        const origin = agent()?.origin?.note;
+        const keep = !!origin && origin.id === note()?.id && origin.rev === note()?.rev;
+        if (!await openPart(d, pin.part, keep)) return;
+        if (keep && guideSolo()) guidePaused.set(true);
         revealContent();
         highlightPart(pin.quote);
       });
@@ -1295,7 +1305,7 @@ function App() {
     if (c) jump(c);
     else error.set("此链接未在工作台中打开");
   }
-  async function read(d: Doc & { exactRevision?: boolean; initialPart?: number; keepAgent?: boolean }, loc?: Location, render = false, beside?: Doc,
+  async function read(d: Doc & { exactRevision?: boolean; initialPart?: number; keepAgent?: boolean }, loc?: Location, render: boolean | "study" = false, beside?: Doc,
     restore?: SavedPdf, intent = ++readingIntent) {
     const sourceBook = scope(), start = restore?.page;
     // The reviewed head is the last read before opening it. An unrelated
@@ -1312,6 +1322,9 @@ function App() {
     }
     if (v.archived || v.book !== d.book) throw Error("资料已移动或归档");
     let text = v.content.text;
+    const opened = { ...v, kind: v.content.kind };
+    const preview = render === true || (render === "study" && !beside && !archived() &&
+      opened.kind === "note" && opened.book === sourceBook && await noteLinks.prepare(opened, text ?? ""));
     let parts: Part[] = [];
     const citations = reviewedLinks ?? await reader.links(d.id);
     let pdf: Page | undefined, pdfFailure: string | undefined;
@@ -1378,12 +1391,12 @@ function App() {
       printMode.set(false);
       fileParts.set(parts);
       fileIndex.set(partIndex);
-      note.set({ ...v, kind: v.content.kind });
+      note.set(opened);
       if (d.keepAgent && agent()) agent.set({ ...agent()!, doc: note()! });
       body.set(text ?? "");
       focusLink.set("");
       links.set(citations);
-      rendered.set(render);
+      rendered.set(preview);
       pinned.set(beside);
     });
     if (v.content.kind === "note" && v.book === scope() && !tabs().includes(d.id)) {
@@ -1399,7 +1412,7 @@ function App() {
     range.set([]);
     page.set(pdf);
     locateCitation(loc, pdf);
-    if (pdf || render) {
+    if (pdf || preview) {
       studio.set("文档引用");
       if (!narrow()) showR.set(true);
     } else if (studio() === "文档引用") studio.set("");
@@ -1411,7 +1424,7 @@ function App() {
   function switchTab(d: Doc) {
     if (!leave() || d.id === note()?.id) return;
     safe(async () => {
-      await read(d, undefined, false, paired() ? pinned() : undefined);
+      await read(d, undefined, "study", paired() ? pinned() : undefined);
       rememberReader();
     });
   }
@@ -1440,7 +1453,7 @@ function App() {
       const next = open[index + 1] ?? open[index - 1];
       if (!next) return;
       safe(async () => {
-        await read(next, undefined, false, paired() ? pinned() : undefined);
+        await read(next, undefined, "study", paired() ? pinned() : undefined);
         tabs.set(remaining);
         rememberReader();
       });
@@ -1514,7 +1527,7 @@ function App() {
     if (!leave()) return;
     if (d.kind === "book") change(d);
     else safe(async () => {
-      await read(d);
+      await read(d, undefined, "study");
       rememberReader();
     });
   }
@@ -2304,18 +2317,49 @@ function App() {
     });
     if (config().ai_config) void loadAiSettings();
   }
-  async function reopenPack(id: string) {
+  async function reopenPack(id: string, origin?: AgentSeed["origin"]) {
     const book = scope();
     if (!book || archived()) return;
     const value = await api.study.get(book,id);
+    if (value.id !== id || value.book !== book) throw Error("学习包与当前笔记本不匹配。");
     const clips = await sourceClips(docs(),value.sources);
+    if (scope() !== book || sessionInvalid() || archived()) return;
+    if (origin) {
+      if (origin.note !== note() || origin.note.book !== book || !availableReader() || dirty()) return;
+      // Keep the saved snapshot in the reader. Only a deliberate source
+      // jump replaces it, without remounting the exercise or grading a draft.
+      clearTextSelection();
+      batch(() => {
+        guide.set(undefined);
+        rendered.set(true);
+        agent.set({ key: crypto.randomUUID(), doc: origin.note, origin, clips, goal: value.prompt ?? "", study: true, pack: value });
+        guidePaused.set(false);
+      });
+      return;
+    }
     const first = clips[value.points[0].source-1];
-    if (!first || scope()!==book || !await openPart(first.doc,first.source.part))
+    if (!first || !await openPart(first.doc,first.source.part))
       throw Error("请检查学习包的原文是否仍在本册。");
     revealContent();
     highlightPart(value.points[0].quote);
     agent.set({key:crypto.randomUUID(),doc:first.doc,clips,goal:value.prompt ?? "",study:true,pack:value});
     guidePaused.set(false);
+  }
+  function detachStudyNote(key: string) {
+    const current = agent();
+    if (current?.origin && current.key === key) agent.set({ ...current, origin: undefined });
+  }
+  function returnToStudyNote() {
+    const current = agent(), saved = current?.origin?.note;
+    if (!current || !saved || !leave() || scope() !== saved.book) return;
+    void safe(async () => {
+      if (saved.id !== note()?.id || saved.rev !== note()?.rev) {
+        if (!await read({ ...saved, exactRevision: true, keepAgent: true }, undefined, true)) return;
+        rememberReader();
+      }
+      if (guideSolo()) guidePaused.set(true);
+      revealContent();
+    });
   }
   function writePack(pack: StudyPack, studyLabels: string[], metric?: string) {
     const current=agent();
@@ -2462,8 +2506,8 @@ function App() {
       await prepareGuide(note()!, goal);
     });
   }
-  async function openPart(doc: Doc, part: number) {
-    if (!await read({ ...doc, exactRevision: true, initialPart: part })) return false;
+  async function openPart(doc: Doc, part: number, keepAgent = false) {
+    if (!await read({ ...doc, exactRevision: true, initialPart: part, keepAgent })) return false;
     rememberReader();
     return true;
   }
@@ -2566,7 +2610,8 @@ function App() {
         <Toolbar accessibilityLabel="阅读工具" style={{ ...rail, flexWrap: "wrap" }}>
           <Each of={savedPacks()} key={(s) => s.id}>
             {(s) => <Tool label={savedPacks().length>1?s().title?.slice(0,13):"打开学习包"} name={"打开交互学习包 "+(s().title??"")}
-              tip={s().title} icon="network" kind="subtle" onPress={() => followLink("#gewu-study-"+s().request)} />}
+              tip={s().title} icon="network" kind="subtle" selected={agent()?.origin?.request === s().request && !guidePaused()}
+              onPress={() => followLink("#gewu-study-"+s().request)} />}
           </Each>
           <Tool icon="square-pen" label="写笔记" name="边读边写" tip={"边读边写 · " + keymap.label("alt+n")} onPress={() => writeBeside()} />
           <Tool icon="sparkles" label={guidePaused() && guide() ? "返回伴读" : guide() ? "重新选文" : "交互伴读"}
@@ -3605,6 +3650,8 @@ function App() {
                 <ReaderAgent seed={a()} docs={displayDocs()} model={config().model} close={closeGuide} refresh={refresh}
                   visible={!writing() && !guidePaused() && !palette() && !visualLab.expanded()}
                   returnToReader={guideSolo() && !paired() ? () => guidePaused.set(true) : undefined}
+                  returnToNote={a().origin && (guideSolo() || a().doc.id !== a().origin!.note.id) ? returnToStudyNote : undefined}
+                  detachNote={() => detachStudyNote(a().key)}
                   configure={config().ai_config ? configureModel : undefined} offline={() => beginGuide()}
                   capture={() => captureSource(a().doc)} publish={canReviewResearch()} onOpen={openAgentNote}
                   onLocate={locateAgentSource} write={writeFromAgent} drafts={drafts()} savePack={writePack} />

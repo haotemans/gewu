@@ -4,7 +4,7 @@ import { Icon } from "./Art";
 import { FileBadge } from "./LibraryControls";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import { partLabel } from "./passages";
-import { api, type Doc, type ReadingLink } from "./sdk";
+import { api, SessionChanged, type Doc, type ReadingLink } from "./sdk";
 import { tokens as t, ui } from "./theme";
 
 // Never infer provenance from a Markdown fragment. The host matches the
@@ -12,12 +12,35 @@ import { tokens as t, ui } from "./theme";
 export function noteSources(current: () => Doc | undefined) {
   const rows = signal<ReadingLink[]>([]), status = signal<"loading" | "failed" | "ready">("ready");
   let generation = 0;
+  // Confirm the link before the first paint so a late lookup cannot replace
+  // an active Markdown editor. Consume this lookup only for this exact open.
+  const prepared = new WeakMap<Doc, ReadingLink[]>();
+  async function prepare(d: Doc, text: string) {
+    if (!text.includes("](#gewu-study-") || !text.includes("](#gewu-reading-")) return false;
+    try {
+      const links = await api.readingNoteLinks(d);
+      if (!Array.isArray(links)) return false;
+      prepared.set(d, links);
+      return links.some((l) => !!l.pack && text.includes("](#gewu-study-" + l.request.slice(0, 36) + ")"));
+    } catch (e) {
+      if (e instanceof SessionChanged) throw e;
+      // A failed citation lookup should not prevent editing the saved note.
+      return false;
+    }
+  }
   cleanup(() => { generation++; });
   function reload() {
     const d = current(), ticket = ++generation;
     rows.set([]);
     status.set(d ? "loading" : "ready");
     if (!d) return;
+    const cached = prepared.get(d);
+    if (cached) {
+      prepared.delete(d);
+      rows.set(cached);
+      status.set("ready");
+      return;
+    }
     void api.readingNoteLinks(d).then((links) => {
       if (ticket !== generation) return;
       if (!Array.isArray(links)) { status.set("failed"); return; }
@@ -26,7 +49,7 @@ export function noteSources(current: () => Doc | undefined) {
     }, () => { if (ticket === generation) status.set("failed"); });
   }
   effect(reload);
-  return { rows, status, reload };
+  return { rows, status, reload, prepare };
 }
 
 function location(d: Doc, link: ReadingLink) {
