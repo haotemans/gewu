@@ -27,7 +27,7 @@ futures-util = { version = "0.3", optional = true }
 
 [features]
 sync = ["dep:base64", "dep:gewu-sync"]
-ai = ["dep:gewu-agent", "dep:gewu-chat", "dep:futures-util"]
+ai = ["dep:base64", "dep:gewu-agent", "dep:gewu-chat", "dep:futures-util"]
 backup = ["dep:gewu-backup"]
 server = ["dep:base64"]
 

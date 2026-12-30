@@ -1,11 +1,15 @@
 //! In-process cloud chat client. The optional server adapter owns authentication and SSE.
 mod budget;
+mod native;
+pub use native::image_request;
+mod profiles;
 pub use budget::{CheckedRequest, MAX_REQUEST_BYTES};
+pub use profiles::{Protocol, Vendor, endpoint_for, normalize_endpoint};
 #[cfg(any(windows, test))]
 mod credentials;
 #[cfg(any(windows, test))]
 pub use credentials::DesktopKeys;
-use std::{env, time::Duration};
+use std::{collections::HashMap, env, time::Duration};
 #[cfg(feature = "server")]
 pub mod server;
 use eventsource_stream::Eventsource;
@@ -32,35 +36,9 @@ impl Provider {
 #[derive(Clone)]
 pub struct ChatClient {
     http: Client,
-    openai: Provider,
-    deepseek: Provider,
-    gemini: Provider,
-    sensenova: Provider,
+    providers: HashMap<Vendor, Provider>,
     #[cfg(any(windows, test))]
     desktop_keys: Option<DesktopKeys>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Vendor {
-    Openai,
-    Deepseek,
-    Gemini,
-    Sensenova,
-}
-
-impl Vendor {
-    /// The public destination used by both the local approval preview and the transport.
-    pub fn endpoint(self) -> &'static str {
-        match self {
-            Self::Openai => "https://api.openai.com/v1/chat/completions",
-            Self::Deepseek => "https://api.deepseek.com/chat/completions",
-            Self::Sensenova => "https://token.sensenova.cn/v1/chat/completions",
-            Self::Gemini => {
-                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            }
-        }
-    }
 }
 
 pub fn is_loopback_http(endpoint: &str) -> bool {
@@ -74,49 +52,6 @@ pub fn is_loopback_http(endpoint: &str) -> bool {
         url.host_str(),
         Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
     )
-}
-
-/// Normalize an optional user-supplied base URL or full chat-completions URL.
-/// Remote endpoints must use HTTPS; plain HTTP is allowed only for explicit loopback hosts.
-pub fn normalize_endpoint(vendor: Vendor, base_url: Option<&str>) -> Result<String, ChatError> {
-    let Some(raw) = base_url.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(vendor.endpoint().to_owned());
-    };
-    let mut url = reqwest::Url::parse(raw).map_err(|_| ChatError::InvalidChat)?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(ChatError::InvalidChat);
-    }
-    let scheme = url.scheme();
-    let allowed = scheme == "https"
-        || (scheme == "http"
-            && matches!(
-                url.host_str(),
-                Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
-            ));
-    if !allowed || url.host_str().is_none() {
-        return Err(ChatError::InvalidChat);
-    }
-    let path = url.path().trim_end_matches('/').to_owned();
-    if !path.ends_with("/chat/completions") {
-        let next_path = if path.is_empty() {
-            "/chat/completions".to_owned()
-        } else {
-            format!("{path}/chat/completions")
-        };
-        url.set_path(&next_path);
-    } else if url.path().ends_with('/') {
-        url.set_path(&path);
-    }
-    // Dedicated provider profiles pin the endpoint as well as the key.
-    // Custom gateways are configured separately under OpenAI-compatible.
-    if matches!(vendor, Vendor::Gemini | Vendor::Sensenova) && url.as_str() != vendor.endpoint() {
-        return Err(ChatError::InvalidChat);
-    }
-    Ok(url.to_string())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -200,19 +135,17 @@ pub enum ChatEvent {
 impl ChatClient {
     /// Only provider credentials are read here. No listener or local API token is needed.
     pub fn from_env() -> Result<Self, reqwest::Error> {
-        let key = |name: &str| env::var(name).ok().filter(|v| !v.trim().is_empty());
-        Self::new(
-            key("OPENAI_API_KEY"),
-            key("DEEPSEEK_API_KEY"),
-            key("GEMINI_API_KEY"),
-            key("SENSENOVA_API_KEY"),
-        )
+        Self::new(|vendor| {
+            env::var(vendor.key_env())
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
     }
 
     /// Desktop requests consult only the selected Windows credential on each call.
     #[cfg(any(windows, test))]
     pub fn from_desktop_keys(keys: DesktopKeys) -> Result<Self, reqwest::Error> {
-        let mut client = Self::new(None, None, None, None)?;
+        let mut client = Self::new(|_| None)?;
         client.desktop_keys = Some(keys);
         Ok(client)
     }
@@ -235,33 +168,15 @@ impl ChatClient {
         let effective_key = key
             .filter(|v| !v.trim().is_empty())
             .or_else(|| is_loopback_http(&normalized).then(|| "local".to_owned()));
-        let mut openai = Provider::new(Vendor::Openai.endpoint(), None);
-        let mut deepseek = Provider::new(Vendor::Deepseek.endpoint(), None);
-        let mut gemini = Provider::new(Vendor::Gemini.endpoint(), None);
-        let mut sensenova = Provider::new(Vendor::Sensenova.endpoint(), None);
-        match vendor {
-            Vendor::Openai => openai = Provider::new(&normalized, effective_key),
-            Vendor::Deepseek => deepseek = Provider::new(&normalized, effective_key),
-            Vendor::Gemini => gemini = Provider::new(&normalized, effective_key),
-            Vendor::Sensenova => sensenova = Provider::new(&normalized, effective_key),
-        }
         Ok(Self {
             #[cfg(any(windows, test))]
             desktop_keys: None,
             http,
-            openai,
-            deepseek,
-            gemini,
-            sensenova,
+            providers: HashMap::from([(vendor, Provider::new(&normalized, effective_key))]),
         })
     }
 
-    fn new(
-        openai: Option<String>,
-        deepseek: Option<String>,
-        gemini: Option<String>,
-        sensenova: Option<String>,
-    ) -> Result<Self, reqwest::Error> {
+    fn new(key: impl Fn(Vendor) -> Option<String>) -> Result<Self, reqwest::Error> {
         Ok(Self {
             #[cfg(any(windows, test))]
             desktop_keys: None,
@@ -272,10 +187,11 @@ impl ChatClient {
                 .read_timeout(Duration::from_secs(120))
                 .timeout(Duration::from_secs(600))
                 .build()?,
-            openai: Provider::new(Vendor::Openai.endpoint(), openai),
-            deepseek: Provider::new(Vendor::Deepseek.endpoint(), deepseek),
-            gemini: Provider::new(Vendor::Gemini.endpoint(), gemini),
-            sensenova: Provider::new(Vendor::Sensenova.endpoint(), sensenova),
+            providers: Vendor::ALL
+                .into_iter()
+                .filter(|v| *v != Vendor::Images)
+                .map(|v| (v, Provider::new(v.endpoint(), key(v))))
+                .collect(),
         })
     }
 
@@ -292,45 +208,29 @@ impl ChatClient {
         &self,
         input: Chat,
     ) -> Result<impl Stream<Item = ChatEvent> + use<>, ChatError> {
-        let request = input.checked_request()?;
-
-        // Never accept a destination URL or credentials from the client.
-        let provider = match input.provider {
-            Vendor::Openai => &self.openai,
-            Vendor::Deepseek => &self.deepseek,
-            Vendor::Gemini => &self.gemini,
-            Vendor::Sensenova => &self.sensenova,
-        };
-        let key = self.resolve_key(input.provider, provider).await?;
-        let response = self
-            .http
-            .post(provider.url.as_str())
-            .bearer_auth(key)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request.bytes)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ChatError::Timeout
-                } else {
-                    ChatError::Unreachable
-                }
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(match status.as_u16() {
-                401 | 403 => ChatError::Authentication,
-                402 => ChatError::Billing,
-                429 => ChatError::RateLimited,
-                400 | 404 | 422 => ChatError::Rejected,
-                _ => ChatError::Upstream,
-            });
-        }
-
+        let provider = self
+            .providers
+            .get(&input.provider)
+            .ok_or(ChatError::NotConfigured)?;
+        let protocol = Protocol::for_endpoint(&provider.url);
+        let request = input.checked_request_for(&provider.url)?;
+        let response = self.send(input.provider, request).await?;
+        let native = protocol != Protocol::Chat;
         // Pull upstream only while the downstream client is consuming its response.
-        let mut upstream = response.bytes_stream().eventsource();
         Ok(async_stream::stream! {
+            if native {
+                match native::read_json(response, 8 * 1024 * 1024).await
+                    .and_then(|value| native::visible_text(protocol, &value))
+                {
+                    Ok(text) => {
+                        yield ChatEvent::Delta(text);
+                        yield ChatEvent::Done("stop".into());
+                    }
+                    Err(_) => yield ChatEvent::Incomplete,
+                }
+                return;
+            }
+            let mut upstream = response.bytes_stream().eventsource();
             let mut finish = None;
             let mut refused = false;
             while let Some(Ok(frame)) = upstream.next().await {

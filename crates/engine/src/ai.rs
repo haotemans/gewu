@@ -3,9 +3,13 @@ use super::*;
 use futures_util::StreamExt;
 use gewu_chat::{Chat, ChatClient, ChatEvent, Message, Role, Vendor};
 mod config;
+mod illustration;
+pub use illustration::Illustration;
 mod outbound;
 mod reader_agent;
-pub use config::{AiConfigStatus, AiConfigUpdate, load_ai_config, save_ai_config};
+pub use config::{
+    AiConfigStatus, AiConfigUpdate, ai_profiles, load_ai_config, load_image_config, save_ai_config,
+};
 pub use outbound::OutboundApproval;
 use outbound::{ANSWER, PRACTICE, dispatch, practice_payload};
 
@@ -562,7 +566,7 @@ fn chat_request(job: &Job, instruction: &str, payload: &Value) -> Chat {
     }
 }
 async fn complete_with_endpoint(chat: Chat, endpoint: String) -> Result<String> {
-    let key = config::resolve_key(chat.provider).await;
+    let key = config::resolve_key(chat.provider, &endpoint).await?;
     let stream = ChatClient::from_endpoint_and_key(chat.provider, endpoint, key)
         .map_err(|e| format!("provider: {e:?}"))?
         .chat(chat)

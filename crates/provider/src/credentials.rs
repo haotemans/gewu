@@ -5,10 +5,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct DesktopKeys {
-    openai: Arc<Entry>,
-    deepseek: Arc<Entry>,
-    gemini: Arc<Entry>,
-    sensenova: Arc<Entry>,
+    entries: std::collections::HashMap<Vendor, Arc<Entry>>,
 }
 
 impl DesktopKeys {
@@ -21,36 +18,45 @@ impl DesktopKeys {
                     .map_err(|_| ChatError::CredentialStore)?;
             Ok(Arc::new(Entry::new_with_credential(Box::new(credential))))
         }
-        Ok(Self {
-            openai: slot("GEWU/OpenAI", "openai")?,
-            deepseek: slot("GEWU/DeepSeek", "deepseek")?,
-            gemini: slot("GEWU/Gemini", "gemini")?,
-            sensenova: slot("GEWU/SenseNova", "sensenova")?,
-        })
+        let mut entries = std::collections::HashMap::new();
+        for vendor in Vendor::ALL {
+            let (target, user) = match vendor {
+                Vendor::Openai => ("GEWU/OpenAI", "openai"),
+                Vendor::Deepseek => ("GEWU/DeepSeek", "deepseek"),
+                Vendor::Gemini => ("GEWU/Gemini", "gemini"),
+                Vendor::Sensenova => ("GEWU/SenseNova", "sensenova"),
+                Vendor::Claude => ("GEWU/Claude", "claude"),
+                Vendor::Grok => ("GEWU/Grok", "grok"),
+                Vendor::Qwen => ("GEWU/Qwen", "qwen"),
+                Vendor::Kimi => ("GEWU/Kimi", "kimi"),
+                Vendor::Glm => ("GEWU/GLM", "glm"),
+                Vendor::Images => ("GEWU/OpenAIImages", "images"),
+            };
+            entries.insert(vendor, slot(target, user)?);
+        }
+        Ok(Self { entries })
     }
 
     #[cfg(test)]
     pub(crate) fn mock() -> Self {
-        let slot = || {
-            Arc::new(Entry::new_with_credential(Box::<
-                keyring::mock::MockCredential,
-            >::default()))
-        };
         Self {
-            openai: slot(),
-            deepseek: slot(),
-            gemini: slot(),
-            sensenova: slot(),
+            entries: Vendor::ALL
+                .into_iter()
+                .map(|v| {
+                    (
+                        v,
+                        Arc::new(Entry::new_with_credential(Box::<
+                            keyring::mock::MockCredential,
+                        >::default(
+                        ))),
+                    )
+                })
+                .collect(),
         }
     }
 
     fn entry(&self, vendor: Vendor) -> Arc<Entry> {
-        match vendor {
-            Vendor::Openai => self.openai.clone(),
-            Vendor::Deepseek => self.deepseek.clone(),
-            Vendor::Gemini => self.gemini.clone(),
-            Vendor::Sensenova => self.sensenova.clone(),
-        }
+        self.entries[&vendor].clone()
     }
 
     pub async fn save(&self, vendor: Vendor, key: String) -> Result<(), ChatError> {

@@ -324,51 +324,33 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
     if !h.contains_key("x-gewu-session") {
         return Err(StatusCode::PRECONDITION_FAILED);
     }
-    let input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    match input.get("op").and_then(Value::as_str) {
+    static SETTINGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = SETTINGS.lock().await;
+    let mut input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let op = input
+        .as_object_mut()
+        .and_then(|v| v.remove("op"))
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    match op.as_str() {
         Some("get") => {
             let status = gewu_engine::ai::load_ai_config().await;
             if let Ok(mut guard) = app.ai_status.write() {
                 *guard = status.clone();
             }
-            serde_json::to_value(status)
-                .map(Json)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+            configuration_json(status)
         }
+        Some("image-get") => configuration_json(gewu_engine::ai::load_image_config().await),
         Some("save") => {
-            let provider =
-                serde_json::from_value(input.get("provider").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| StatusCode::BAD_REQUEST)?;
-            let model = input
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let base_url = input
-                .get("base_url")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let api_key = input
-                .get("api_key")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let clear_key = input
-                .get("clear_key")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let saved = gewu_engine::ai::save_ai_config(gewu_engine::ai::AiConfigUpdate {
-                provider,
-                model,
-                base_url,
-                api_key,
-                clear_key,
-            })
-            .await
-            .map_err(|err| {
-                eprintln!("workbench ai-config: {err}");
-                StatusCode::CONFLICT
-            })?;
-            {
+            let update: gewu_engine::ai::AiConfigUpdate =
+                serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let saved = gewu_engine::ai::save_ai_config(update)
+                .await
+                .map_err(|_| StatusCode::CONFLICT)?;
+            if saved.is_image() {
+                app.previews
+                    .set_illustration(None)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            } else {
                 let mut guard = app
                     .ai_status
                     .write()
@@ -376,9 +358,53 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
                 app.previews.clear();
                 *guard = saved.clone();
             }
-            serde_json::to_value(saved)
+            configuration_json(saved)
+        }
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+#[cfg(feature = "ai")]
+fn configuration_json(status: gewu_engine::ai::AiConfigStatus) -> Reply {
+    let mut body = serde_json::to_value(status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    body["profiles"] = gewu_engine::ai::ai_profiles();
+    Ok(Json(body))
+}
+
+#[cfg(feature = "ai")]
+async fn illustration(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
+    authorize(&app, &h)?;
+    if !h.contains_key("x-gewu-session") {
+        return Err(StatusCode::PRECONDITION_FAILED);
+    }
+    let input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    match input["op"].as_str() {
+        Some("preview") => {
+            let prompt = input["prompt"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+            if input != json!({"op":"preview","prompt":prompt}) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let (pending, shown) = gewu_engine::ai::Illustration::preview(prompt.to_owned())
+                .await
+                .map_err(|_| StatusCode::CONFLICT)?;
+            app.previews
+                .set_illustration(Some(pending))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(Json(shown))
+        }
+        Some("generate") => {
+            static IMAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let _permit = IMAGES
+                .try_acquire()
+                .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+            let job = app
+                .previews
+                .confirm_illustration(input)
+                .map_err(|_| StatusCode::CONFLICT)?;
+            job.generate()
+                .await
                 .map(Json)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+                .map_err(|_| StatusCode::BAD_GATEWAY)
         }
         _ => Err(StatusCode::BAD_REQUEST),
     }
@@ -419,7 +445,9 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
     );
     #[cfg(feature = "ai")]
     {
-        router = router.route("/ui/ai-config", post(ai_config));
+        router = router
+            .route("/ui/ai-config", post(ai_config))
+            .route("/ui/illustration", post(illustration));
     }
     if research_publication {
         router = router.route(
@@ -484,6 +512,12 @@ mod tests {
             "OPENAI_API_KEY",
             "DEEPSEEK_API_KEY",
             "SENSENOVA_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "XAI_API_KEY",
+            "DASHSCOPE_API_KEY",
+            "MOONSHOT_API_KEY",
+            "ZHIPUAI_API_KEY",
+            "OPENAI_IMAGE_API_KEY",
         ] {
             assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()));
         }
@@ -518,6 +552,7 @@ mod tests {
             ai_status: std::sync::Arc::new(std::sync::RwLock::new(
                 gewu_engine::ai::AiConfigStatus {
                     provider: serde_json::from_value(json!("openai")).unwrap(),
+                    protocol: serde_json::from_value(json!("chat")).unwrap(),
                     model: String::new(),
                     base_url: String::new(),
                     endpoint: "https://api.openai.com/v1/chat/completions".into(),
@@ -583,6 +618,7 @@ mod tests {
             ai_status: std::sync::Arc::new(std::sync::RwLock::new(
                 gewu_engine::ai::AiConfigStatus {
                     provider: serde_json::from_value(json!("deepseek")).unwrap(),
+                    protocol: serde_json::from_value(json!("chat")).unwrap(),
                     model: "deepseek-chat".into(),
                     base_url: String::new(),
                     endpoint: "https://api.deepseek.com/chat/completions".into(),

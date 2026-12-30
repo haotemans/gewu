@@ -62,22 +62,21 @@ async fn client(deepseek_enabled: bool) -> ChatClient {
     ChatClient {
         desktop_keys: None,
         http: Client::builder().no_proxy().build().unwrap(),
-        openai: Provider {
-            url: format!("{url}/openai"),
-            key: Some("key-openai".into()),
-        },
-        gemini: Provider {
-            url: format!("{url}/gemini"),
-            key: Some("key-gemini".into()),
-        },
-        sensenova: Provider {
-            url: format!("{url}/sensenova"),
-            key: Some("key-sensenova".into()),
-        },
-        deepseek: Provider {
-            url: format!("{url}/deepseek"),
-            key: deepseek_enabled.then(|| "key-deepseek".into()),
-        },
+        providers: Vendor::ALL
+            .into_iter()
+            .map(|v| {
+                let name = serde_json::to_value(v).unwrap();
+                let name = name.as_str().unwrap();
+                (
+                    v,
+                    Provider {
+                        url: format!("{url}/{name}"),
+                        key: (v != Vendor::Deepseek || deepseek_enabled)
+                            .then(|| format!("key-{name}")),
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -191,9 +190,11 @@ async fn desktop_isolates_providers_and_picks_up_key_changes() {
     let mut desktop = ChatClient::from_desktop_keys(keys.clone()).unwrap();
     let local = client(true).await;
     desktop.http = local.http;
-    desktop.openai.url = local.openai.url;
-    desktop.deepseek.url = local.deepseek.url;
-    desktop.gemini.url = local.gemini.url;
+    for (vendor, provider) in local.providers {
+        if let Some(profile) = desktop.providers.get_mut(&vendor) {
+            profile.url = provider.url;
+        }
+    }
     let request = |vendor| Chat {
         response_format: None,
         provider: vendor,
@@ -292,7 +293,7 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
 
 #[tokio::test]
 async fn oversized_request_is_rejected_before_not_configured_or_network() {
-    let client = ChatClient::new(None, None, None, None).unwrap();
+    let client = ChatClient::new(|_| None).unwrap();
     let request = Chat {
         response_format: None,
         provider: Vendor::Openai,
@@ -306,6 +307,63 @@ async fn oversized_request_is_rejected_before_not_configured_or_network() {
         client.chat(request).await,
         Err(ChatError::RequestTooLarge)
     ));
+}
+
+#[test]
+fn native_endpoints_and_incomplete_content_fail_closed() {
+    assert_eq!(
+        endpoint_for(Vendor::Gemini, Protocol::Gemini, None, "models/sample").unwrap(),
+        "https://generativelanguage.googleapis.com/v1beta/models/sample:generateContent"
+    );
+    for model in ["", "models/", "../evil", "bad?key=value", "a:b", "a/b"] {
+        assert!(endpoint_for(Vendor::Gemini, Protocol::Gemini, None, model).is_err());
+    }
+    assert!(endpoint_for(Vendor::Images, Protocol::Chat, None, "fixture").is_err());
+    assert!(
+        endpoint_for(
+            Vendor::Openai,
+            Protocol::Responses,
+            Some("https://proxy/v1/chat/completions"),
+            "fixture"
+        )
+        .is_err()
+    );
+    assert!(
+        native::visible_text(
+            Protocol::Responses,
+            &json!({
+                "status":"completed","output":[{"role":"assistant","type":"message","content":[
+                    {"type":"output_text","text":"partial"}, {"type":"refusal"}]}]
+            })
+        )
+        .is_err()
+    );
+    assert!(
+        native::visible_text(
+            Protocol::Anthropic,
+            &json!({"stop_reason":"max_tokens","content":[{"type":"text","text":"partial"}]})
+        )
+        .is_err()
+    );
+    assert!(native::visible_text(Protocol::Gemini,
+        &json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"hidden"}]}}]})).is_err());
+}
+
+#[tokio::test]
+async fn image_and_vendor_slots_are_independent() {
+    let keys = DesktopKeys::mock();
+    for vendor in Vendor::ALL {
+        keys.save(vendor, vendor.key_env().to_owned())
+            .await
+            .unwrap();
+    }
+    keys.remove(Vendor::Images).await.unwrap();
+    for vendor in Vendor::ALL {
+        if vendor != Vendor::Images {
+            assert_eq!(keys.read(vendor).await.unwrap(), vendor.key_env());
+        }
+    }
+    assert!(!keys.has_key(Vendor::Images).await);
 }
 
 #[test]

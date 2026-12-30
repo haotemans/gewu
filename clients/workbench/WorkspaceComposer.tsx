@@ -41,12 +41,12 @@ export function WorkspaceComposer(p: {
             {(doc) => (
               <View style={{ ...rail, maxWidth: chipWidth(), minWidth: 0, flexShrink: 1, padding: 4,
                 gap: 2, borderRadius: 10, backgroundColor: t.paperSubtle }}>
-                <Button onPress={p.sources} accessibilityLabel={"查看资料 · " + doc().title}
+                <View accessibilityLabel={"查看资料 · " + doc().title}
                   style={{ ...rail, minWidth: 0, flexShrink: 1, gap: 6, borderRadius: 6 }}
-                  tooltip={hint(doc().title)} focusVisibleStyle={toolFocus()}>
+                  tooltip={hint(doc().title)}>
                   <FileBadge doc={doc()} small />
                   <Text style={{ ...ui.caption, color: t.ink, numberOfLines: 1, flexShrink: 1 }}>{doc().title}</Text>
-                </Button>
+                </View>
                 <Button onPress={() => p.remove(doc().id)} accessibilityLabel={"取消选用 " + doc().title}
                   tooltip={hint("从本次提问移除")} disabled={p.busy}
                   style={{ width: 21, height: 23, alignItems: "center", justifyContent: "center", borderRadius: 6 }}

@@ -8,9 +8,35 @@ use std::{
 };
 
 #[derive(Default, Clone)]
-pub(super) struct Previews(Arc<Mutex<VecDeque<Job>>>);
+pub(super) struct Previews(
+    Arc<Mutex<VecDeque<Job>>>,
+    Arc<Mutex<Option<gewu_engine::ai::Illustration>>>,
+);
 
 impl Previews {
+    pub(super) fn set_illustration(
+        &self,
+        pending: Option<gewu_engine::ai::Illustration>,
+    ) -> Result<()> {
+        *self.1.lock().map_err(|_| "preview unavailable")? = pending;
+        Ok(())
+    }
+
+    pub(super) fn confirm_illustration(
+        &self,
+        input: Value,
+    ) -> Result<gewu_engine::ai::Illustration> {
+        let request: Uuid = serde_json::from_value(input["request"].clone())?;
+        if input != json!({"op":"generate","request":request,"allow_cloud":true}) {
+            return Err("confirm only the displayed diagram".into());
+        }
+        self.1
+            .lock()
+            .map_err(|_| "preview unavailable")?
+            .take_if(|pending| pending.request == request)
+            .ok_or_else(|| "unknown or already confirmed diagram".into())
+    }
+
     pub(super) fn clear(&self) {
         if let Ok(mut queue) = self.0.lock() {
             queue.clear();
@@ -139,7 +165,8 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
             json!({"role":"dialogue","context":ctx,"digest":preview["digest"]}),
         )
     };
-    let custom_endpoint = (!status.base_url.trim().is_empty()).then(|| status.endpoint.clone());
+    let custom_endpoint =
+        (status.endpoint != status.provider.endpoint()).then(|| status.endpoint.clone());
     let mut job: Job = serde_json::from_value(json!({
         "request":Uuid::new_v4(),"source":id,"revision":rev,
         "model":model,"provider":status.provider,"endpoint":custom_endpoint,

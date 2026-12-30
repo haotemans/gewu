@@ -2,7 +2,7 @@
 //! Secrets are kept in the OS credential store on Windows (or a 0600 file on Unix),
 //! never inside `workspace.sqlite` and never returned in status payloads.
 use super::*;
-use gewu_chat::{ChatError, is_loopback_http, normalize_endpoint};
+use gewu_chat::{ChatError, Protocol, endpoint_for, is_loopback_http};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ const SECRETS_FILE: &str = "ai-secrets.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSettings {
     provider: Vendor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<Protocol>,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
@@ -23,6 +25,7 @@ struct StoredSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiConfigStatus {
     pub provider: Vendor,
+    pub protocol: Protocol,
     pub model: String,
     pub base_url: String,
     pub endpoint: String,
@@ -30,10 +33,18 @@ pub struct AiConfigStatus {
     pub key_source: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl AiConfigStatus {
+    pub fn is_image(&self) -> bool {
+        self.provider == Vendor::Images
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiConfigUpdate {
     pub provider: Vendor,
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
     pub model: String,
     #[serde(default)]
     pub base_url: Option<String>,
@@ -72,17 +83,14 @@ pub fn config_dir() -> PathBuf {
 }
 
 fn env_provider() -> Vendor {
-    match env::var("GEWU_PROVIDER")
+    let name = env::var("GEWU_PROVIDER")
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "deepseek" => Vendor::Deepseek,
-        "gemini" => Vendor::Gemini,
-        "sensenova" => Vendor::Sensenova,
-        _ => Vendor::Openai,
-    }
+        .to_ascii_lowercase();
+    serde_json::from_value::<Vendor>(Value::String(name))
+        .ok()
+        .filter(|p| *p != Vendor::Images)
+        .unwrap_or(Vendor::Openai)
 }
 
 fn env_model() -> String {
@@ -94,13 +102,7 @@ fn env_model() -> String {
 }
 
 fn env_key(vendor: Vendor) -> Option<String> {
-    let var = match vendor {
-        Vendor::Openai => "OPENAI_API_KEY",
-        Vendor::Deepseek => "DEEPSEEK_API_KEY",
-        Vendor::Gemini => "GEMINI_API_KEY",
-        Vendor::Sensenova => "SENSENOVA_API_KEY",
-    };
-    env::var(var)
+    env::var(vendor.key_env())
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -123,23 +125,37 @@ fn write_atomic(path: &Path, bytes: &[u8], _secret: bool) -> Result<()> {
     Ok(())
 }
 
-fn read_settings(dir: &Path) -> Option<StoredSettings> {
-    let data = fs::read(dir.join(SETTINGS_FILE)).ok()?;
-    serde_json::from_slice(&data).ok()
+fn profile_path(dir: &Path, provider: Vendor) -> PathBuf {
+    dir.join(format!("ai-{provider:?}.json"))
+}
+
+fn read_settings(dir: &Path, selected: Option<Vendor>) -> Option<StoredSettings> {
+    if let Some(provider) = selected {
+        let file = profile_path(dir, provider);
+        if file.exists() {
+            let saved: StoredSettings = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+            return (saved.provider == provider).then_some(saved);
+        }
+    }
+    // Older installations have just the last active chat configuration.
+    let active: StoredSettings =
+        serde_json::from_slice(&fs::read(dir.join(SETTINGS_FILE)).ok()?).ok()?;
+    (active.provider != Vendor::Images && selected.is_none_or(|v| v == active.provider))
+        .then_some(active)
+}
+
+/// Metadata only. No credential lookups or plaintext keys in the profile picker.
+pub fn ai_profiles() -> Value {
+    let dir = config_dir();
+    let saved = Vendor::ALL
+        .into_iter()
+        .filter_map(|v| read_settings(&dir, Some(v)))
+        .collect::<Vec<_>>();
+    json!(saved)
 }
 
 #[cfg(not(windows))]
-#[derive(Default, Serialize, Deserialize)]
-struct StoredSecrets {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    openai: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    deepseek: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    gemini: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sensenova: Option<String>,
-}
+type StoredSecrets = std::collections::BTreeMap<Vendor, String>;
 
 #[cfg(not(windows))]
 fn read_secrets(dir: &Path) -> StoredSecrets {
@@ -156,12 +172,7 @@ fn save_secret_at(dir: &Path, vendor: Vendor, key: String) -> Result<()> {
         return Err("API Key 格式无效（不能包含空格或控制字符）".into());
     }
     let mut secrets = read_secrets(dir);
-    match vendor {
-        Vendor::Openai => secrets.openai = Some(trimmed.to_owned()),
-        Vendor::Deepseek => secrets.deepseek = Some(trimmed.to_owned()),
-        Vendor::Gemini => secrets.gemini = Some(trimmed.to_owned()),
-        Vendor::Sensenova => secrets.sensenova = Some(trimmed.to_owned()),
-    }
+    secrets.insert(vendor, trimmed.to_owned());
     write_atomic(
         &dir.join(SECRETS_FILE),
         &serde_json::to_vec_pretty(&secrets)?,
@@ -172,17 +183,8 @@ fn save_secret_at(dir: &Path, vendor: Vendor, key: String) -> Result<()> {
 #[cfg(not(windows))]
 fn remove_secret_at(dir: &Path, vendor: Vendor) -> Result<()> {
     let mut secrets = read_secrets(dir);
-    match vendor {
-        Vendor::Openai => secrets.openai = None,
-        Vendor::Deepseek => secrets.deepseek = None,
-        Vendor::Gemini => secrets.gemini = None,
-        Vendor::Sensenova => secrets.sensenova = None,
-    }
-    if secrets.openai.is_none()
-        && secrets.deepseek.is_none()
-        && secrets.gemini.is_none()
-        && secrets.sensenova.is_none()
-    {
+    secrets.remove(&vendor);
+    if secrets.is_empty() {
         let path = dir.join(SECRETS_FILE);
         if path.exists() {
             fs::remove_file(path)?;
@@ -198,14 +200,9 @@ fn remove_secret_at(dir: &Path, vendor: Vendor) -> Result<()> {
 
 #[cfg(not(windows))]
 fn read_secret_at(dir: &Path, vendor: Vendor) -> Option<String> {
-    let secrets = read_secrets(dir);
-    match vendor {
-        Vendor::Openai => secrets.openai,
-        Vendor::Deepseek => secrets.deepseek,
-        Vendor::Gemini => secrets.gemini,
-        Vendor::Sensenova => secrets.sensenova,
-    }
-    .filter(|s| !s.trim().is_empty())
+    read_secrets(dir)
+        .remove(&vendor)
+        .filter(|s| !s.trim().is_empty())
 }
 
 #[cfg(windows)]
@@ -226,11 +223,33 @@ pub(super) async fn stored_key_at(dir: &Path, vendor: Vendor) -> Option<String> 
     }
 }
 
-pub(super) async fn resolve_key(vendor: Vendor) -> Option<String> {
+fn official(vendor: Vendor, endpoint: &str) -> bool {
+    endpoint == vendor.endpoint()
+        || (vendor == Vendor::Openai && endpoint == "https://api.openai.com/v1/responses")
+        || (vendor == Vendor::Gemini
+            && endpoint.starts_with("https://generativelanguage.googleapis.com/"))
+}
+
+pub(super) async fn resolve_key(vendor: Vendor, endpoint: &str) -> Result<Option<String>> {
     let dir = config_dir();
-    stored_key_at(&dir, vendor)
-        .await
-        .or_else(|| env_key(vendor))
+    // Never reuse a credential for a different gateway, including a previously queued job.
+    if let Some(saved) = read_settings(&dir, Some(vendor)) {
+        let protocol = saved.protocol.unwrap_or_else(|| vendor.default_protocol());
+        let stored = endpoint_for(vendor, protocol, saved.base_url.as_deref(), &saved.model)
+            .map_err(format_endpoint_error)?;
+        if stored != endpoint && !(official(vendor, endpoint) && official(vendor, &stored)) {
+            return Err("gateway changed since preview".into());
+        }
+    } else if !official(vendor, endpoint) {
+        return Ok(None);
+    }
+    Ok(stored_key_at(&dir, vendor).await.or_else(|| {
+        if official(vendor, endpoint) {
+            env_key(vendor)
+        } else {
+            None
+        }
+    }))
 }
 
 fn format_endpoint_error(err: ChatError) -> Box<dyn std::error::Error + Send + Sync> {
@@ -250,26 +269,48 @@ pub async fn load_ai_config() -> AiConfigStatus {
 }
 
 pub async fn load_ai_config_at(dir: &Path) -> AiConfigStatus {
-    let stored = read_settings(dir);
-    let provider = stored
-        .as_ref()
-        .map(|s| s.provider)
+    load_profile_at(dir, None).await
+}
+
+pub async fn load_image_config() -> AiConfigStatus {
+    load_profile_at(&config_dir(), Some(Vendor::Images)).await
+}
+
+async fn load_profile_at(dir: &Path, selected: Option<Vendor>) -> AiConfigStatus {
+    let stored = read_settings(dir, selected);
+    let provider = selected
+        .or_else(|| stored.as_ref().map(|s| s.provider))
         .unwrap_or_else(env_provider);
-    let model = stored
+    let protocol = stored
+        .as_ref()
+        .and_then(|s| s.protocol)
+        .unwrap_or_else(|| provider.default_protocol());
+    let mut model = stored
         .as_ref()
         .map(|s| s.model.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(env_model);
+        .unwrap_or_else(|| {
+            if provider == Vendor::Images {
+                env::var("GEWU_IMAGE_MODEL")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            } else {
+                env_model()
+            }
+        });
     let raw_base = stored
         .as_ref()
         .and_then(|s| s.base_url.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("");
-    let endpoint = normalize_endpoint(provider, (!raw_base.is_empty()).then_some(raw_base))
-        .unwrap_or_else(|_| provider.endpoint().to_owned());
+    // A damaged profile must never silently redirect a gateway request to an official host.
+    let endpoint = endpoint_for(provider, protocol, Some(raw_base), &model).unwrap_or_else(|_| {
+        model.clear();
+        String::new()
+    });
     let from_store = stored_key_at(dir, provider).await.is_some();
-    let from_env = env_key(provider).is_some();
+    let from_env = official(provider, &endpoint) && env_key(provider).is_some();
     let (has_key, key_source) = if from_store {
         (true, "credential")
     } else if from_env {
@@ -281,6 +322,7 @@ pub async fn load_ai_config_at(dir: &Path) -> AiConfigStatus {
     };
     AiConfigStatus {
         provider,
+        protocol,
         model,
         base_url: raw_base.to_owned(),
         endpoint,
@@ -305,8 +347,30 @@ pub async fn save_ai_config_at(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let _endpoint =
-        normalize_endpoint(update.provider, base_url.as_deref()).map_err(format_endpoint_error)?;
+    let protocol = update
+        .protocol
+        .unwrap_or_else(|| update.provider.default_protocol());
+    endpoint_for(update.provider, protocol, base_url.as_deref(), &model)
+        .map_err(format_endpoint_error)?;
+    if model.len() > 256 || model.chars().any(char::is_control) {
+        return Err("模型 ID 无效".into());
+    }
+    let previous = read_settings(dir, Some(update.provider));
+    let changed_gateway = previous
+        .as_ref()
+        .and_then(|s| s.base_url.as_deref())
+        .map(|v| v.trim_end_matches('/'))
+        != base_url.as_deref().map(|v| v.trim_end_matches('/'));
+    if changed_gateway
+        && !update.clear_key
+        && update
+            .api_key
+            .as_deref()
+            .is_none_or(|k| k.trim().is_empty())
+        && stored_key_at(dir, update.provider).await.is_some()
+    {
+        return Err("切换接口地址时请重新填写密钥或清除已保存的密钥".into());
+    }
 
     if update.clear_key {
         #[cfg(windows)]
@@ -341,15 +405,26 @@ pub async fn save_ai_config_at(
 
     let settings = StoredSettings {
         provider: update.provider,
+        protocol: Some(protocol),
         model,
         base_url,
     };
-    write_atomic(
-        &dir.join(SETTINGS_FILE),
-        &serde_json::to_vec_pretty(&settings)?,
-        false,
-    )?;
-    Ok(load_ai_config_at(dir).await)
+    let bytes = serde_json::to_vec_pretty(&settings)?;
+    if let Some(active) = read_settings(dir, None)
+        && active.provider != update.provider
+        && !profile_path(dir, active.provider).exists()
+    {
+        write_atomic(
+            &profile_path(dir, active.provider),
+            &serde_json::to_vec_pretty(&active)?,
+            false,
+        )?;
+    }
+    write_atomic(&profile_path(dir, update.provider), &bytes, false)?;
+    if update.provider != Vendor::Images {
+        write_atomic(&dir.join(SETTINGS_FILE), &bytes, false)?;
+    }
+    Ok(load_profile_at(dir, Some(update.provider)).await)
 }
 
 #[cfg(test)]
@@ -364,6 +439,7 @@ mod tests {
         save_secret_at(dir, Vendor::Openai, "test-other".into())?;
         save_secret_at(dir, Vendor::Sensenova, "test-dedicated".into())?;
         let update = |base_url| AiConfigUpdate {
+            protocol: None,
             provider: Vendor::Gemini,
             model: "fixture".into(),
             api_key: Some("test-only".into()),
@@ -402,6 +478,7 @@ mod tests {
         let saved = save_ai_config_at(
             dir.path(),
             AiConfigUpdate {
+                protocol: None,
                 provider: Vendor::Openai,
                 model: "qwen2.5:14b".into(),
                 base_url: Some("http://127.0.0.1:11434/v1".into()),
@@ -431,6 +508,7 @@ mod tests {
             let cleared = save_ai_config_at(
                 dir.path(),
                 AiConfigUpdate {
+                    protocol: None,
                     provider: Vendor::Openai,
                     model: "qwen2.5:14b".into(),
                     base_url: Some("http://127.0.0.1:11434/v1".into()),
@@ -452,6 +530,7 @@ mod tests {
         let err = save_ai_config_at(
             dir.path(),
             AiConfigUpdate {
+                protocol: None,
                 provider: Vendor::Deepseek,
                 model: "deepseek-chat".into(),
                 base_url: Some("http://remote.example.com/v1".into()),

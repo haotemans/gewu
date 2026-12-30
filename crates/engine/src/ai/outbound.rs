@@ -63,7 +63,7 @@ fn preflight(
             return Err("reduce context or raise character limit".into());
         }
     }
-    chat.checked_request()
+    chat.checked_request_for(job.effective_endpoint())
         .map_err(|error| format!("provider: {error:?}").into())
 }
 
