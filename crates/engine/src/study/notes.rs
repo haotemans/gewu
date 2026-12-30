@@ -61,7 +61,7 @@ fn table(out: &mut String, chart: &Chart, heading: &str) {
 }
 
 pub(super) fn overview(pack: &Pack, checked: &[usize], include_worksheet: bool) -> String {
-    render(pack, checked, include_worksheet, &Default::default())
+    render(pack, checked, include_worksheet, &Default::default(), &[])
 }
 
 struct Revision {
@@ -137,11 +137,41 @@ fn verified_revisions(
     Ok(rows)
 }
 
+// A task can compare several numbered points. Refer only to the existing
+// point ordinals, whose (possibly revised) evidence is verified separately.
+fn validate_tasks(pack: &Pack, edits: &[reading_note::TaskRevision]) -> Result<()> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    if pack.local || edits.len() > pack.checklist.len() {
+        return Err("only existing Agent checklist items can be revised".into());
+    }
+    let mut last = 0;
+    for edit in edits {
+        at(&pack.checklist, edit.item)?;
+        if edit.item <= last || !bounded(&edit.task, 240) {
+            return Err("invalid or repeated study checklist revision".into());
+        }
+        last = edit.item;
+        if edit.points.is_empty()
+            || edit.points.len() > pack.points.len()
+            || edit.points.windows(2).any(|p| p[0] >= p[1])
+        {
+            return Err("choose the task's supporting points once in order".into());
+        }
+        for &point in &edit.points {
+            at(&pack.points, point)?;
+        }
+    }
+    Ok(())
+}
+
 fn render(
     pack: &Pack,
     checked: &[usize],
     include_worksheet: bool,
     revisions: &Revisions,
+    tasks: &[reading_note::TaskRevision],
 ) -> String {
     let kind = if pack.local {
         "本地原文摘录"
@@ -152,7 +182,9 @@ fn render(
         "## {}\n\n{}　\n{}\n\n### {}\n",
         plain(&pack.title),
         kind,
-        if !revisions.is_empty() {
+        if !tasks.is_empty() {
+            "清单含我的修订。勾选状态来自保存时的学习包，模型原稿和答题记录保留在学习包中。".into()
+        } else if !revisions.is_empty() {
             "已修订部分要点。学习包保留模型原稿，清单和自测仍对应原要点编号。".into()
         } else if !pack.local && (pack.chart.is_some() || include_worksheet) {
             "图表比较取自下方已核对的数值。模型原摘要可在学习包的「生成详情」中查看。".into()
@@ -199,12 +231,26 @@ fn render(
     out.push_str("\n\n### 行动清单\n");
     for (i, item) in pack.checklist.iter().enumerate() {
         let mark = if checked.contains(&i) { "x" } else { " " };
-        let _ = write!(
-            out,
-            "\n- [{mark}] {} 〔要点 {}〕",
-            plain(&item.task),
-            item.point
-        );
+        if let Some(edit) = tasks.iter().find(|e| e.item == i + 1) {
+            let points = edit
+                .points
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("、");
+            let _ = write!(
+                out,
+                "\n- [{mark}] {} 〔我的修订 · 要点 {points}〕",
+                plain(&edit.task)
+            );
+        } else {
+            let _ = write!(
+                out,
+                "\n- [{mark}] {} 〔要点 {}〕",
+                plain(&item.task),
+                item.point
+            );
+        }
     }
     out
 }
@@ -230,11 +276,13 @@ pub(crate) fn snapshot(
         Vec::new()
     };
     let revisions = verified_revisions(&loaded, &metrics, &plan.revisions)?;
+    validate_tasks(&loaded.pack, &plan.task_revisions)?;
     let mut text = render(
         &loaded.pack,
         &loaded.checked,
         plan.metric.is_some(),
         &revisions,
+        &plan.task_revisions,
     );
     let mut refs = BTreeSet::new();
     if let Some(column) = plan.metric.as_deref() {

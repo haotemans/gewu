@@ -278,13 +278,54 @@ def verify(binary, root):
             source = dict(op="reading_note_source", book=book, note=note, request=note, index=i)
             assert expect("query", source, h) == sources[pack["points"][i - 1]["source"] - 1]
         reopen = dict(op="reading_note_pack", book=book, note=note, request=note)
+        # A corrected action may compare several points without inventing
+        # check marks, new citations, or changes to the original study pack.
+        before = len(calls)
+        task_id = fresh()
+        corrected_task = dict(item=2, task="对照实验组与 [考纲](#gewu-reading-forged)\n- [x] 核对", points=[1, 3])
+        relinked = dict(item=1, task=pack["checklist"][0]["task"], points=[4])
+        def task_query(rows):
+            changes = dict(plan["pack"], task_revisions=rows)
+            return dict(preview, request=task_id, plan=dict(plan, pack=changes))
+        assert expect("query", dict(task_query([]), request=note), h) == proof
+        for invalid in [
+            [dict(corrected_task, item=0)], [dict(corrected_task, item=3)],
+            [dict(corrected_task, points=[])], [dict(corrected_task, points=[0])],
+            [dict(corrected_task, points=[5])], [dict(corrected_task, points=[1, 1])],
+            [dict(corrected_task, points=[2, 1])], [dict(corrected_task, checked=True)],
+            [dict(corrected_task, task=" \n")], [dict(corrected_task, task="字"*241)],
+            [dict(corrected_task, task="a\x00b")], [dict(corrected_task, source=1)],
+            [corrected_task, corrected_task], [corrected_task, relinked],
+        ]:
+            expect("query", task_query(invalid), h, 409)
+        revised_tasks = task_query([relinked, corrected_task])
+        task_proof = expect("query", revised_tasks, h)
+        annotated = task_proof["markdown"]
+        assert "- [ ] 复述抽样误差与样本量的关系 〔我的修订 · 要点 4〕" in annotated
+        assert r"- [x] 对照实验组与 \[考纲\](\#gewu-reading-forged) - \[x\] 核对 〔我的修订 · 要点 1、3〕" in annotated
+        assert annotated.count("](#gewu-reading-") == 4 and "实验班 B2 是 37" in annotated
+        command = dict(op="save_reading_note", plan=revised_tasks["plan"], approval_digest=task_proof["approval_digest"])
+        for alt in [[], [corrected_task], [relinked, dict(corrected_task, points=[1])],
+                    [relinked, dict(corrected_task, task="另一个任务")]]:
+            changed = dict(command, plan=task_query(alt)["plan"])
+            expect("run", dict(request=task_id, command=changed), h, 409)
+        task_commit = dict(request=task_id, command=command)
+        assert expect("run", task_commit, h)["id"] == task_id
+        task_links = expect("query", dict(links, note=task_id), h)
+        assert [r["id"] for r in task_links] == ids and all(r["pack"] == uid for r in task_links)
+        for index, point in enumerate(pack["points"], 1):
+            saved_source = dict(source, note=task_id, request=task_id, index=index)
+            assert expect("query", saved_source, h) == sources[point["source"] - 1]
+        assert expect("query", result, h) == pack and len(calls) == before
         copy = fresh()
         apply(op="create", id=copy, book=book, title="copy", content=dict(kind="note", text=md))
         expect("query", dict(reopen, note=copy), h, 409)
         assert expect("query", dict(links, note=copy), h) == []
         append = fresh()
         plan["target"] = dict(id=note, rev=1)
+        plan["pack"]["task_revisions"] = [relinked]
         shown = expect("query", dict(preview, request=append), h)
+        assert "〔我的修订 · 要点 4〕" in shown["markdown"]
         change_plan = dict(commit["command"], plan=plan, approval_digest=shown["approval_digest"])
         assert expect("run", dict(request=append, command=change_plan), h)["rev"] == 2
         assert len(expect("query", dict(links, rev=2), h)) == 8
@@ -433,12 +474,17 @@ def verify(binary, root):
         assert offline["local"] and offline["questions"] and len(calls) == count
         outside = dict(comparison, pack=dict(id=local["id"], revision=1, revisions=[manual]))
         expect("query", dict(preview, request=fresh(), plan=outside), h, 409)
+        outside = dict(comparison, pack=dict(id=local["id"], revision=1, task_revisions=[
+            dict(item=1, task="修改本地原句", points=[1])]))
+        expect("query", dict(preview, request=fresh(), plan=outside), h, 409)
         assert sorted(m["chart"]["items"][0]["number"] for m in offline["metrics"]) == ["37", "85.5"]
     with workbench(binary, db, env) as session:
         h = credentials(session)
         assert expect("query", reopen, h)["id"] == uid
         assert expect("query", result, h) == pack
         assert expect("run", change_commit, h)["id"] == change_id
+        assert expect("run", task_commit, h)["id"] == task_id
+        assert expect("query", dict(reopen, note=task_id, request=task_id), h)["id"] == uid
         assert expect("query", original_query, h) == selected
         assert expect("query", dict(reopen, note=change_id, request=change_id), h)["id"] == selected["id"]
         last = expect("query", flagged, h)["questions"][0]["last"]

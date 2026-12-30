@@ -205,8 +205,10 @@ export type GuidePreview = Omit<OutboundPreview, "payload"> & {
 export type PointRevision =
   | { kind: "personal"; point: number; label: string; detail: string; source?: number }
   | { kind: "metric"; point: number; column: string };
+export type TaskRevision = { item: number; task: string; points: number[] };
 export type ReadingNotePlan = {
-  pack?: { id: string; revision: number; answers: boolean; metric?: string; supplement?: number[]; revisions?: PointRevision[] };
+  pack?: { id: string; revision: number; answers: boolean; metric?: string; supplement?: number[];
+    revisions?: PointRevision[]; task_revisions?: TaskRevision[] };
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };

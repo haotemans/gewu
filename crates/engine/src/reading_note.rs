@@ -28,6 +28,16 @@ pub(super) enum PointRevision {
     },
 }
 
+/// One numbered checklist row in the personal note. Task and point numbers
+/// are one-based. The completion bit is never supplied by the editor.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskRevision {
+    pub item: usize,
+    pub task: String,
+    pub points: Vec<usize>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PackSnapshot {
@@ -41,6 +51,8 @@ pub(super) struct PackSnapshot {
     pub supplement: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revisions: Vec<PointRevision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_revisions: Vec<TaskRevision>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

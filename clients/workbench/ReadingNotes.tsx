@@ -4,10 +4,11 @@ import { CheckMark, Tool, toolFocus } from "./ReaderControls";
 import type { AgentReference } from "./agentBoard";
 import { Icon } from "./Art";
 import { NoteRevisions, incompleteRevision } from "./NoteRevisions";
+import { TaskRevisions, incompleteTask } from "./TaskRevisions";
 import { ReadingText } from "./IndexedReader";
 import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
 import {
-  api, type Doc, type PointRevision, type ReadingGuide, type ReadingNotePlan, type ReadingNotePreview, type ReadingSource, type StudyPack,
+  api, type Doc, type PointRevision, type ReadingGuide, type ReadingNotePlan, type ReadingNotePreview, type ReadingSource, type StudyPack, type TaskRevision,
 } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
 
@@ -158,6 +159,7 @@ export function ReadingNotes(p: {
   const metric = pack?.metrics?.find((m) => !m.primary && m.column === p.seed.metric);
   const compare = signal(!!metric);
   const revisions = signal<PointRevision[]>([]);
+  const taskRevisions = signal<TaskRevision[]>([]);
   const protectedNotes = new Set(pack?.sources.map((s) => s.id));
   const automatic = () =>
     new Set(
@@ -211,7 +213,8 @@ export function ReadingNotes(p: {
   const candidates = () => p.notes.filter((d) => d.kind === "note" && (pack ? !protectedNotes.has(d.id) : d.id !== doc.id) && d.book === doc.book);
   const targets = () => candidates().filter((d) => d.title.toLowerCase().includes(filter().trim().toLowerCase()));
   const stale = () => !!target() && !candidates().some((d) => d.id === target()?.id && d.rev === target()?.rev);
-  const canWrite = () => chosen().length <= 4 && !revisions().some(incompleteRevision) && !!(pack || memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
+  const canWrite = () => chosen().length <= 4 && !revisions().some(incompleteRevision) &&
+    !taskRevisions().some(incompleteTask) && !!(pack || memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
   const compositionNotice = () => notice.set("请先确认正在输入的文字。");
   const characters = () => Array.from(memo()).length;
   function markTask(index: number, checked: boolean) {
@@ -252,7 +255,7 @@ export function ReadingNotes(p: {
   function close() {
     if (p.busy) return;
     if (composing) return compositionNotice();
-    if (!saved() && (memo() || name() !== initialTitle || chosen().length || revisions().length || confirm())) discarding.set(true);
+    if (!saved() && (memo() || name() !== initialTitle || chosen().length || revisions().length || taskRevisions().length || confirm())) discarding.set(true);
     else p.close();
   }
   function preview() {
@@ -263,7 +266,8 @@ export function ReadingNotes(p: {
       book: doc.book, title: target() ? "" : name().trim(), memo: memo(),
       pack: pack ? { id:pack.id,revision:pack.revision,answers:answers(),metric:compare() ? metric?.column : undefined,
         supplement: chosen().length ? chosen() : undefined,
-        revisions: revisions().length ? revisions() : undefined } : undefined,
+        revisions: revisions().length ? revisions() : undefined,
+        task_revisions: taskRevisions().length ? taskRevisions() : undefined } : undefined,
       source: linked() ? source : undefined, include_quote: linked() && include(),
       target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
       guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
@@ -362,6 +366,10 @@ export function ReadingNotes(p: {
                 <If when={!!pack && !pack.local}>
                   <NoteRevisions pack={pack!} disabled={p.busy} rows={revisions()}
                     change={(rows) => revisions.set(rows)} composing={(active) => { composing = active; }} />
+                  <If when={!!pack?.checklist.length}>
+                    <TaskRevisions pack={pack!} disabled={p.busy} rows={taskRevisions()} pointEdits={revisions()}
+                      change={(rows) => taskRevisions.set(rows)} composing={(active) => { composing = active; }} />
+                  </If>
                 </If>
                 <If when={available().length > 0}>
                   <ExtraReferences rows={available()} labels={p.seed.studyLabels} chosen={chosen()} toggle={chooseExtra} disabled={p.busy} />
