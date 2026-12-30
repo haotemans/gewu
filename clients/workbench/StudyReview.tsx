@@ -1,5 +1,5 @@
 import { token, computed, signal, Text, View } from "nsh";
-import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
+import { Button, Checkbox, Input, Radio, RadioGroup } from "nsh/base";
 import { CheckMark, Tool, toolFocus, rail } from "./ReaderControls";
 import { StudyText } from "./StudyText";
 import { ReadingText } from "./ReadingText";
@@ -132,28 +132,90 @@ export function reviewDetails(value: unknown) {
   }
 }
 
-export function DraftReview(p: { draft: Draft; busy: boolean; review: (yes: boolean) => void }) {
+// Parents key this view by the draft ID. Edits stay private to this
+// question until a single approval stores the revised explanation.
+export function DraftReview(p: {
+  draft: Draft; busy: boolean; guide?: boolean; review: (yes: boolean, explanation?: string) => void;
+}) {
   const details = computed(() => reviewDetails(p.draft.activity.exercise));
-  const expanded = signal(false);
+  const expanded = signal(false), keepOriginal = signal(false);
+  const edit = signal<string | undefined>(undefined);
+  const editing = () => edit() !== undefined;
+  const missing = () => p.draft.unlisted_choices ?? [];
+  const countMismatch = () => !!p.draft.requested_choices;
+  const warning = () => missing().length > 0 || countMismatch();
+  const keepLabel = () => countMismatch() ? "我已核对，接受当前选项数量" : "我已核对，保留原解析";
+  const revision = () => (edit() ?? "").trim();
+  const count = () => Array.from(revision()).length;
+  const allowed = () => !p.busy && !!details() && (editing()
+    ? count() > 0 && count() <= 900 && revision() !== p.draft.activity.explanation.trim() && (!countMismatch() || keepOriginal())
+    : !warning() || (expanded() && keepOriginal()));
+  function toggleEditor() {
+    keepOriginal.set(false);
+    edit.set(editing() ? undefined : p.draft.activity.explanation);
+  }
   return (
     <View style={{ padding: 13, gap: 11, borderRadius: 10, borderWidth: 1, borderColor: t.hairline, backgroundColor: t.paper }}>
-      <Text role="header" style={ui.section}>{p.draft.activity.topic}</Text>
+      <Text role="header" style={ui.section}>{p.guide ? "随堂题 · 待审核" : p.draft.activity.topic}</Text>
       <If when={!!details()}><Text style={ui.caption}>{details()?.kind}</Text></If>
       <ReadingText compact text={p.draft.activity.prompt} />
       <Each of={details()?.choices ?? []}>
         {(choice,i) => <StudyText text={choiceName(i()) + choice()} style={ui.text} />}
       </Each>
+      <If when={warning()}>
+        <View style={{ padding: 11, gap: 4, borderRadius: 8, backgroundColor: t.creamSoft }}>
+          <Text style={{ ...ui.text, color: t.creamText, fontWeight: 650 }}>{countMismatch() ? "请核对选项数量" : "请核对解析中的选项"}</Text>
+          <If when={countMismatch()}>
+            <Text style={{ ...ui.text, color: t.creamText }}>
+              {"提问中提到了 " + p.draft.requested_choices + " 个选项，这道题有 " + (details()?.choices?.length ?? 0) + " 个。可驳回后重新生成。"}
+            </Text>
+          </If>
+          <If when={missing().length > 0}>
+            <Text style={{ ...ui.text, color: t.creamText }}>
+              {"本题只有 " + (details()?.choices?.length ?? 0) + " 个选项，原解析提到了 " + missing().join("、") + "。请对照原文修订，或驳回这道题。"}
+            </Text>
+          </If>
+        </View>
+      </If>
       <If when={!!details()} else={<Text style={{ ...ui.text, color: t.dangerText }}>题目数据不完整，无法审核答案。</Text>}>
-        <Tool icon={expanded() ? "chevron-up" : "chevron-down"} kind="quiet"
-          label={expanded() ? "收起答案与解析" : "审核答案与解析"} onPress={() => expanded.set(!expanded())} />
+        <If when={!editing()}>
+          <Tool icon={expanded() ? "chevron-up" : "chevron-down"} kind="quiet"
+            label={expanded() ? "收起答案与解析" : "审核答案与解析"} onPress={() => expanded.set(!expanded())} />
+        </If>
         <If when={expanded()}>
-          <Text style={{ ...ui.text, fontWeight: 600, color: t.selectionText }}>{details()?.key}</Text>
-          <ReadingText compact text={p.draft.activity.explanation} />
+          <View style={{ ...rail, gap: 8, flexWrap: "wrap" }}>
+            <Text style={{ ...ui.text, fontWeight: 600, color: t.selectionText, flexGrow: 1 }}>{details()?.key}</Text>
+            <If when={!!details()?.choices}>
+              <Tool label={editing() ? "取消修订" : "修订解析"} icon={editing() ? "x" : "pencil-line"}
+                kind="subtle" disabled={p.busy} onPress={toggleEditor} />
+            </If>
+          </View>
+          <If when={editing()} else={
+            <ReadingText compact text={p.draft.activity.explanation} />
+          }>
+            <Input multiline value={edit() ?? ""} readonly={p.busy} testID="draft-explanation" accessibilityLabel="修订后的解析"
+              onChange={(e) => edit.set(e.value)} placeholder="写下原文依据，解释选项的差异"
+              style={{ height: 124, padding: 11, fontSize: 14, lineHeight: 22, color: t.ink,
+                borderRadius: 9, borderWidth: 1, borderColor: t.borderStrong }} focusStyle={{ borderColor: t.mistBlue }} />
+            <Text style={{ ...ui.caption, color: count() > 900 ? t.dangerText : t.secondary }}>
+              {count() + " / 900 字　只修改本机解析。答案有误时请驳回题目。"}
+            </Text>
+          </If>
+          <If when={countMismatch() || (!editing() && warning())}>
+            <Checkbox checked={keepOriginal()} accessibilityLabel={keepLabel()} disabled={p.busy}
+              onChange={(e) => keepOriginal.set(e.checked)} focusVisibleStyle={toolFocus()}
+              style={{ ...rail, minHeight: 36, gap: 8, padding: 6, borderRadius: 8 }}
+              hoverStyle={{ backgroundColor: t.hover }} checkedStyle={{ backgroundColor: t.selected }}>
+              <CheckMark on={keepOriginal()} />
+              <Text style={{ ...ui.text, flex: 1 }}>{keepLabel()}</Text>
+            </Checkbox>
+          </If>
         </If>
       </If>
       <View style={{ ...rail, flexWrap: "wrap", justifyContent: "flex-end" }}>
-        <Tool icon="x" label="驳回" disabled={p.busy} onPress={() => p.review(false)} />
-        <Tool icon="check" label="加入学习活动" kind="brand" disabled={!details() || p.busy} onPress={() => p.review(true)} />
+        <Tool icon="x" label={p.guide ? "驳回这道题" : "驳回"} disabled={p.busy} onPress={() => p.review(false)} />
+        <Tool icon="check" label={editing() ? "保存修订并加入" : p.guide ? "加入 Studio 并答题" : "加入学习活动"}
+          kind="brand" disabled={!allowed()} onPress={() => { if (allowed()) p.review(true, editing() ? revision() : undefined); }} />
       </View>
     </View>
   );

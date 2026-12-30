@@ -2,7 +2,7 @@ import { effect, keymap, signal, Text, token, View } from "nsh";
 import { Button, Checkbox, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { CheckMark, hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
-import { requestedColumn, sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
+import { maximumLabel, requestedColumn, sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { DraftReview, SingleChoice, SubmitAnswer, choiceName } from "./StudyReview";
 import { chartState, Evidence, StudyData, StudyMap, type EvidenceActions } from "./StudyVisuals";
@@ -43,9 +43,9 @@ function TestCard(p: Actions & { question: StudyQuestion; selection: ReturnType<
     p.update(await api.study.get(p.pack.book, p.pack.id));
     await p.refresh();
   }
-  function review(approve: boolean) {
+  function review(approve: boolean, explanation?: string) {
     p.act(async () => {
-      await run({ op: "review_activity", draft: q().id, approve });
+      await api.reviewActivity(q().id, approve, explanation);
       await reload();
     });
   }
@@ -98,6 +98,7 @@ function TestCard(p: Actions & { question: StudyQuestion; selection: ReturnType<
                 text={(result()?.correct ? "回答正确" : "再想一想") + "　" + solution()}
                 style={{ ...ui.section, color: result()?.correct ? t.emeraldText : t.creamText }}
               />
+              <If when={!!result()?.explanation_edited}><Text style={ui.caption}>解析已手动修订</Text></If>
               <StudyText text={result()?.explanation ?? ""} style={{ color: t.ink, fontSize: 14, lineHeight: 22 }} />
             </View>
             <Tool
@@ -224,8 +225,11 @@ export function StudyPackView(
     chart = chartState();
   const expanded = signal(false),
     generationInfo = signal(false);
+  const summary = () => p.pack.chart_omitted
+    ? "模型图表未通过核对。请在「生成详情」中对照原文检查摘要。"
+    : p.pack.summary;
   const summaryLong = () =>
-    Array.from(p.pack.summary).length > (compact() ? 54 : 124) || p.pack.summary.split("\n").length > 3;
+    Array.from(summary()).length > (compact() ? 54 : 124) || summary().split("\n").length > 3;
   const tabs = [
     { id: "map", shortcut: "alt+1", label: p.pack.layout === "steps" ? "步骤" : "图解", icon: "network" },
     ...(p.pack.chart || fromSheet
@@ -266,7 +270,7 @@ export function StudyPackView(
     });
   }
   const series = () => metric()?.chart ?? p.pack.chart;
-  const computedHeader = () => !!series()?.bounds && (active() === "chart" || (!!p.pack.chart && !p.pack.local));
+  const computedHeader = () => !!series()?.bounds && (active() === "chart" || (!p.pack.local && (!!p.pack.chart || !!p.metric)));
   const groups = sourcesByDocument(p.pack);
   const used = groups.filter((g) => g.refs.length).length;
   return (
@@ -300,10 +304,10 @@ export function StudyPackView(
               <View selectable>
                 <If
                   when={summaryLong() && !expanded()}
-                  else={<StudyText text={p.pack.summary} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />}
+                  else={<StudyText text={summary()} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />}
                 >
                   <Text style={{ color: t.ink, fontSize: 15, lineHeight: 24, numberOfLines: compact() ? 2 : 3 }}>
-                    {p.pack.summary}
+                    {summary()}
                   </Text>
                 </If>
               </View>
@@ -396,18 +400,18 @@ export function StudyPackView(
                     backgroundColor: m().column === metric()?.column ? t.mistBlueSoft : t.paperSubtle,
                   }}
                 >
-                  <Text style={{ ...small(), ...tabularNums, fontWeight: 650 }}>{m().column}</Text>
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      flexShrink: 1,
-                      numberOfLines: 1,
-                      fontWeight: 600,
-                      color: m().column === metric()?.column ? t.mistBlueText : t.ink,
-                    }}
-                  >
-                    {m().chart.title.replace(/（选段.*）$/, "")}
-                  </Text>
+                  <View style={{ gap: 2, flexShrink: 1 }}>
+                    <View style={{ ...rail, gap: 6 }}>
+                      <Text style={{ ...small(), ...tabularNums, fontWeight: 650 }}>{m().column}</Text>
+                      <Text style={{ fontSize: 13, flexShrink: 1, numberOfLines: 1, fontWeight: 600,
+                        color: m().column === metric()?.column ? t.mistBlueText : t.ink }}>
+                        {m().chart.title.replace(/（选段.*）$/, "")}
+                      </Text>
+                    </View>
+                    <If when={(p.pack.metrics?.length ?? 0) > 1 && !!m().chart.bounds}>
+                      <Text style={{ ...small(), ...tabularNums, numberOfLines: 1 }}>{maximumLabel(m().chart)}</Text>
+                    </If>
+                  </View>
                 </Tab>
               )}
             </Each>

@@ -10,9 +10,11 @@ mod extract;
 #[cfg(feature = "ai")]
 pub(crate) mod model;
 mod notes;
+mod review;
 mod sources;
 use chart::Chart;
 pub(crate) use notes::snapshot;
+pub(crate) use review::drafts;
 pub use sources::StudyDocument;
 pub(crate) use sources::sources;
 
@@ -183,6 +185,7 @@ fn save(db: &Connection, origin: Origin<'_>, input: Generated) -> Result<Value> 
     let chart = input.chart.and_then(|v| Chart::checked(v, sources));
     let mut activities = vec![];
     let mut questions = vec![];
+    let choice_count = review::requested(&prompt);
     for q in input.questions {
         let point = at(&input.points, q.point)?;
         let clip = at(sources, point.source)?;
@@ -195,6 +198,7 @@ fn save(db: &Connection, origin: Origin<'_>, input: Generated) -> Result<Value> 
         });
         activities.push((
             key,
+            choice_count.is_some_and(|n| n != q.choices.len()),
             adaptive::Activity {
                 source: clip.id,
                 rev: clip.rev,
@@ -229,7 +233,7 @@ fn save(db: &Connection, origin: Origin<'_>, input: Generated) -> Result<Value> 
             title: format!("学习包 · {}", pack.title),
             content: Content::Chat {
                 prompt,
-                response: notes::overview(&pack, &[]),
+                response: notes::overview(&pack, &[], false),
             },
         },
     )?;
@@ -242,9 +246,11 @@ fn save(db: &Connection, origin: Origin<'_>, input: Generated) -> Result<Value> 
             evidence_digest
         ],
     )?;
-    for (key, a) in activities {
+    for (key, count_mismatch, a) in activities {
         if local {
             adaptive::create(db, key, a)?;
+        } else if count_mismatch {
+            adaptive::draft(db, key, a)?;
         } else {
             guide::publish_exercise(db, key, book, a)?;
         }
@@ -422,9 +428,11 @@ fn last_answer(db: &Connection, id: Uuid) -> Result<Option<Value>> {
     };
     let answer: Value = serde_json::from_str(&result)?;
     let picked: Value = serde_json::from_str(&body)?;
-    Ok(Some(
-        json!({"picked":picked,"correct":answer["correct"],"answer":answer["answer"],"explanation":answer["explanation"]}),
-    ))
+    let mut last = json!({"picked":picked,"correct":answer["correct"],"answer":answer["answer"],"explanation":answer["explanation"]});
+    if answer["explanation_edited"] == true {
+        last["explanation_edited"] = json!(true);
+    }
+    Ok(Some(last))
 }
 
 pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {

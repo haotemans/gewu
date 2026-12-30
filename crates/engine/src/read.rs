@@ -249,7 +249,7 @@ impl Engine {
             } => study::sources(db, book, documents, focus, limit.unwrap_or(64))?,
             StudyPack { book, id } => study::read(db, book, id)?,
             ReadingGuide { book, id } => guide::read(db, book, id)?,
-            Drafts { book } => adaptive::drafts(db, book)?,
+            Drafts { book } => study::drafts(db, book)?,
             Mastery { book } => adaptive::mastery(db, book)?,
             Graph { book } => {
                 active_book(db, book)?;

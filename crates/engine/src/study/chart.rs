@@ -109,6 +109,7 @@ struct Series {
     // are constraints, never a replacement for the heading or values.
     title: Option<String>,
     count: Option<usize>,
+    comparison: Option<String>,
 }
 
 // Positions in a validated series, including ties. This is a read-time
@@ -150,6 +151,30 @@ impl Chart {
         })
     }
 
+    // Use the exact same comparison in the approved model request and the note.
+    // Labels stay literal here. Escape them only at the Markdown boundary.
+    pub fn comparison(&self) -> Option<String> {
+        let bounds = self.bounds()?;
+        let group = |indices: &[usize]| {
+            let labels = indices
+                .iter()
+                .map(|&i| self.items[i].label.as_str())
+                .collect::<Vec<_>>();
+            let value = &self.items[indices[0]].number;
+            format!("{}（{}{}）", labels.join("、"), value, self.unit)
+        };
+        let n = self.items.len();
+        if bounds.minimum == bounds.maximum {
+            let value = &self.items[0].number;
+            return Some(format!("{n} 项数值相同，均为 {value}{}。", self.unit));
+        }
+        Some(format!(
+            "{n} 项，最小值为{}，最大值为{}。",
+            group(&bounds.minimum),
+            group(&bounds.maximum)
+        ))
+    }
+
     // An unsupported chart is omitted as a whole. Dropping individual
     // categories could turn a partial series into a misleading comparison.
     pub fn checked(raw: Value, sources: &[Selection]) -> Option<Self> {
@@ -159,6 +184,9 @@ impl Chart {
             let chart = extract::table(source, choice.source, Some(&choice.column))?;
             if choice.title.is_some_and(|title| title != chart.title)
                 || choice.count.is_some_and(|count| count != chart.items.len())
+                || choice
+                    .comparison
+                    .is_some_and(|facts| Some(facts) != chart.comparison())
             {
                 return None;
             }
@@ -330,6 +358,16 @@ mod tests {
         assert!(catalogue("标准误（选段）", 2).as_ref() == Some(&selected));
         assert!(catalogue("样本量（选段）", 2).is_none());
         assert!(catalogue("标准误（选段）", 4).is_none());
+        let checked = |facts: &str| {
+            Chart::checked(
+                json!({"source":1,"column":"C","comparison":facts}),
+                &sources,
+            )
+        };
+        let facts = selected.comparison().unwrap();
+        assert_eq!(facts, "2 项，最小值为乙组（1.2），最大值为甲组（2.4）。");
+        assert!(checked(&facts).is_some());
+        assert!(checked(&chart("B").unwrap().comparison().unwrap()).is_none());
         assert_eq!(selected.items[0].number, "2.4");
         assert_eq!(selected.items[1].label, "乙组");
         assert_eq!(chart("B").unwrap().items[1].number, "100");

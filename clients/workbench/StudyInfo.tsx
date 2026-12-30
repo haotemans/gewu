@@ -74,7 +74,7 @@ export function StudyInfo(p: EvidenceActions & { pack: StudyPack; groups: Return
           <Text style={{ ...caption(), color: t.ink, fontSize: 14, lineHeight: 22 }}>{p.pack.prompt}</Text>
         </View>
       </If>
-      <If when={!p.pack.local && (!!p.pack.chart?.bounds || !!requestedColumn(p.pack))}>
+      <If when={!p.pack.local && (!!p.pack.chart?.bounds || p.pack.chart_omitted || !!p.pack.metrics?.length)}>
         <View style={{ gap: 5, backgroundColor: t.paper, padding: 10, borderRadius: 8 }}>
           <Text style={{ ...caption(), color: t.creamText }}>模型原摘要 · 结论可能有误，数值请以原表为准</Text>
           <View selectable>
@@ -151,6 +151,16 @@ export function highlights(series: StudyChart) {
     group("min", bounds.minimum.length > 1 ? "并列最小值" : "最小值", bounds.minimum),
     group("max", bounds.maximum.length > 1 ? "并列最大值" : "最大值", bounds.maximum),
   ];
+}
+
+// A metric's maximum may be on a different row than its neighbour's.
+export function maximumLabel(series: StudyChart) {
+  const rows = series.bounds?.maximum;
+  if (!rows?.length) return "";
+  const value = series.items[rows[0]].number + series.unit;
+  if (rows.length === series.items.length) return "各项均为 " + value;
+  if (rows.length > 1) return "并列最大 " + value + " · " + rows.length + " 项";
+  return "最大 " + series.items[rows[0]].label + " " + value;
 }
 
 export function StudyBounds(p: { chart: StudyChart; index: number; select: (i: number) => void }) {

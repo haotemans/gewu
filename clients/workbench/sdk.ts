@@ -189,7 +189,7 @@ export type AgentPreview = Omit<OutboundPreview, "payload"> & {
   max_calls: number; max_tools: number; request_bytes: number;
   payload: { instruction: string; evidence: {
     sources: ((Source | { n: number }) & { title: string; text: string })[];
-    columns?: { source: number; column: string; title: string; count: number }[];
+    columns?: { source: number; column: string; title: string; count: number; comparison?: string }[];
   } };
 };
 export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
@@ -206,7 +206,7 @@ export type ReadingNotePlan = {
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };
 export type ReadingNotePreview = { title: string; markdown: string; approval_digest: string };
-export type Answer = { correct: boolean; answer: unknown; explanation: string };
+export type Answer = { correct: boolean; answer: unknown; explanation: string; explanation_edited?: boolean };
 export const endpoint = "http://127.0.0.1:8792/ui/";
 async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSignal): Promise<T> {
   const res = await fetch(endpoint + op, {
@@ -289,6 +289,9 @@ async function layoutRequest(window: string, body: object): Promise<ReadingLayou
   }
 }
 export const api = {
+  reviewActivity: (draft: string, approve: boolean, explanation?: string) => run(
+    approve && explanation !== undefined ? { op: "approve_revised_activity", draft, explanation } : { op: "review_activity", draft, approve },
+  ),
   reviewContinuation: (book: string, after?: string) =>
     query<ReviewContinuation>("review_continuation", { book, after }),
   learningGoal: (book: string) => query<LearningGoal>("learning_goal", { book }),
@@ -408,6 +411,8 @@ export const api = {
 
 export type Draft = {
   draft: string;
+  unlisted_choices?: string[];
+  requested_choices?: number;
   activity: { topic: string; prompt: string; exercise: unknown; explanation: string };
 };
 

@@ -510,12 +510,17 @@ export function ReaderAgent(p: {
               <If when={!!preview()?.payload.evidence.columns?.length}>
                 <View style={{ ...group(), gap: 6 }}>
                   <Text style={{ ...title(), fontSize: 14 }}>可对比的工作表指标</Text>
-                  <Text style={small()}>一并发送下列候选列。数值会从已选原文读取。</Text>
+                  <Text style={small()}>以下列名和核算结果将一并发送。每列只比较选段中的前 8 项。</Text>
                   <Each of={preview()?.payload.evidence.columns ?? []} key={(c) => c.source + "/" + c.column}>
                     {(c) => (
-                      <Text style={{ ...small(), ...tabularNums, color: t.ink }}>
-                        {"原文 " + c().source + " · " + c().column + " 列　" + c().title + " · " + c().count + " 项"}
-                      </Text>
+                      <View style={{ gap: 2, paddingVertical: 3 }}>
+                        <Text style={{ ...small(), ...tabularNums, color: t.ink, fontWeight: 600 }}>
+                          {"原文 " + c().source + " · " + c().column + " 列　" + c().title + " · " + c().count + " 项"}
+                        </Text>
+                        <If when={!!c().comparison}>
+                          <Text style={{ ...small(), ...tabularNums }}>{c().comparison}</Text>
+                        </If>
+                      </View>
                     )}
                   </Each>
                 </View>

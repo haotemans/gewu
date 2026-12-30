@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint, type Doc, type StudyPack } from "./sdk";
-import { elapsed, highlights, requestedColumn, sourcesByDocument } from "./StudyInfo";
+import { elapsed, highlights, maximumLabel, requestedColumn, sourcesByDocument } from "./StudyInfo";
 import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
 
@@ -53,7 +53,8 @@ function sample(): StudyPack {
   };
 }
 
-async function launch(online = true, windows = false) {
+async function launch(online = true, windows = false, missing = false, requested?: number) {
+  let correction: string | undefined;
   const pack = sample();
   const entries: Doc[] = [note, file];
   const saved = { ...note, id: "saved", title: "复习笔记" };
@@ -89,11 +90,13 @@ async function launch(online = true, windows = false) {
             .filter((q) => q.state === "pending")
             .map((q) => ({
               draft: q.id,
+              unlisted_choices: missing ? ["D"] : undefined,
+              requested_choices: requested,
               activity: {
                 topic: "实验",
                 prompt: q.prompt,
                 exercise: { kind: "multiple", choices: q.choices, answers: [1] },
-                explanation: "人数更多。",
+                explanation: missing ? "选项 B 人数更多，D 项错误。" : "人数更多。",
               },
             })),
         },
@@ -181,6 +184,7 @@ async function launch(online = true, windows = false) {
                   column: m.column,
                   title: m.chart.title,
                   count: m.chart.items.length,
+                  comparison: "2 项，最小值为甲组（37人），最大值为乙组（61人）。",
                 })),
               },
             },
@@ -210,9 +214,13 @@ async function launch(online = true, windows = false) {
           return { body: { revision: pack.revision, checked: pack.checked } };
         }
         if (c.op === "review_activity") pack.questions[0].state = c.approve ? "ready" : "rejected";
+        if (c.op === "approve_revised_activity") {
+          pack.questions[0].state = "ready";
+          correction = c.explanation;
+        }
         if (c.op === "submit") {
           const q = pack.questions.find((v) => v.id === c.activity)!;
-          q.last = { answer: [1], picked: c.reply, explanation: "人数更多。", correct: c.reply[0] === 1 };
+          q.last = { answer: [1], picked: c.reply, explanation: correction ?? "人数更多。", explanation_edited: !!correction, correct: c.reply[0] === 1 };
           return { body: q.last };
         }
         if (c.op === "save_reading_note") {
@@ -562,10 +570,15 @@ test("an unverified model chart stays omitted while verified worksheet data is a
   await app.press("id:studio-generate");
   await app.press("预览 Agent 任务");
   await app.waitFor("原文 2 · B 列　参与人数 · 2 项");
+  expect(app.texts()).toContain("2 项，最小值为甲组（37人），最大值为乙组（61人）。");
   expect(starts).toHaveLength(0);
   await app.press("确认调用 Agent");
   await app.waitFor("模型图表未通过原文核对，已略过。可在「原表」中直接对比工作表数据。");
   expect(app.count("id:study-chart")).toBe(0);
+  expect(app.texts()).not.toContain(pack.summary);
+  await app.press("生成详情");
+  await app.waitFor(pack.summary);
+  await app.press("收起详情");
   await app.press("id:pack-chart");
   await app.waitFor("id:study-chart");
   await app.press("label:乙组 61人");
@@ -654,4 +667,92 @@ test("a question naming a column opens its local plot without another request an
   await app.waitFor("确认保存笔记");
   expect(JSON.parse(notes[0]).plan.pack.metric).toBe(undefined);
   expect(starts).toHaveLength(1);
+});
+
+async function openFlaggedDraft() {
+  const context = await launch(true, false, true);
+  const { app } = context;
+  await app.press("根据资料生成");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-quiz");
+  await app.press("id:pack-quiz");
+  await app.waitFor("请核对解析中的选项");
+  expect(app.texts()).toContain("本题只有 3 个选项，原解析提到了 D。请对照原文修订，或驳回这道题。");
+  expect(app.enabled("加入学习活动")).toBe(false);
+  expect(app.texts()).not.toContain("选项 B 人数更多，D 项错误。");
+  await app.press("审核答案与解析");
+  await app.waitFor("修订解析");
+  return context;
+}
+
+test("revise only the explanation before approval and keep the grading key hidden until submission", async () => {
+  const { app, commands, starts } = await openFlaggedDraft();
+  expect(app.enabled("加入学习活动")).toBe(false);
+  await app.press("修订解析");
+  await app.waitFor("id:draft-explanation");
+  expect(app.value("id:draft-explanation")).toBe("选项 B 人数更多，D 项错误。");
+  expect(app.enabled("保存修订并加入")).toBe(false);
+  await app.clear("id:draft-explanation");
+  expect(app.enabled("保存修订并加入")).toBe(false);
+  const revision = "甲组 37 人，乙组 61 人，因此乙组的样本量较大。";
+  await app.type("id:draft-explanation", revision);
+  expect(commands).toHaveLength(0);
+  await app.press("保存修订并加入");
+  await app.waitFor("id:pack-choice-1");
+  expect(JSON.parse(commands[0]).command).toEqual({ op: "approve_revised_activity", draft: "q1", explanation: revision });
+  expect(app.texts()).not.toContain(revision);
+  await app.press("id:pack-choice-1");
+  await app.press("提交答案");
+  await app.waitFor("解析已手动修订");
+  expect(app.texts()).toContain(revision);
+  expect(app.texts()).not.toContain("选项 B 人数更多，D 项错误。");
+  expect(starts).toHaveLength(1);
+});
+
+test("a reviewer can cancel an edit and explicitly keep a flagged original", async () => {
+  const { app, commands } = await openFlaggedDraft();
+  await app.setViewport(406, 782);
+  await app.press("修订解析");
+  await app.clear("id:draft-explanation");
+  await app.type("id:draft-explanation", "不要提交草稿");
+  await app.press("取消修订");
+  await app.waitFor("选项 B 人数更多，D 项错误。");
+  expect(commands).toHaveLength(0);
+  await app.press("label:我已核对，保留原解析");
+  expect(app.enabled("加入学习活动")).toBe(true);
+  await app.press("加入学习活动");
+  await app.waitFor("id:pack-choice-0");
+  expect(JSON.parse(commands[0]).command).toEqual({ op: "review_activity", draft: "q1", approve: true });
+});
+
+test("each worksheet column reports its own exact maximum, including ties", () => {
+  const series = sample().chart!;
+  expect(maximumLabel(series)).toBe("最大 乙组 61人");
+  const items = series.items.map((item) => ({ ...item, number: "0.32" }));
+  const same = { ...series, items, unit: "%", bounds: { minimum: [0, 1], maximum: [0, 1] } };
+  expect(maximumLabel(same)).toBe("各项均为 0.32%");
+  expect(maximumLabel({ ...same, items: [...items, { ...items[0], number: "-1" }],
+    bounds: { minimum: [2], maximum: [0, 1] } })).toBe("并列最大 0.32% · 2 项");
+  expect(maximumLabel({ ...series, bounds: undefined })).toBe("");
+});
+
+test("a different number of options requires a decision even if only the explanation was edited", async () => {
+  const { app, commands } = await launch(true, false, false, 4);
+  await app.press("根据资料生成");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-quiz");
+  await app.press("id:pack-quiz");
+  await app.waitFor("请核对选项数量");
+  expect(app.enabled("加入学习活动")).toBe(false);
+  await app.press("审核答案与解析");
+  await app.press("修订解析");
+  await app.type("id:draft-explanation", "请查看表格。");
+  expect(app.enabled("保存修订并加入")).toBe(false);
+  await app.press("label:我已核对，接受当前选项数量");
+  expect(app.enabled("保存修订并加入")).toBe(true);
+  await app.press("驳回");
+  await app.waitFor("这道题已驳回，不计入练习，也不会保存到笔记。");
+  expect(JSON.parse(commands[0]).command).toEqual({ op: "review_activity", draft: "q1", approve: false });
 });

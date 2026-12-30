@@ -313,6 +313,13 @@ pub fn dispatch(db: &Connection, key: Uuid, cmd: Command) -> Result<(&'static st
             }
             adaptive::review(db, draft, approve)?
         }
+        ApproveRevisedActivity { draft, explanation } => {
+            guide::check_activity(db, draft)?;
+            if !guide::bounded(&explanation, 900) {
+                return Err("invalid revised explanation".into());
+            }
+            adaptive::approve_revised(db, draft, explanation.trim().to_owned())?
+        }
         CreateActivity { activity } => adaptive::create(db, key, activity)?,
         ApplyLearningAdjustment {
             book,

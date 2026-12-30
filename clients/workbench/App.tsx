@@ -1635,9 +1635,9 @@ function App() {
     ].join("\n\n"));
     mode.set("发送预览");
   }
-  function review(d: Draft, approve: boolean) {
+  function review(d: Draft, approve: boolean, explanation?: string) {
     safe(async () => {
-      await run({ op: "review_activity", draft: d.draft, approve });
+      await api.reviewActivity(d.draft, approve, explanation);
       await refresh();
       if (!drafts().length) studio.set("");
     });
@@ -2940,6 +2940,7 @@ function App() {
                       <If when={!result()?.correct && !!referenceAnswer(quiz()!,result()!)}>
                         <Text style={ui.section}>{"参考答案  " + referenceAnswer(quiz()!,result()!)}</Text>
                       </If>
+                      <If when={!!result()?.explanation_edited}><Text style={ui.caption}>解析已手动修订</Text></If>
                       <ReadingText text={result()?.explanation ?? ""} />
                     </View>
                     <If when={!!scratch().trim()}>
@@ -3733,7 +3734,7 @@ function App() {
                   </If>
                   <If when={studio() === "待审核练习"}>
                     <Each of={drafts()} key={(d) => d.draft}>
-                      {(d) => <DraftReview draft={d()} busy={busy()} review={(yes) => review(d(),yes)} />}
+                      {(d) => <DraftReview draft={d()} busy={busy()} review={(yes, text) => review(d(), yes, text)} />}
                     </Each>
                   </If>
                   <If when={practicing()}>{activityList(activities)}</If>

@@ -2,7 +2,7 @@ import { Scroll, Text, View, signal, type ScrollRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Tool, toolFocus } from "./ReaderControls";
 import { Icon } from "./Art";
-import { SingleChoice, SubmitAnswer } from "./StudyReview";
+import { DraftReview, SingleChoice, SubmitAnswer } from "./StudyReview";
 import { GuideVisuals } from "./GuideVisuals";
 import { ReadingText } from "./IndexedReader";
 import {
@@ -100,6 +100,7 @@ function Practice(p: {
               ? result()?.correct ? "回答正确" : "再想一想，正确答案是 " + String.fromCharCode(65 + choices.findIndex((_, i) => correct(i)))
               : result()?.correct ? "已记住" : "已加入复习"}
           </Text>
+          <If when={!!result()?.explanation_edited}><Text style={ui.caption}>解析已手动修订</Text></If>
           <If when={!!choices.length}><ReadingText compact text={result()?.explanation ?? ""} /></If>
           <Text style={small()}>本次作答已计入 Studio 学习记录。</Text>
           <Action label="再练一次" icon="rotate-ccw" press={retry} disabled={p.busy} />
@@ -109,32 +110,11 @@ function Practice(p: {
   );
 }
 
-function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean) => void; reload: () => void }) {
-  const expanded = signal(false);
-  const exercise = () => p.draft?.activity.exercise as { choices: string[]; answers: number[] } | undefined;
+function Pending(p: { draft?: Draft; busy: boolean; review: (approve: boolean, explanation?: string) => void; reload: () => void }) {
   return (
-    <View style={{ ...card(), gap: 12 }}>
-      <Text style={title()}>随堂题 · 待审核</Text>
-      <If when={!!p.draft} else={<Action label="重新载入审核结果" press={p.reload} disabled={p.busy} />}>
-        <ReadingText text={p.draft?.activity.prompt ?? ""} />
-        <Each of={exercise()?.choices ?? []}>
-          {(choice, i) => (
-            <Text style={{ fontSize: 14, color: t.secondary }}>
-              {String.fromCharCode(65 + i()) + ". " + choice()}
-            </Text>
-          )}
-        </Each>
-        <Tool label={expanded() ? "收起答案与解析" : "审核答案与解析"} kind="quiet"
-          icon={expanded() ? "chevron-up" : "chevron-down"} onPress={() => expanded.set(!expanded())} />
-        <If when={expanded()}>
-          <Text style={small()}>
-            {"答案 " + String.fromCharCode(65 + (exercise()?.answers[0] ?? 0)) + "   " + p.draft?.activity.explanation}
-          </Text>
-        </If>
-        <Action label="加入 Studio 并答题" kind="submit" disabled={p.busy} press={() => p.review(true)} />
-        <Action label="驳回这道题" disabled={p.busy} press={() => p.review(false)} />
-      </If>
-    </View>
+    <If when={!!p.draft} else={<Action label="重新载入审核结果" press={p.reload} disabled={p.busy} />}>
+      <DraftReview guide draft={p.draft!} busy={p.busy} review={p.review} />
+    </If>
   );
 }
 
@@ -169,9 +149,9 @@ export function GuidePanel(p: {
       scrollTop();
     });
   }
-  function review(approve: boolean) {
+  function review(approve: boolean, explanation?: string) {
     void p.task(async () => {
-      await run({ op: "review_activity", draft: created(), approve });
+      await api.reviewActivity(created(), approve, explanation);
       await load();
     });
   }

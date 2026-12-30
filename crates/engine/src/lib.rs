@@ -73,6 +73,10 @@ pub enum Command {
         draft: Uuid,
         approve: bool,
     },
+    ApproveRevisedActivity {
+        draft: Uuid,
+        explanation: String,
+    },
     CreateActivity {
         activity: adaptive::Activity,
     },

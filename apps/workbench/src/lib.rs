@@ -167,6 +167,7 @@ fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
                     | Command::SetStudyChecks { .. }
                     | Command::SaveReadingNote { .. }
                     | Command::ReviewActivity { .. }
+                    | Command::ApproveRevisedActivity { .. }
                     | Command::SetLearningGoal { .. }
                     | Command::ClearLearningGoal { .. }
                     | Command::RestoreLearningPlan { .. }

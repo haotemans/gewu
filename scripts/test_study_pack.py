@@ -86,6 +86,8 @@ def review(request):
         pack["points"][0]["quote"] = "不存在的原文"
     elif goal == "bad quiz":
         pack["questions"][0]["answer"] = 8
+    elif goal == "三选一":
+        pack["questions"][0]["explanation"] = "选项 B 准确。A 是乙组人数，C 是总人数，D 也不是甲组人数。"
     return "```json\n" + json.dumps(pack, ensure_ascii=False) + "\n```"
 
 
@@ -164,8 +166,9 @@ def verify(binary, root):
             assert [s["n"] for s in shown["payload"]["evidence"]["sources"]] == list(range(1, n + 1))
             assert all(set(row) == {"n", "text", "title"} for row in shown["payload"]["evidence"]["sources"])
             assert shown["payload"]["evidence"]["columns"] == [
-                dict(source=35, column=col, title=name + "（选段）", count=2)
-                for col, name in [("B", "人数"), ("C", "均分")]]
+                dict(source=35, column=col, title=name + "（选段）", count=2,
+                     comparison=f"2 项，最小值为甲组（{lo}），最大值为乙组（{hi}）。")
+                for col, name, lo, hi in [("B", "人数", "37", "61"), ("C", "均分", "85.5", "89")]]
             job = shown["request"]
             confirm = dict(request=job, allow_cloud=True)
             expect("agent-start", dict(confirm, study_pack=False), h, 409)
@@ -253,6 +256,39 @@ def verify(binary, root):
         change_plan = dict(commit["command"], plan=plan, approval_digest=shown["approval_digest"])
         assert expect("run", dict(request=append, command=change_plan), h)["rev"] == 2
         assert len(expect("query", dict(links, rev=2), h)) == 8
+        # Keep useful source material even if a model refers to a nonexistent
+        # choice. Only a reviewed explanation can reach a graded note.
+        flagged = generate("三选一")
+        pending = expect("query", flagged, h)
+        draft, stale = [q["id"] for q in pending["questions"]]
+        assert all(q["state"] == "pending" and "explanation" not in q for q in pending["questions"])
+        queue = {row["draft"]: row for row in expect("snapshot", dict(book=book), h)["drafts"]}
+        assert queue[draft]["unlisted_choices"] == ["D"] and "unlisted_choices" not in queue[stale]
+        assert queue[stale]["requested_choices"] == 3 and "requested_choices" not in queue[draft]
+        assert "prompt" not in queue[stale]
+        original = queue[draft]["activity"]["explanation"]
+        revision = "实验班 B2 是 37，另一个小组有 61 人。"
+        corrected = dict(op="approve_revised_activity", draft=draft, explanation=revision)
+        count = len(calls)
+        for invalid in ("", "  ", original, "字"*901, "含\x00控制字符"):
+            run(409, **dict(corrected, explanation=invalid))
+        run(409, **dict(corrected, answer=0))
+        run(409, op="submit", activity=draft, reply=[1])
+        edit = dict(request=fresh(), command=corrected)
+        assert expect("run", edit, h)["state"] == "approved"
+        assert expect("run", edit, h)["state"] == "approved"
+        run(409, **corrected)
+        clean = expect("query", flagged, h)
+        assert clean["questions"][0]["state"] == "ready" and revision not in str(clean)
+        grade = run(op="submit", activity=draft, reply=[1])
+        assert grade["correct"] and grade["explanation_edited"] and grade["explanation"] == revision
+        assert grade["answer"] == [1] and original not in str(grade)
+        edit_plan = dict(book=book, title="复核笔记", memo="", include_quote=False,
+                         pack=dict(id=flagged["id"], revision=1, answers=True))
+        edit_preview = dict(op="reading_note_preview", request=fresh(), plan=edit_plan)
+        text = expect("query", edit_preview, h)["markdown"]
+        assert "解析已手动修订" in text and revision in text and original not in text
+        assert len(calls) == count
         omitted = expect("query", generate("bad data"), h)
         assert omitted["chart_omitted"] and not omitted["chart"] and len(omitted["points"]) == 4
         assert [m["column"] for m in omitted["metrics"] if not m["primary"]] == ["B", "C"]
@@ -261,7 +297,9 @@ def verify(binary, root):
         info = dict(id=omitted["id"], revision=1, answers=False)
         plain = dict(book=book, title="选段记录", memo="", include_quote=False, pack=info)
         view = dict(preview, request=fresh(), plan=plain)
-        assert "| 甲组 |" not in expect("query", view, h)["markdown"]
+        without_chart = expect("query", view, h)["markdown"]
+        assert "| 甲组 |" not in without_chart and "模型图表未通过原文核对" in without_chart
+        assert omitted["summary"] not in without_chart
         derived = expect("query", dict(view, plan=dict(plain, pack=dict(info, metric="B"))), h)
         assert "本地原表 · 人数" in derived["markdown"] and "| 甲组 | 37 |" in derived["markdown"]
         # Even an uncited source must remain immutable. The AI references
@@ -325,9 +363,12 @@ def verify(binary, root):
         h = credentials(session)
         assert expect("query", reopen, h)["id"] == uid
         assert expect("query", result, h) == pack
+        last = expect("query", flagged, h)["questions"][0]["last"]
+        assert last["explanation_edited"] and last["explanation"] == revision
         items = expect("snapshot", dict(book=book), h)["items"]
         assert next(d for d in items if d["id"] == uid)["study_pack"]
         apply(op="archive", id=ids[0], rev=1, archived=True)
+        run(409, **dict(corrected, draft=stale))
         expect("query", result, h, 409)
         run(409, op="submit", activity=first, reply=[1])
         expect("query", dict(preview, request=fresh()), h, 409)

@@ -42,38 +42,10 @@ fn exercise_text(input: &str) -> String {
     out
 }
 
-// The model may describe a different ordering even when the numbers
-// themselves are correct. Publish the result of comparing the displayed
-// values. Keep the original prose in the interactive pack for review.
-fn comparison(chart: &Chart) -> Option<String> {
-    let bounds = chart.bounds()?;
-    let group = |indices: &[usize]| {
-        let labels = indices
-            .iter()
-            .map(|&i| plain(&chart.items[i].label))
-            .collect::<Vec<_>>();
-        let value = &chart.items[indices[0]].number;
-        format!("{}（{}{}）", labels.join("、"), value, plain(&chart.unit))
-    };
-    let n = chart.items.len();
-    if bounds.minimum == bounds.maximum {
-        let value = &chart.items[0].number;
-        return Some(format!(
-            "本机核算 · 图中 {n} 项数值相同，均为 {value}{}。",
-            plain(&chart.unit)
-        ));
-    }
-    Some(format!(
-        "本机核算 · 图中 {n} 项，最小值为{}，最大值为{}。",
-        group(&bounds.minimum),
-        group(&bounds.maximum)
-    ))
-}
-
 fn table(out: &mut String, chart: &Chart, heading: &str) {
     let _ = write!(out, "\n\n### {heading}");
-    if let Some(facts) = comparison(chart) {
-        let _ = write!(out, "\n\n{facts}");
+    if let Some(facts) = chart.comparison() {
+        let _ = write!(out, "\n\n本机核算 · 图中 {}", plain(&facts));
     }
     out.push_str("\n\n| 类别 | 数值 | 来源 |\n| --- | ---: | --- |");
     for b in &chart.items {
@@ -88,7 +60,7 @@ fn table(out: &mut String, chart: &Chart, heading: &str) {
     }
 }
 
-pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
+pub(super) fn overview(pack: &Pack, checked: &[usize], include_worksheet: bool) -> String {
     let kind = if pack.local {
         "本地原文摘录"
     } else {
@@ -98,8 +70,10 @@ pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
         "## {}\n\n{}　\n{}\n\n### {}\n",
         plain(&pack.title),
         kind,
-        if !pack.local && pack.chart.is_some() {
+        if !pack.local && (pack.chart.is_some() || include_worksheet) {
             "图表比较取自下方已核对的数值。模型原摘要可在学习包的「生成详情」中查看。".into()
+        } else if pack.chart_omitted {
+            "模型图表未通过原文核对，已略过。请在学习包的「生成详情」中核对模型原摘要。".into()
         } else {
             plain(&pack.summary)
         },
@@ -154,7 +128,7 @@ pub(crate) fn snapshot(
     if loaded.revision != plan.revision {
         return Err("study checklist changed, preview again".into());
     }
-    let mut text = overview(&loaded.pack, &loaded.checked);
+    let mut text = overview(&loaded.pack, &loaded.checked, plan.metric.is_some());
     let mut refs = BTreeSet::new();
     if let Some(column) = plan.metric.as_deref() {
         let extra = loaded
@@ -215,8 +189,13 @@ pub(crate) fn snapshot(
             };
             write!(
                 text,
-                "\n\n{result} · 答案 {}　{}",
+                "\n\n{result} · 答案 {}{}　{}",
                 (b'A' + correct as u8) as char,
+                if last["explanation_edited"] == true {
+                    " · 解析已手动修订"
+                } else {
+                    ""
+                },
                 exercise_text(last["explanation"].as_str().ok_or("missing explanation")?)
             )?;
         }

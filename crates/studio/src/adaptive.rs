@@ -1,4 +1,5 @@
 //! Declarative activities, with no executable content. All mutations share Engine's request transaction.
+mod choice_review;
 mod experiments;
 mod path;
 use super::*;
@@ -167,11 +168,34 @@ pub fn drafts(db: &Connection, book: Uuid) -> Result<Value> {
     let mut rows = stmt.query([book.to_string()])?;
     let mut out = vec![];
     while let Some(row) = rows.next()? {
-        out.push(json!({"draft":row.get::<_,String>(0)?,"activity":serde_json::from_str::<Value>(&row.get::<_,String>(1)?)?}))
+        // Preserve unfamiliar draft shapes so the rest of Studio can
+        // still load and the reviewer can explicitly reject them.
+        let activity: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let mut draft = json!({"draft":row.get::<_,String>(0)?, "activity":activity});
+        if activity["exercise"]["kind"] == "multiple"
+            && let Some(choices) = activity["exercise"]["choices"].as_array()
+            && let Some(text) = activity["explanation"].as_str()
+        {
+            let missing = choice_review::missing(text, choices.len());
+            if !missing.is_empty() {
+                draft["unlisted_choices"] = json!(missing);
+            }
+        }
+        out.push(draft);
     }
     Ok(Value::Array(out))
 }
 pub fn review(db: &Connection, id: Uuid, approve: bool) -> Result<Value> {
+    decide(db, id, approve, None)
+}
+
+/// Keep the original draft immutable. The only editable field on approval
+/// is the explanation, never the grading key, choices or evidence.
+pub fn approve_revised(db: &Connection, id: Uuid, explanation: String) -> Result<Value> {
+    decide(db, id, true, Some(explanation))
+}
+
+fn decide(db: &Connection, id: Uuid, approve: bool, explanation: Option<String>) -> Result<Value> {
     let state = if approve { "approved" } else { "rejected" };
     let data: String = db.query_row(
         "UPDATE activity_drafts SET state=? WHERE id=? AND state='pending' RETURNING data",
@@ -179,7 +203,16 @@ pub fn review(db: &Connection, id: Uuid, approve: bool) -> Result<Value> {
         |r| r.get(0),
     )?;
     if approve {
-        create(db, id, serde_json::from_str(&data)?)?;
+        let mut activity: Activity = serde_json::from_str(&data)?;
+        if let Some(text) = explanation {
+            if !matches!(activity.exercise, Exercise::Multiple { .. })
+                || text.trim() == activity.explanation.trim()
+            {
+                return Err("expected a revised choice explanation".into());
+            }
+            activity.explanation = text;
+        }
+        create(db, id, activity)?;
     }
     Ok(json!({"draft":id,"state":state}))
 }
@@ -276,9 +309,13 @@ pub fn submit(db: &Connection, key: Uuid, id: Uuid, reply: Value) -> Result<Valu
         gewu_storage::QuestionGrade::Studio,
     )?;
     let progress = track(db, key, &book, &a.topic, correct)?;
-    Ok(
-        json!({"activity":id,"correct":correct,"answer":answer,"explanation":a.explanation,"progress":progress}),
-    )
+    let mut result = json!({"activity":id,"correct":correct,"answer":answer,"explanation":a.explanation,"progress":progress});
+    if matches!(a.exercise, Exercise::Multiple { .. })
+        && db.prepare_cached("SELECT 1 FROM activity_drafts WHERE id=? AND state='approved' AND json_extract(data,'$.explanation')<>?")?
+           .exists(params![id.to_string(), a.explanation])? {
+        result["explanation_edited"] = json!(true);
+    }
+    Ok(result)
 }
 pub fn schedule(db: &Connection, book: Option<Uuid>, limit: usize) -> Result<Value> {
     let mut stmt=db.prepare("SELECT a.id,a.topic,a.book,s.total,s.earned,s.streak,s.due,
