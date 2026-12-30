@@ -14,6 +14,7 @@ async function launch(native: boolean, stale: boolean, paged = false, head: Head
   let next = 0, confirmed = false, generation = 0, revised = false;
   const app = await open("./App.tsx", {
     width: 1280, height: 900, clock: {},
+    storage: { "gewu.workspace-mode": "research" },
     network: {
       ["POST " + endpoint + "status"]: { body: {
         session: "ui", demo: false, model: null, research_publication: native,

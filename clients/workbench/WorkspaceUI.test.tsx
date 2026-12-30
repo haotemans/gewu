@@ -10,13 +10,15 @@ const docs = [12, 8, 1, 5, 3, 4, 2].map((n) =>
 const exercise = { kind:"multiple", choices:["甲","乙","丙"] };
 const quiz = { id:"quiz", topic:"集合自测", book:book.id, kind:exercise.kind, step:"practice", attempts:0, streak:0 };
 
-async function launch(options: { single?: boolean; appearance?: string } = {}) {
+async function launch(options: { single?: boolean; appearance?: string; mode?: string; mixed?: boolean } = {}) {
   const sent: string[] = [], lookups: string[] = [], writes: string[] = [];
+  const items = options.mixed ? [...docs, { ...book, id: "f", title: "文献.pdf", kind: "file" }] : docs;
   const app = await open("./App.tsx", {
     width:1440, height:920, clock:{}, colorScheme:"light",
-    storage:options.appearance ? { "gewu.appearance":options.appearance } : {},
+    storage: { ...(options.appearance ? { "gewu.appearance":options.appearance } : {}),
+      ...(options.mode ? { "gewu.workspace-mode":options.mode } : {}) },
     network: {
-      ["POST "+endpoint+"status"]: {body:{session:"ui",demo:true,model:"fixture"}},
+      ["POST "+endpoint+"status"]: {body:{session:"ui",demo:true,model:"fixture",research_publication:true}},
       ["POST "+endpoint+"changes"]: {open:true},
       ["POST "+endpoint+"list"]: ({body}) => {
         const req = JSON.parse(body!);
@@ -25,7 +27,7 @@ async function launch(options: { single?: boolean; appearance?: string } = {}) {
       },
       ["POST "+endpoint+"checkpoint"]: {body:[]},
       ["POST "+endpoint+"layout"]: {body:{book:null,generation:0,layout:null}},
-      ["POST "+endpoint+"snapshot"]: {body:{cursor:"0",books:[book],items:docs,drafts:[],plan:[quiz],
+      ["POST "+endpoint+"snapshot"]: {body:{cursor:"0",books:[book],items,drafts:[],plan:[quiz],
         progress:{attempts:0,earned:0,possible:0}}},
       ["POST "+endpoint+"query"]: ({body}) => {
         const req = JSON.parse(body!);
@@ -47,6 +49,79 @@ async function launch(options: { single?: boolean; appearance?: string } = {}) {
   await app.waitFor(docs[0].title);
   return { app, sent, lookups, writes };
 }
+
+test("workspace layouts prioritize different tools without reloading or sending the draft", async () => {
+  const { app, sent, lookups, writes } = await launch({mode:"invalid", mixed:true});
+  expect(app.count("label:侧栏 Studio")).toBe(1);
+  expect(app.count("label:查看学习进度")).toBe(1);
+  expect(app.count("审阅稿")).toBe(0);
+  await app.type("id:workspace-question", "未发送的思路");
+  await app.press("label:勾选 第 1 章");
+  await app.press("label:科研模式");
+  await app.waitFor("研读对话");
+  expect(app.storage()["gewu.workspace-mode"]).toBe("research");
+  expect(app.count("label:研读已选资料")).toBe(1);
+  expect(app.count("审阅稿")).toBe(1);
+  expect(app.count("label:侧栏 Studio")).toBe(0);
+  expect(app.count("label:查看学习进度")).toBe(0);
+  expect(app.value("id:side-question")).toBe("未发送的思路");
+  expect(app.count("id:workspace-question")).toBe(0);
+  const top = (title: string) => app.layout("label:打开 " + title)!.y;
+  expect(top("文献.pdf")).toBeLessThan(top("第 1 章"));
+  await app.press("label:工作模式");
+  await app.waitFor("id:workspace-question");
+  expect(app.count("id:inspector-scroll")).toBe(0);
+  expect(app.count("审阅稿")).toBe(0);
+  expect(app.count("label:查看学习进度")).toBe(0);
+  expect(top("第 1 章")).toBeLessThan(top("文献.pdf"));
+  expect(app.value("id:workspace-question")).toBe("未发送的思路");
+  expect(app.count("label:取消选用 第 1 章")).toBe(0);
+  await app.press("label:切换右栏");
+  expect(app.value("id:side-question")).toBe("未发送的思路");
+  await app.press("label:学习模式");
+  expect(app.count("label:侧栏 Studio")).toBe(1);
+  expect(app.value("id:workspace-question")).toBe("未发送的思路");
+  await app.press("label:工作模式");
+  expect(app.value("id:side-question")).toBe("未发送的思路");
+  expect(app.storage()["gewu.workspace-mode"]).toBe("work");
+  expect([...sent,...lookups,...writes]).toHaveLength(0);
+});
+
+test("switching around an unsaved note preserves its editor and open notebook", async () => {
+  const { app, sent, writes } = await launch({mode:"work"});
+  expect(app.count("id:inspector-scroll")).toBe(0);
+  await app.press("label:打开 第 1 章");
+  await app.waitFor("id:note-editor");
+  await app.type("id:note-editor", "未保存的想法");
+  for (const name of ["科研","学习","工作"]) {
+    await app.press("label:" + name + "模式");
+    expect(app.value("id:note-editor")).toBe("打开了 n1未保存的想法");
+    expect(app.count("label:切换笔记本 · 温习")).toBe(1);
+    expect(app.count("label:放弃编辑")).toBe(1);
+    expect(app.count("交互伴读")).toBe(name === "学习" ? 1 : 0);
+  }
+  expect([...sent,...writes]).toHaveLength(0);
+});
+
+test("the compact switcher preserves the visible pane and the saved mode across resizing", async () => {
+  const { app, sent, writes } = await launch({mode:"research"});
+  await app.waitFor("研读对话");
+  await app.type("id:side-question", "继续编辑");
+  await app.setViewport(390,740);
+  await app.press("label:切换模式 · 科研模式");
+  await app.press("label:工作模式");
+  await app.waitFor("label:切换模式 · 工作模式");
+  expect(app.value("id:workspace-question")).toBe("继续编辑");
+  await app.setViewport(1440,920);
+  expect(app.count("id:inspector-scroll")).toBe(0);
+  expect(app.value("id:workspace-question")).toBe("继续编辑");
+  await app.press("label:搜索资料或执行操作");
+  await app.type("label:搜索命令或标题","切换到学习模式");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:侧栏 Studio");
+  expect(app.storage()["gewu.workspace-mode"]).toBe("study");
+  expect([...sent,...writes]).toHaveLength(0);
+});
 
 test("compact source names retain searchable extensions without changing titles or duplicating suffixes", async () => {
   const note = docs[0], md = { ...note, title: "复习.MD" }, pdf = { ...note, kind: "file", title: "讲义.pdf" };
@@ -221,7 +296,7 @@ test("the local dark preference survives launch, and the narrow title bar has se
   await app.waitFor("label:切换到浅色外观");
   for (const w of [320,390,480,730,945]) {
     await app.setViewport(w,700);
-    const targets = ["切换笔记本 · 温习","搜索资料或执行操作"];
+    const targets = ["切换笔记本 · 温习", ...(app.count("id:mode-trigger") ? ["切换模式 · 学习模式"] : ["科研模式","工作模式","学习模式"]), "搜索资料或执行操作"];
     if (!app.count("id:source-surface")) targets.push("工作空间设置");
     targets.push("切换左栏","切换右栏");
     expect(app.count("label:工作空间设置")).toBe(1);

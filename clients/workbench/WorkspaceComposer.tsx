@@ -5,10 +5,12 @@ import { documentName, filenameStyle } from "./LibraryControls";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Doc, ModelSelection } from "./sdk";
+import type { WorkspaceMode } from "./WorkspaceModes";
 import { tokens as t, ui } from "./theme";
 
 // Both layouts edit the same draft. Only the active pane mounts an editor.
 export function WorkspaceComposer(p: {
+  mode: WorkspaceMode;
   side?: boolean; model?: string | null; modelInMenu?: boolean; value: string; setValue: (v: string) => void;
   busy: boolean; selected: Doc[]; send: (q: string) => void;
   guide?: () => void; agent?: () => void; sources: () => void; remove: (id: string) => void;
@@ -21,6 +23,8 @@ export function WorkspaceComposer(p: {
   const label = () => p.model && p.inBook ? "预览提问" : "本地检索";
   const showTools = () => !p.side && width() > 520 && !!p.guide && !!p.agent;
   const placeholder = () => !p.selected.length ? (p.inBook ? "添加资料，或勾选左栏内容…" : "选择笔记本，搜索资料…")
+    : p.mode === "research" ? p.model && p.inBook ? "对照已选文献提问…" : "检索已选文献…"
+    : p.mode === "work" ? p.model && p.inBook ? "总结文档、整理要点…" : "查找文件和笔记…"
     : p.model && p.inBook ? "想了解什么？" : "搜索已选内容…";
   const maxChips = () => width() > 490 ? 3 : width() > 310 ? 2 : 1;
   const chipWidth = () => Math.floor((width() - 24 - (p.selected.length > maxChips() ? 50 : 0)) / maxChips()) - 5;
@@ -88,7 +92,7 @@ export function WorkspaceComposer(p: {
             <Tool icon="image" label="生成讲解图" disabled={p.busy} onPress={() => run(p.diagram)} />
           </If>
           <If when={!!p.guide}><Tool icon="sparkles" label="交互伴读" onPress={() => run(p.guide)} /></If>
-          <If when={!!p.agent}><Tool icon="network" label="Agent" onPress={() => run(p.agent)} /></If>
+          <If when={!!p.agent}><Tool icon="network" label={p.mode === "research" ? "研读" : "Agent"} onPress={() => run(p.agent)} /></If>
         </Popover>
         <If when={!!p.model && !!p.configure} else={
           <Button accessibilityLabel={p.configure ? "配置对话模型" : label()} disabled={!p.configure || p.busy}

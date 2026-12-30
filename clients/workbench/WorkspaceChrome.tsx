@@ -6,12 +6,12 @@ import { hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Doc, Progress } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
 
-export function PanelSwitch(p: { side: "left" | "right"; on: boolean; disabled?: boolean; toggle: () => void }) {
+export function PanelSwitch(p: { side: "left" | "right"; on: boolean; disabled?: boolean; toggle: () => void; inspectorName?: string }) {
   const label = p.side === "left" ? "切换左栏" : "切换右栏";
-  const name = p.side === "left" ? "资料与笔记" : "对话与 Studio";
+  const name = () => p.side === "left" ? "资料与笔记" : p.inspectorName || "对话";
   return (
     <Toggle pressed={p.on} disabled={p.disabled} onChange={p.toggle}
-      accessibilityLabel={label} tooltip={hint((p.on ? "收起" : "显示") + name)}
+      accessibilityLabel={label} tooltip={hint((p.on ? "收起" : "显示") + name())}
       style={{ width: 30, height: 30, alignItems: "center", justifyContent: "center", borderRadius: 7 }}
       hoverStyle={{ backgroundColor: t.hover }} pressedStyle={{ backgroundColor: t.track }}
       focusVisibleStyle={toolFocus()} activeStyle={{ backgroundColor: t.pressed }} disabledStyle={{ opacity: 0.4 }}>

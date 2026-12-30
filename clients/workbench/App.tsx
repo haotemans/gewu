@@ -77,6 +77,7 @@ import {
 } from "./sdk";
 import { Logo, Icon } from "./Art";
 import { WorkspaceSearch, ProgressMenu, PanelSwitch, type WorkspaceAction } from "./WorkspaceChrome";
+import { workspaceModePreference, workspaceModes, WorkspaceModes } from "./WorkspaceModes";
 import { appearancePreference, AppearanceSettings, AppearanceSwitch } from "./Appearance";
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import { ModelSettings } from "./ModelSettings";
@@ -132,12 +133,23 @@ function Button(p: { icon: string; label?: string; action: () => void; primary?:
 }
 function App() {
   const appearance = appearancePreference();
+  const workspace = workspaceModePreference();
+  const studyMode = () => workspace.current() === "study";
+  const researchMode = () => workspace.current() === "research";
+  const workMode = () => workspace.current() === "work";
   const visualLab = createVisualLab();
   const width = signal(1440),
     left = signal(248),
     right = signal(328),
-    showL = signal(true),
-    showR = signal(true);
+    showL = signal(true);
+  // Wide layouts remember panel choices independently. On small screens a
+  // panel can take over the entire reader, so keep the current surface visible.
+  const wideInspector = { study: signal(true), research: signal(true), work: signal(false) };
+  const smallInspector = signal(true);
+  const narrow = () => width() < 930;
+  const inspector = () => narrow() ? smallInspector : wideInspector[workspace.current()];
+  const inspectorVisible = () => inspector()();
+  const setInspector = (open: boolean) => inspector().set(open);
   const palette = signal<"all" | "docs" | undefined>(undefined), height = signal(900),
     rightTab = signal<"chat" | "studio">("studio"),
     studioFilter = signal<"all" | "visual" | "flashcard" | "choice" | "input">("all"),
@@ -1085,7 +1097,7 @@ function App() {
     request = crypto.randomUUID();
     if (i >= 0 && !paired() && studio() !== "文档引用") {
       studio.set("文档引用");
-      if (!narrow()) showR.set(true);
+      if (!narrow()) setInspector(true);
     }
   }
   function navigate(delta: number) {
@@ -1107,7 +1119,7 @@ function App() {
       links.set(await reader.links(note()!.id));
       focused.set(false);
       studio.set("文档引用");
-      showR.set(true);
+      setInspector(true);
       if (narrow()) showL.set(false);
     });
   }
@@ -1341,9 +1353,9 @@ function App() {
     range.set([]);
     page.set(pdf);
     locateCitation(loc, pdf);
-    if (pdf || preview) {
+    if ((pdf || preview) && (!workMode() || !!loc)) {
       studio.set("文档引用");
-      if (!narrow()) showR.set(true);
+      if (!narrow()) setInspector(true);
     } else if (studio() === "文档引用") studio.set("");
     dirty.set(false);
     mode.set("阅读");
@@ -1565,11 +1577,15 @@ function App() {
     } else form("新建对话");
   }
   const conversationMode = () => ["新建对话", "对话", "本地检索", "发送预览"].includes(mode());
-  const sideChat = () => rightOn() && rightTab() === "chat" && !practicing() && !studio() && !archived();
+  // Park the Studio page and its draft when switching layouts. Document
+  // citations belong to the reader and are available in every mode.
+  const inspectorPage = () => studyMode() || studio() === "文档引用" ? studio() : "";
+  const chatTab = () => !studyMode() || rightTab() === "chat";
+  const sideChat = () => rightOn() && chatTab() && !practicing() && !inspectorPage() && !archived();
   const centerChat = () => !sideChat() && !archived() &&
     (conversationMode() || (!mode() && (!!turns().length || !!preview() || !!pendingQuestion())));
   const showHome = () => !centerChat() && (!mode() || conversationMode());
-  const paneTitle = () => showHome() ? (book() ? "学习空间" : "工作台") :
+  const paneTitle = () => showHome() ? (researchMode() ? "科研空间" : studyMode() && book() ? "学习空间" : "工作台") :
     centerChat() ? preview() ? "发送预览" : turns().at(-1)?.hits ? "本地检索" : "对话" : mode();
   const canCompose = () => !archived() && !preview();
   function showConversation(next: string) {
@@ -2142,7 +2158,7 @@ function App() {
     if (guide() || agent()) closeGuide();
     focused.set(false);
     showL.set(next);
-    if (next && narrow()) showR.set(false);
+    if (next && narrow()) setInspector(false);
   }
   function toggleInspector() {
     if (practicing()) {
@@ -2153,7 +2169,7 @@ function App() {
     const next = !rightOn();
     if (guide() || agent()) closeGuide();
     focused.set(false);
-    showR.set(next);
+    setInspector(next);
     if (next && narrow()) showL.set(false);
   }
   function toggleArchive() {
@@ -2167,7 +2183,7 @@ function App() {
   function showSources() {
     focused.set(false);
     showL.set(true);
-    if (narrow()) showR.set(false);
+    if (narrow()) setInspector(false);
   }
   function createSource() {
     if (book()) upload();
@@ -2180,7 +2196,7 @@ function App() {
   function revealContent() {
     if (width() < 730) {
       showL.set(false);
-      showR.set(false);
+      setInspector(false);
     }
   }
   function openThread(d: Doc) {
@@ -2216,12 +2232,12 @@ function App() {
   }
   // Reserve the native window controls before deciding what fits on the bar.
   const chromeWidth = () => width() - (desktopAvailable ? windowTitleBar().left + windowTitleBar().right : 0);
-  const bookRoom = () => chromeWidth() - (chromeWidth() >= 340 ? 256 : 215) - (recovery().length ? 36 : 0);
-  const narrow = () => width() < 930;
+  const bookRoom = () => chromeWidth() - (chromeWidth() >= 805 ? 598 : chromeWidth() >= 500 ? 335 : 266)
+    - (recovery().length ? 70 : 0);
   const focusedReading = () => focused() && mode() === "阅读";
-  const leftOn = () => !focusedReading() && !writing() && !guide() && !agent() && !practicing() && !paired() && showL() && (!narrow() || !showR()),
+  const leftOn = () => !focusedReading() && !writing() && !guide() && !agent() && !practicing() && !paired() && showL() && (!narrow() || !inspectorVisible()),
     rightOn = () =>
-      practicing() ? !narrow() && !hideActivities() : !focusedReading() && !writing() && !guide() && !agent() && !paired() && showR() && (!narrow() || !showL());
+      practicing() ? !narrow() && !hideActivities() : !focusedReading() && !writing() && !guide() && !agent() && !paired() && inspectorVisible() && (!narrow() || !showL());
   const solo = () => guideSolo() || (width() < 730 && (leftOn() || rightOn()));
   const doneActivities = () => activities().filter((a) => a.attempts > 0).length;
   const pendingActivities = () => activities().filter((a) => a.attempts === 0).length;
@@ -2596,16 +2612,19 @@ function App() {
   effect(() => {
     if (mode() !== "阅读" || width() < 760) focused.set(false);
   });
+  const modeLock = () => practicing() ? "请先结束练习" : reviewingResearch() ? "请先关闭审阅稿" :
+    preview() ? "请先确认或取消发送预览" : guide() || agent() ? "请先关闭伴读或研读" :
+    busy() || aiSaving() ? "正在处理，请稍候" : undefined;
   // Ctrl/Cmd+K only navigates locally. Other shortcuts remain inactive in inputs.
   function navigationActions(): WorkspaceAction[] {
     const actions: WorkspaceAction[] = [];
     if (!archived()) {
       if (availableReader() || (scope() && selected().length)) {
-        if (selected().length) actions.push({ id:"study-pack",label:"从已选资料生成交互学习包",icon:"sparkles",
+        if (studyMode() && selected().length) actions.push({ id:"study-pack",label:"从已选资料生成交互学习包",icon:"sparkles",
           keywords:["图解","题目","清单","图表","学习包"],run:() => beginAgent(true,false,true) });
-        actions.push({ id: "agent", label: "Agent 研读", icon: "network", keywords: ["智能体","研读","分析"],
+        if (!workMode()) actions.push({ id: "agent", label: "Agent 研读", icon: "network", keywords: ["智能体","研读","分析"],
           shortcut: availableReader() ? "alt+a" : undefined, run: () => beginAgent(!availableReader(), paired() && !!range().length) });
-        actions.push({ id: "guide", label: "交互伴读", icon: "sparkles", keywords: ["自测","清单","练习"],
+        if (studyMode()) actions.push({ id: "guide", label: "交互伴读", icon: "sparkles", keywords: ["自测","清单","练习"],
           run: () => availableReader() ? beginGuide() : chooseGuide() });
       }
       if (scope()) {
@@ -2624,6 +2643,10 @@ function App() {
     actions.push({ id: "settings", label: "工作空间设置", icon: "settings",
       keywords: ["模型", "API", "DeepSeek", "通义千问", "Kimi", "智谱", "GLM", "OpenAI", "Claude", "Gemini", "Grok", "讲解图"],
       run: () => configureModel() });
+    if (!modeLock()) for (const m of workspaceModes) {
+      if (m.id !== workspace.current()) actions.push({ id: "mode-" + m.id, label: "切换到" + m.label + "模式",
+        icon: m.icon, keywords: ["模式", m.label], run: () => { if (!modeLock()) workspace.choose(m.id); } });
+    }
     return actions;
   }
   const documentHeading = () => mode() === "阅读" && !reviewingReader() && note()?.kind === "file" && !singlePage();
@@ -2631,7 +2654,7 @@ function App() {
   // Linked notes have at least one additional action. Use the actual reader
   // width so opening citations or an exercise can't squeeze a long title.
   const stackReadingActions = () => {
-    const count = savedPacks().length;
+    const count = studyMode() ? savedPacks().length : 0;
     return count > 1 || readerSpan() < (count ? 756 : 598);
   };
   const headingSize = () => stackReadingActions() || paired() ? 18 : note()?.kind === "file" ? 20 : 23;
@@ -2639,17 +2662,21 @@ function App() {
     return (
       <If when={availableReader() && !writing() && !printMode()}>
         <Toolbar accessibilityLabel="阅读工具" style={{ ...rail, flexWrap: "wrap" }}>
-          <Each of={savedPacks()} key={(s) => s.id}>
+          <Each of={studyMode() ? savedPacks() : []} key={(s) => s.id}>
             {(s) => <Tool label={savedPacks().length>1?s().title?.slice(0,13):"打开学习包"} name={"打开交互学习包 "+(s().title??"")}
               tip={s().title} icon="network" kind="subtle" selected={agent()?.origin?.request === s().request && !guidePaused()}
               onPress={() => followLink("#gewu-study-"+s().request)} />}
           </Each>
           <Tool icon="square-pen" label="写笔记" name="边读边写" tip={"边读边写 · " + keymap.label("alt+n")} onPress={() => writeBeside()} />
-          <Tool icon="sparkles" label={guidePaused() && guide() ? "返回伴读" : guide() ? "重新选文" : "交互伴读"}
-            tip="生成要点图、清单与自测题" kind="subtle" onPress={() => beginGuide()} />
-          <Tool icon="network" label={guidePaused() && agent() ? "返回 Agent" : "Agent"} compact
-            selected={!!agent()} kind={agent() ? undefined : "solid"} testID="reader-agent"
-            tip={"四步研读任务 · " + keymap.label("alt+a")} onPress={() => beginAgent()} />
+          <If when={studyMode() || !!guide()}>
+            <Tool icon="sparkles" label={guidePaused() && guide() ? "返回伴读" : guide() ? "重新选文" : "交互伴读"}
+              tip="生成要点图、清单与自测题" kind="subtle" onPress={() => beginGuide()} />
+          </If>
+          <If when={!workMode() || !!agent()}>
+            <Tool icon="network" label={guidePaused() && agent() ? "返回 Agent" : researchMode() ? "研读" : "Agent"} compact
+              selected={!!agent()} kind={agent() ? undefined : "solid"} testID="reader-agent"
+              tip={"四步研读任务 · " + keymap.label("alt+a")} onPress={() => beginAgent()} />
+          </If>
         </Toolbar>
       </If>
     );
@@ -2685,15 +2712,15 @@ function App() {
   }
   function Composer(p: { side?: boolean }) {
     return (
-      <WorkspaceComposer side={p.side} value={question()} setValue={(value) => question.set(value)} busy={busy()}
+      <WorkspaceComposer mode={workspace.current()} side={p.side} value={question()} setValue={(value) => question.set(value)} busy={busy()}
         selected={selected()} send={(value) => send(value)} switchModel={switchModel}
         model={cloud() || config().ai_config ? config().model : null} modelInMenu={config().model_in_menu}
         inBook={!!scope()} add={createSource} sources={showSources}
         remove={(id) => chosen.set(chosen().filter((item) => item !== id))}
         configure={config().ai_config ? () => configureModel() : undefined}
         diagram={config().ai_config ? explainSources : undefined}
-        guide={!!scope() && !!chosen().length ? () => chooseGuide() : undefined}
-        agent={!!scope() && !!chosen().length ? () => beginAgent(true) : undefined} />
+        guide={studyMode() && !!scope() && !!chosen().length ? () => chooseGuide() : undefined}
+        agent={!workMode() && !!scope() && !!chosen().length ? () => beginAgent(true) : undefined} />
     );
   }
   let sideScroll: ScrollRef | undefined, mainScroll: ScrollRef | undefined;
@@ -2705,10 +2732,14 @@ function App() {
           <If when={threads().length > 0} else={
             <View style={{ alignItems: "center", paddingVertical: height() < 520 ? 6 : 36, gap: 9 }}>
               <Icon name={cloud() ? "sparkles" : "message-circle"} color={tokens.mistBlueText} size={26} />
-              <Text style={{ ...ui.section, fontSize: 16 }}>{cloud() ? "想弄懂什么？" : "查找学习资料"}</Text>
+              <Text style={{ ...ui.section, fontSize: 16 }}>
+                {researchMode() ? cloud() ? "对照原文提问" : "检索文献" :
+                  workMode() ? cloud() ? "整理文档" : "查找文件和笔记" : cloud() ? "想弄懂什么？" : "查找学习资料"}
+              </Text>
               <Text style={{ ...ui.text, textAlign: "center", color: tokens.secondary, maxWidth: 260 }}>
-                {!docs().length ? scope() ? "导入资料后，就可以在这里提问。" : "新建笔记本，开始整理学习资料。" :
-                 !selected().length ? "选择本次要用的资料。" : cloud() ? "提问后可以先核对引用的原文。" : "输入关键词，在选中的内容里查找。"}
+                {!docs().length ? scope() ? "导入资料后，就可以在这里提问。" : "新建笔记本，开始整理资料。" :
+                 !selected().length ? "选择本次要用的资料。" : researchMode() ? "在已选资料中查找证据，核对出处。" :
+                 cloud() ? "提问后可以先核对引用的原文。" : "输入关键词，在选中的内容里查找。"}
               </Text>
               <If when={!docs().length} else={
                 <If when={!selected().length} else={
@@ -2734,7 +2765,7 @@ function App() {
               </Each>
             </View>
           </If>
-          <If when={!!scope() && (availableReader() || !!selected().length)}>
+          <If when={studyMode() && !!scope() && (availableReader() || !!selected().length)}>
             <Tool icon="sparkles" label="随文生成要点和练习" kind="subtle"
               onPress={() => availableReader() ? beginGuide(false, question().trim()) : chooseGuide()} />
           </If>
@@ -2796,13 +2827,14 @@ function App() {
           </If>
           <Icon name="chevron-down" size={14} color={tokens.secondary} />
         </BaseButton>
+        <WorkspaceModes preference={workspace} room={chromeWidth()} locked={modeLock()} />
         <If when={canSearch()} else={<View style={{ flex: 1 }} />}>
           <WorkspaceSearch width={width()} height={height()} open={!!palette()} setOpen={(v) => palette.set(v ? "all" : undefined)}
             docs={displayDocs()} threads={palette() === "all" ? threads() : []}
             actions={palette() === "all" ? navigationActions() : []} read={entry} reopen={openThread}
             lookup={palette() === "all" && chosen().length ? (q) => send(q,true) : undefined} />
         </If>
-        <If when={width() > 780}>
+        <If when={chromeWidth() >= 900 || (chromeWidth() >= 560 && (dirty() || busy() || !!connection()))}>
           <View style={{ ...rail, gap: 6, maxWidth: width() > 1200 ? 200 : 119 }}>
             <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor:
               connection() ? tokens.dangerText : busy() ? tokens.lavender : tokens.emeraldText }} />
@@ -2811,10 +2843,10 @@ function App() {
             </Text>
           </View>
         </If>
-        <If when={chromeWidth() >= 340}>
+        <If when={studyMode() && chromeWidth() >= 500}>
           <ProgressMenu inBook={!!scope()} count={docs().length} done={doneActivities()} total={activities().length}
             stats={progress()} understood={visualDoneCount()} diagrams={defaultVisualExperiments.length}
-            compact={width() < 840} percent={completionPct()} />
+            compact percent={completionPct()} />
         </If>
         <If when={recovery().length > 0 && chromeWidth() >= 250}>
           <Tool icon="clock" label={width() > 600 ? "待恢复 " + recovery().length : undefined}
@@ -2830,6 +2862,7 @@ function App() {
           </If>
           <If when={!paired() && (!practicing() || !narrow())}>
             <PanelSwitch side="right" on={rightOn()} toggle={toggleInspector}
+              inspectorName={studyMode() ? "对话与 Studio" : researchMode() ? "研读对话" : "对话"}
               disabled={!!writing() || (busy() && !!(guide() || agent()))} />
           </If>
           <If when={width() >= 940}><AppearanceSwitch preference={appearance} /></If>
@@ -3165,18 +3198,20 @@ function App() {
                 <If when={threads().length > 0 && !mode()}>
                   <Button icon="clock" accessibleLabel="打开对话历史" action={() => form("对话历史")} />
                 </If>
-                <If when={canReviewResearch() && !reviewingResearch() &&
+                <If when={researchMode() && canReviewResearch() && !reviewingResearch() &&
                   (!mode() || mode() === "对话历史" || !!reviewablePaper())}>
                   <Button icon="file-text" label="审阅稿" action={openResearchReview} />
+                </If>
+                <If when={showHome() && workMode() && !!scope() && !archived()}>
+                  <Button icon="square-pen" label="新建笔记" action={writeHere} />
                 </If>
                 <If
                   when={!showHome()}
                   else={
-                    <Button
-                      icon="plus"
-                      label="新建对话"
-                      action={newConversation}
-                    />
+                    <If when={!archived()}>
+                      <Button icon="plus" label={width() < 510 || (workMode() && !!scope()) ? undefined : "新建对话"}
+                        accessibleLabel="新建对话" action={newConversation} />
+                    </If>
                   }
                 >
                   <If when={reviewingReader()} else={
@@ -3194,12 +3229,13 @@ function App() {
                     <View style={{ width: "100%", maxWidth: mode() === "工作空间设置" ? 812 : undefined, alignSelf: "center",
                       paddingHorizontal: width() < 510 ? 14 : 22, paddingTop: 14, paddingBottom: 18, gap: 16 }}>
                       <If when={showHome()}>
-                        <LibraryHome book={book()} docs={displayDocs()} threads={threads()} activities={activities()}
+                        <LibraryHome mode={workspace.current()} sideChat={sideChat()}
+                          book={book()} docs={displayDocs()} threads={threads()} activities={activities()}
                           archive={archived()} pending={busy()} open={entry} reopen={openThread}
                           create={createSource} write={writeHere} restore={toggleArchive}
                           launch={() => {
                             if (canSearch()) palette.set("docs");
-                            else { showL.set(true); if (narrow()) showR.set(false); }
+                            else { showL.set(true); if (narrow()) setInspector(false); }
                           }}
                           history={() => form("对话历史")} />
                       </If>
@@ -3350,7 +3386,7 @@ function App() {
                               left.set(248);
                               right.set(328);
                               showL.set(true);
-                              showR.set(true);
+                              setInspector(narrow() || !workMode());
                               mode.set("");
                             }}
                           />
@@ -3579,23 +3615,33 @@ function App() {
             <View style={{ ...ui.sidebar, backgroundColor: tokens.inspector }}>
               <View style={ui.panelHeader}>
                 <If
-                  when={!practicing() && !studio()}
+                  when={!practicing() && !inspectorPage()}
                   else={
                     <>
                       <Text style={{ ...title(), flex: 1 }}>
-                        {practicing() ? "学习活动" : studio() || "Studio"}
+                        {practicing() ? "学习活动" : inspectorPage() || "Studio"}
                       </Text>
                       <Button
-                        icon={studio() ? "x" : "panel-right"} accessibleLabel={studio() ? "返回 Studio" : "收起活动列表"}
+                        icon={inspectorPage() ? "x" : "panel-right"} accessibleLabel={inspectorPage() ? chatTab() ? "返回对话" : "返回 Studio" : "收起活动列表"}
                         action={() =>
-                          practicing() ? hideActivities.set(true) : studio() ? studio.set("") : showR.set(false)
+                          practicing() ? hideActivities.set(true) : inspectorPage() ? studio.set("") : setInspector(false)
                         }
                       />
                     </>
                   }
                 >
-                  <StudioTabs current={rightTab()} set={(value) => rightTab.set(value)} pending={pendingActivities()} />
-                  <Tool icon="panel-right" name="收起右栏" onPress={() => showR.set(false)} />
+                  <If when={studyMode()} else={
+                    <>
+                      <Text style={{ ...title(), flex: 1, numberOfLines: 1 }}>{researchMode() ? "研读对话" : "对话"}</Text>
+                      <If when={researchMode() && !!scope() && !archived() && !!selected().length}>
+                        <Tool icon="network" label="研读" name="研读已选资料" tip="对照已选资料开始研读"
+                          compact disabled={busy()} onPress={() => beginAgent(true)} />
+                      </If>
+                    </>
+                  }>
+                    <StudioTabs current={rightTab()} set={(value) => rightTab.set(value)} pending={pendingActivities()} />
+                  </If>
+                  <Tool icon="panel-right" name="收起右栏" onPress={() => setInspector(false)} />
                 </If>
               </View>
               <If when={sideChat() && (!!turns().length || !!preview() || !!pendingQuestion())}>
@@ -3611,7 +3657,7 @@ function App() {
               </If>
               <Scroll ref={sideScroll} style={{ flex: 1 }} testID="inspector-scroll">
                 <View style={{ paddingHorizontal: 14, paddingTop: 12, gap: 9, paddingBottom: 14 }}>
-                  <If when={studio() === "文档引用" && mode() === "阅读"}>
+                  <If when={inspectorPage() === "文档引用" && mode() === "阅读"}>
                     <If when={singlePage()}>
                       <Text style={small()}>
                         {page()?.rotation
@@ -3698,7 +3744,7 @@ function App() {
                       )}
                     </Each>
                   </If>
-                  <If when={studio() === "待审核练习"}>
+                  <If when={inspectorPage() === "待审核练习"}>
                     <Each of={drafts()} key={(d) => d.draft}>
                       {(d) => <DraftReview draft={d()} busy={busy()} review={(yes, text) => review(d(), yes, text)} />}
                     </Each>
@@ -3707,10 +3753,10 @@ function App() {
                   <If when={sideChat()}>
                     <Transcript side />
                   </If>
-                  <If when={archived() && !studio() && rightTab() === "chat"}>
+                  <If when={archived() && !inspectorPage() && chatTab()}>
                     <Text style={ui.caption}>恢复资料后即可继续对话。</Text>
                   </If>
-                  <If when={!practicing() && !studio() && rightTab() === "studio"}>
+                  <If when={!practicing() && !inspectorPage() && !chatTab()}>
                     <View style={{ ...row, paddingVertical: 2 }}>
                       <Text role="header" style={{ ...ui.section, flex: 1 }}>交互式学习 Studio</Text>
                     </View>
@@ -3777,8 +3823,8 @@ function App() {
                       {activityList(studioFilteredActivities)}
                     </If>
                   </If>
-                  <If when={studio() === "学习计划"}>{learningPanel()}</If>
-                  <If when={studio() === "错题复习"}>
+                  <If when={inspectorPage() === "学习计划"}>{learningPanel()}</If>
+                  <If when={inspectorPage() === "错题复习"}>
                     <If when={needsMaterial().length > 0}>
                       <View
                         style={{
@@ -3799,8 +3845,8 @@ function App() {
                       <Button icon="chevron-down" label="更多同步错题" action={() => checkHandoff(true)} />
                     </If>
                   </If>
-                  <If when={studio() !== "学习计划" && tools.slice(0, 4).includes(studio())}>{activityList(filtered)}</If>
-                  <If when={studio() === "制作卡片"}>
+                  <If when={inspectorPage() !== "学习计划" && tools.slice(0, 4).includes(inspectorPage())}>{activityList(filtered)}</If>
+                  <If when={inspectorPage() === "制作卡片"}>
                     <Text style={small()}>
                       {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}
                     </Text>
@@ -3838,7 +3884,7 @@ function App() {
               <If when={sideChat() && canCompose()}>
                 <Composer side />
               </If>
-              <If when={!studio() && (practicing() || rightTab() === "studio")}>
+              <If when={!inspectorPage() && (practicing() || !chatTab())}>
                 <View style={{ paddingHorizontal: 18, paddingVertical: 13, gap: 8, borderTopWidth: 1, borderColor: tokens.hairline }}>
                   <View style={rail}>
                     <Text style={{ ...ui.text, flex: 1, fontWeight: 600 }}>{scope() ? "学习进度" : "全局进度"}</Text>

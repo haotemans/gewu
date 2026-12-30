@@ -5,6 +5,7 @@ import { documentName, filenameStyle } from "./LibraryControls";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
 import type { Activity, Doc } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
+import type { WorkspaceMode } from "./WorkspaceModes";
 
 function Cover(p: { id: string }) {
   const color = () => t.bindings[Array.from(p.id).reduce((n,c) => n + c.charCodeAt(0),0) % t.bindings.length];
@@ -51,12 +52,14 @@ export function ThreadRow(p: { doc: Doc; compact?: boolean; open: (doc: Doc) => 
 
 // Source selection limits the question composer, never ordinary navigation.
 export function LibraryHome(p: {
+  mode: WorkspaceMode; sideChat: boolean;
   book?: Doc; docs: Doc[]; threads: Doc[]; activities: Activity[]; archive: boolean; pending: boolean;
   open: (doc: Doc) => void; reopen: (doc: Doc) => void; launch: () => void;
   create: () => void; write: () => void; history: () => void; restore: () => void;
 }) {
   const span = signal(760);
   const compact = () => span() < 530;
+  const study = () => p.mode === "study" && !p.archive;
   const totals = computed(() => {
     const progress = new Map<string,{ count: number; done: number }>();
     for (const a of p.activities) {
@@ -73,23 +76,38 @@ export function LibraryHome(p: {
   };
   const heading = () => p.archive ? "已归档" : p.book?.title ?? "全部笔记本";
   const caption = () => p.docs.length + (p.book ? " 份资料" : " 个笔记本") +
-    (p.archive ? "" : "    ·    " + p.activities.length + " 个学习活动");
-  const saved = () => p.threads.length > 0 && !p.archive;
+    (study() ? "    ·    " + p.activities.length + " 个学习活动" : "");
+  // Group the current view only. Source order and citation IDs never change.
+  const sections = computed(() => {
+    if (p.archive || !p.book || study()) {
+      const label = p.archive ? "归档列表" : p.book ? "资料与笔记" : study() ? "继续学习" : "";
+      return [{ label, rows: p.docs }];
+    }
+    const research = p.mode === "research";
+    const notes = { label: research ? "科研笔记" : "笔记", rows: [] as Doc[] };
+    const files = { label: research ? "文献资料" : "文件", rows: [] as Doc[] };
+    for (const d of p.docs) (d.kind === "note" ? notes : files).rows.push(d);
+    return (research ? [files, notes] : [notes, files]).filter((s) => s.rows.length);
+  });
+  const more = () => sections().some((s) => s.rows.length > 6);
   return (
-    <View style={{ width: "100%", maxWidth: 860, alignSelf: "center", gap: 18,
+    <View style={{ width: "100%", maxWidth: 860, alignSelf: "center", gap: study() ? 18 : 12,
       paddingHorizontal: compact() ? 0 : 6, paddingTop: 5 }} onLayout={(e) => span.set(e.bounds.size.width)}>
-      <View style={{ ...rail, gap: 16, paddingTop: 6, paddingBottom: 18, borderBottomWidth: 1, borderColor: t.hairline }}>
-        <View style={{ flex: 1, gap: 8 }}>
-          <Text style={{ fontSize: 12.5, fontWeight: 550, color: t.mistBlueText }}>
-            {p.archive ? "选择一项恢复到列表" : "探究万物，知其所以然"}
-          </Text>
-          <Text role="header" style={{ fontSize: compact() ? 22 : 26, lineHeight: compact() ? 31 : 36,
+      <View style={{ ...rail, gap: 16, paddingTop: 6, paddingBottom: study() ? 18 : 12, borderBottomWidth: 1, borderColor: t.hairline }}>
+        <View style={{ flex: 1, gap: study() ? 8 : 3 }}>
+          <If when={study() || p.archive}>
+            <Text style={{ fontSize: 12.5, fontWeight: 550, color: t.mistBlueText }}>
+              {p.archive ? "选择一项恢复到列表" : "探究万物，知其所以然"}
+            </Text>
+          </If>
+          <Text role="header" style={{ fontSize: compact() || !study() ? 22 : 26, lineHeight: compact() || !study() ? 31 : 36,
             fontWeight: 700, numberOfLines: 2, color: t.ink }} tooltip={hint(heading())}>{heading()}</Text>
-          <Text style={{ ...ui.text, ...tabularNums, color: t.secondary }}>{caption()}</Text>
+          <Text style={{ ...ui.text, ...tabularNums, fontSize: study() ? 14 : 12.5, color: t.secondary }}>{caption()}</Text>
         </View>
-        <If when={!compact() && !p.archive}><OpenBook /></If>
+        <If when={!compact() && study()}><OpenBook /></If>
+        <If when={!study() && more()}><Tool label="查找全部" icon="search" onPress={p.launch} /></If>
       </View>
-      <If when={saved()}>
+      <If when={study() && !p.sideChat && p.threads.length > 0}>
         <View style={{ gap: 4 }}>
           <Section label="伴读与对话" more="查看历史" action={p.history} />
           <View style={{ borderWidth: 1, borderColor: t.hairline, padding: 4, backgroundColor: t.paper, borderRadius: 10 }}>
@@ -107,7 +125,8 @@ export function LibraryHome(p: {
           <If when={!p.pending}>
             <If when={!p.archive} else={<Tool icon="chevron-left" label="返回列表" onPress={p.restore} />}>
               <Text style={{ ...ui.text, color: t.secondary }}>
-                {p.book ? "可导入 Word、PDF、PowerPoint、Excel 和 Markdown。" : "在同一本里阅读资料、写笔记和复习。"}
+                {p.book ? "可导入 Word、PDF、PowerPoint、Excel 和 Markdown。" :
+                  p.mode === "research" ? "按课题整理文献、笔记和引用。" : p.mode === "work" ? "把文件和笔记放到同一个项目中。" : "在同一本里阅读资料、写笔记和复习。"}
               </Text>
               <View style={{ ...rail, flexWrap: "wrap", marginTop: 5 }}>
                 <Tool icon="plus" kind="brand" label={p.book ? "添加资料" : "创建第一个笔记本"} onPress={p.create} />
@@ -117,28 +136,33 @@ export function LibraryHome(p: {
           </If>
         </View>
       }>
-        <View style={{ gap: 5 }}>
-          <Section label={p.archive ? "归档列表" : p.book ? "资料与笔记" : "继续学习"}
-            more={p.docs.length > 6 ? "查找全部" : undefined} action={p.launch} />
-          <Each of={p.docs.slice(0,6)} key={(d) => d.id}>
-            {(d) => (
-              <Button onPress={() => p.open(d())} focusVisibleStyle={toolFocus()}
-                accessibilityLabel={(p.archive ? "恢复 " : "打开 ") + d().title} tooltip={hint(documentName(d()))}
-                style={{ ...rail, gap: 12, paddingHorizontal: 9, borderRadius: ui.radius, minHeight: d().kind === "book" ? 58 : 36 }}
-                hoverStyle={{ backgroundColor: t.paperSubtle }} activeStyle={{ backgroundColor: t.pressed }}>
-                <If when={d().kind === "book"}><Cover id={d().id} /></If>
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={{ ...ui.text, ...filenameStyle, fontWeight: 500, fontSize: 14 }}>{documentName(d())}</Text>
-                  <If when={compact() && d().kind === "book"}><Text style={ui.caption}>{bookProgress(d())}</Text></If>
-                </View>
-                <If when={!compact() && d().kind === "book"}>
-                  <Text style={{ ...ui.caption, ...tabularNums }}>{bookProgress(d())}</Text>
-                </If>
-                <If when={p.archive}><Icon name="rotate-ccw" size={15} color={t.tertiary} /></If>
-              </Button>
-            )}
-          </Each>
-        </View>
+        <Each of={sections()} key={(s) => s.label || "library"}>
+          {(s) => (
+            <View style={{ gap: study() ? 5 : 1 }}>
+              <If when={!!s().label}>
+                <Section label={s().label} more={study() && more() ? "查找全部" : undefined} action={p.launch} />
+              </If>
+              <Each of={s().rows.slice(0,6)} key={(d) => d.id}>
+                {(d) => (
+                  <Button onPress={() => p.open(d())} focusVisibleStyle={toolFocus()}
+                    accessibilityLabel={(p.archive ? "恢复 " : "打开 ") + d().title} tooltip={hint(documentName(d()))}
+                    style={{ ...rail, gap: 12, paddingHorizontal: 9, borderRadius: ui.radius, minHeight: d().kind === "book" ? 58 : 36 }}
+                    hoverStyle={{ backgroundColor: t.paperSubtle }} activeStyle={{ backgroundColor: t.pressed }}>
+                    <If when={d().kind === "book"}><Cover id={d().id} /></If>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text style={{ ...ui.text, ...filenameStyle, fontWeight: 500, fontSize: 14 }}>{documentName(d())}</Text>
+                      <If when={study() && compact() && d().kind === "book"}><Text style={ui.caption}>{bookProgress(d())}</Text></If>
+                    </View>
+                    <If when={study() && !compact() && d().kind === "book"}>
+                      <Text style={{ ...ui.caption, ...tabularNums }}>{bookProgress(d())}</Text>
+                    </If>
+                    <If when={p.archive}><Icon name="rotate-ccw" size={15} color={t.tertiary} /></If>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          )}
+        </Each>
       </If>
     </View>
   );
