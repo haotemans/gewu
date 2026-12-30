@@ -1141,6 +1141,25 @@ test("a saved study note stays readable beside its live exercise, including on a
   expect(starts).toHaveLength(0);
 });
 
+test("the saved pack toolbar moves below the note title when citations constrain the reader", async () => {
+  const { app, starts } = await launch(false, true, false, undefined, "saved");
+  await app.setViewport(1208, 804);
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  const title = app.layout("id:reader-title")!;
+  const action = app.layout("打开学习包")!;
+  expect(action.y >= title.y + title.height).toBe(true);
+  expect(title.width > 400).toBe(true);
+  await app.setViewport(1560, 1060);
+  const wide = app.layout("id:reader-title")!;
+  const next = app.layout("打开学习包")!;
+  expect(next.x >= wide.x + wide.width).toBe(true);
+  expect(next.y < wide.y + wide.height).toBe(true);
+  await app.press("打开学习包");
+  await app.waitFor("id:study-chart");
+  expect(starts).toHaveLength(0);
+});
+
 test("narrow note and quiz navigation keeps the unsent choice, without another model call or a grade", async () => {
   const { app, requests, starts, commands } = await launch(false, false, false, undefined, "saved");
   await app.press("复习笔记");

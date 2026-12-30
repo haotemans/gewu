@@ -45,6 +45,7 @@ class PortableArchive(unittest.TestCase):
             (output / "GEWU.exe").write_bytes(fake_pe(0x8664) + b"fixture")
             (output / "nsh/bundle.nshc").write_bytes(b"test")
             (output / "nsh/app.json").write_text("{}", encoding="utf-8")
+            (output / "nsh/capabilities.json").write_text('{"application":true}', encoding="utf-8")
         else:
             self.assertIn("--shared-runtime", args)
             output.mkdir(parents=True)
@@ -116,6 +117,27 @@ class PortableArchive(unittest.TestCase):
         data = json.loads((self.root / "timings.json").read_text(encoding="utf-8"))
         self.assertEqual(data["stages"][-1]["name"], "verify_archive")
         self.assertEqual(data["stages"][-1]["state"], "failed")
+
+    def test_legacy_process_exit_cannot_replace_application_lifecycle(self):
+        def legacy(exe, args, seconds):
+            self.pretend_nsh(exe, args, seconds)
+            if "windows" in args:
+                caps = Path(args[args.index("-o") + 1]) / "GEWU/nsh/capabilities.json"
+                caps.write_text('{"process":{"exit":true}}', encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "application capability"):
+            self.invoke(legacy)
+        self.assertFalse((self.root / "portable.zip").exists())
+
+    def test_standalone_without_capabilities_preserves_previous_executable(self):
+        ui = self.root / "GEWU"
+        self.pretend_nsh("fixture-nsh", ["--target", "windows", "-o", str(self.root)], 1)
+        (ui / "nsh/capabilities.json").unlink()
+        target = self.root / "last-good.exe"
+        target.write_bytes(b"previous verified output")
+        with self.assertRaisesRegex(ValueError, "missing desktop capabilities"):
+            package_workbench.build_standalone_exe(self.host, ui, target)
+        self.assertEqual(target.read_bytes(), b"previous verified output")
 
     def assert_path_refusal(self, host, output, report, error):
         args = ["package-workbench.py", str(host), str(output), "--timings", str(report)]

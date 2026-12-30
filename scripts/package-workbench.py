@@ -178,10 +178,23 @@ def sha256(path):
         return digest(data)
 
 
+def verify_desktop_lifecycle(archive, prefix=""):
+    # NSH 0.11.1 needs this grant to exit after the last window closes.
+    # Otherwise the host can keep the local library and port open.
+    name = prefix + "nsh/capabilities.json"
+    try:
+        caps = json.loads(archive.read(name))
+    except KeyError as error:
+        raise ValueError(f"missing desktop capabilities: {name}") from error
+    if not isinstance(caps, dict) or caps.get("application") is not True:
+        raise ValueError(f"missing NSH application capability in {name}")
+
+
 def verify_archive(output, expected_host_sha256):
     with ZipFile(output) as archive:
         if bad := archive.testzip():
             raise ValueError(f"invalid ZIP CRC: {bad}")
+        verify_desktop_lifecycle(archive, "GEWU/")
         for filename in REQUIRED:
             if archive.getinfo(f"GEWU/{filename}").file_size == 0:
                 raise ValueError(f"empty package member: {filename}")
@@ -267,6 +280,7 @@ def verify_standalone_exe(path):
         with ZipFile(buf) as archive:
             if bad := archive.testzip():
                 raise ValueError(f"invalid standalone ZIP CRC: {bad}")
+            verify_desktop_lifecycle(archive)
             for filename in STANDALONE_REQUIRED:
                 if archive.getinfo(filename).file_size == 0:
                     raise ValueError(f"empty standalone member: {filename}")

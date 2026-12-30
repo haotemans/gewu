@@ -16,7 +16,6 @@ import {
   Picker,
 } from "nsh";
 import { Application, currentWindow, isAvailable as desktopAvailable, titleBar as windowTitleBar } from "nsh/desktop";
-import { exit } from "process";
 import { Paper, type PdfCitationFocus } from "./Paper";
 import { pdfView, PdfMode, PdfFontSize } from "./PdfText";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
@@ -295,12 +294,9 @@ function App() {
   if (desktopAvailable) {
     const main = currentWindow();
     cleanup(Application.on("reopen", () => main.focus()));
-    // NSH 0.10.1 can leave its Windows runner alive after the window
-    // closes. Request runner exit so the Rust host can shut down too.
-    main.on("closePress", () => {
-      stop.abort();
-      exit(0);
-    });
+    // NSH closes the last window and exits under the application capability.
+    // Cancel host requests before the Rust service waits for the runner.
+    cleanup(main.on("closePress", () => stop.abort()));
   }
   async function refresh(reset = false) {
     const token = ++generation;
@@ -2604,6 +2600,13 @@ function App() {
   }
   const documentHeading = () => mode() === "阅读" && !reviewingReader() && note()?.kind === "file" && !singlePage();
   const headerActions = () => documentHeading() && readerSpan() >= 610;
+  // Linked notes have at least one additional action. Use the actual reader
+  // width so opening citations or an exercise can't squeeze a long title.
+  const stackReadingActions = () => {
+    const count = savedPacks().length;
+    return count > 1 || readerSpan() < (count ? 756 : 598);
+  };
+  const headingSize = () => stackReadingActions() || paired() ? 18 : note()?.kind === "file" ? 20 : 23;
   function ReadingActions() {
     return (
       <If when={availableReader() && !writing() && !printMode()}>
@@ -3480,11 +3483,11 @@ function App() {
                     </View>
                   </If>
                   <If when={!documentHeading()} else={<If when={!headerActions()}><ReadingActions /></If>}>
-                    <View style={{ ...row, flexDirection: readerSpan() < 598 ? "column" : "row",
-                      alignItems: readerSpan() < 598 ? "stretch" : "center", gap: 7 }}>
-                      <Text role="header" tooltip={hint(note()?.title ?? "")}
-                        style={{ ...title(), flex: readerSpan() < 598 ? undefined : 1, minWidth: 100, numberOfLines: 2,
-                          fontSize: readerSpan() < 598 || paired() ? 18 : note()?.kind === "file" ? 20 : 23 }}>
+                    <View style={{ ...row, flexDirection: stackReadingActions() ? "column" : "row",
+                      alignItems: stackReadingActions() ? "stretch" : "center", gap: 7 }}>
+                      <Text role="header" testID="reader-title" tooltip={hint(note()?.title ?? "")}
+                        style={{ ...title(), flex: stackReadingActions() ? undefined : 1, minWidth: 100, numberOfLines: 2,
+                          fontSize: headingSize(), lineHeight: headingSize() + 8 }}>
                         {note()?.title}
                       </Text>
                       <ReadingActions />
