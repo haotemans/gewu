@@ -135,6 +135,9 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
     }
     if *study_pack {
         preview["study_roles"] = json!(study::model::ROLES);
+        if let Some(n) = study::requested_tasks(&job.prompt) {
+            preview["requested_tasks"] = json!(n);
+        }
     }
     let scope = digest(&serde_json::to_vec(&("gewu.reader.review.v1", protocol))?);
     Ok((preview, scope))
@@ -600,7 +603,7 @@ mod tests {
             book,
             context: context.clone(),
         })?;
-        job.prompt = "请出一道三选一".into();
+        job.prompt = "据课件提取两项待办，请出一道三选一".into();
         job.task = Task::Dialogue {
             context,
             digest: evidence["digest"].as_str().unwrap().into(),
@@ -614,8 +617,11 @@ mod tests {
         }
         let shown = e.preview_agent(&mut job)?;
         assert_eq!(shown["requested_choices"], 3);
+        assert_eq!(shown["requested_tasks"], 2);
         let format = &shown["response_format"];
         let props = &format["json_schema"]["schema"]["properties"];
+        assert_eq!(props["checklist"]["minItems"], 2);
+        assert_eq!(props["checklist"]["maxItems"], 2);
         assert_eq!(
             props["questions"]["items"]["properties"]["answer"]["maximum"],
             2

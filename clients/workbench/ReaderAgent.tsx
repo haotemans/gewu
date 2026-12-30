@@ -5,7 +5,7 @@ import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReferenc
 import { GuideVisuals } from "./GuideVisuals";
 import { AgentSources, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
 import { elapsed, requestedColumn } from "./StudyInfo";
-import { StudyIntake, studyGoal } from "./StudyIntake";
+import { StudyIntake, studyGoal, workGoal, workInstructions } from "./StudyIntake";
 import { StudyPackView } from "./StudyPackView";
 import { ReadingText } from "./IndexedReader";
 import { CheckMark, Meter, Tool, toolFocus, rail } from "./ReaderControls";
@@ -18,6 +18,7 @@ import { tabularNums, tokens as t, ui } from "./theme";
 export const objectives = [
   { label: "交互学习包", icon: "sparkles", value: studyGoal },
   { label: "考点辨析", icon: "graduation-cap", value: "请用中文梳理选文的核心考点，对照易混概念，给出一道自测题和解析。标明依据和不确定之处。" },
+  { label: "工作待办", icon: "clock", value: workGoal },
   { label: "图解清单", icon: "network", value: diagramGoal },
   { label: "交叉核对", icon: "layers", value: "请逐项对照这些材料的事实、数据与结论。列出一致之处、矛盾和仍需核实的问题，并标明各自来源。" },
   { label: "整理提纲", icon: "list-checks", value: "请用中文将资料整理成有层次的大纲，列出关键依据和待办事项。只采用原文明确给出的时间和责任人。" },
@@ -108,6 +109,10 @@ export function ReaderAgent(p: {
   const book = p.seed.doc.book;
   const study = signal(!!p.seed.study), selection = signal(p.seed.selection), pack = signal(p.seed.pack);
   const clips = signal<Clip[]>(p.seed.clips), question = signal(p.seed.goal || (study() ? studyGoal : objectives[1].value));
+  // A work prompt uses the same editable, source-bound study workflow.
+  // Only reverse a suffix inserted intact. Keep all personal edits.
+  const workSuffix = "\n" + workInstructions;
+  const work = () => question() === workGoal || question().endsWith(workSuffix);
   const diagram = signal(!!p.seed.diagram), checked = signal<number[]>([]);
   const prompt = () => question().trim() + (diagram() ? diagramFormat : "");
   const metric = signal<string | undefined>(undefined);
@@ -200,8 +205,16 @@ export function ReaderAgent(p: {
   }
   function chooseObjective(value: string) {
     if (choosing()) return;
-    if (value===studyGoal) {
-      if (objectives.some((o) => o.value===question()) || !question().trim()) question.set(value);
+    if (composing) return notice.set("请先确认正在输入的文字。");
+    if (value === studyGoal || value === workGoal) {
+      if (objectives.some((o) => o.value === question()) || !question().trim()) {
+        question.set(value);
+      } else if (value === workGoal && !work()) {
+        if (question().length + workSuffix.length > 2000) return notice.set("请缩短问题后再添加工作待办。");
+        question.set(question() + workSuffix);
+      } else if (value === studyGoal && question().endsWith(workSuffix)) {
+        question.set(question().slice(0, -workSuffix.length));
+      }
       const current = clips()[0];
       const useDocument = !study() && !selection() && clips().length === 1 &&
         current?.selected === false && current === p.seed.clips[0];
@@ -458,7 +471,7 @@ export function ReaderAgent(p: {
               <Toolbar accessibilityLabel="研读目标" style={{ ...rail, flexWrap: "wrap" }}>
                 <Each of={objectives} key={(item) => item.label}>
                   {(item) => <Tool label={item().label} icon={item().icon} kind="quiet"
-                    selected={study() ? item().value===studyGoal : diagram() ? item().value === diagramGoal : question() === item().value}
+                    selected={study() ? item().value === (work() ? workGoal : studyGoal) : diagram() ? item().value === diagramGoal : question() === item().value}
                     disabled={pending() || choosing()} onPress={() => chooseObjective(item().value)} />}
                 </Each>
               </Toolbar>
@@ -541,6 +554,12 @@ export function ReaderAgent(p: {
                   <Text style={small()}>{structured()
                     ? "仅复核步骤发送 JSON Schema，要求每题 " + (preview()?.requested_choices ?? "2–5") + " 个选项。请自行核对答案。"
                     : "可减少格式错误。仅在模型支持 JSON Schema 时开启，否则复核可能失败。"}</Text>
+                  <If when={!!preview()?.requested_tasks}>
+                    <Text style={{ ...small(), color: t.mistBlueText }}>
+                      {"从问题识别出清单 " + preview()?.requested_tasks + " 项。" +
+                        (structured() ? "复核时约束条数，仍需对照原文核实内容。" : "未约束条数，生成后会核对。")}
+                    </Text>
+                  </If>
                 </View>
               </If>
               <Text style={small()}>规划后可以在选文内查找或计算多项式，最多使用 4 次本地工具。相同模型会收到选文、问题和前几步的结果。不会附加历史对话、图片或整份附件。</Text>

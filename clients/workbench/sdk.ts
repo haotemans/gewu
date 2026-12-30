@@ -162,6 +162,8 @@ export type StudyQuestion = {
 export type StudyPack = {
   id: string; book: string; title: string; local: boolean; summary: string; revision: number;
   prompt?: string; model?: string; elapsed_seconds?: number; structured?: boolean;
+  /** Returned only when the model ignored an explicit task count. */
+  requested_tasks?: number;
   sources: (ReadingSource & { title: string })[];
   layout: "map" | "steps"; points: (StudyItem & { detail: string; parent: number })[];
   chart?: StudyChart | null; chart_omitted: boolean; metrics?: StudyMetric[];
@@ -186,6 +188,7 @@ export type AgentPreview = Omit<OutboundPreview, "payload"> & {
   ready?: boolean;
   study_roles?: string[];
   requested_choices?: number;
+  requested_tasks?: number;
   response_format?: { type: "json_schema"; json_schema: { name: string; strict: true; schema: unknown } };
   local_study_minutes?: 5 | 15;
   max_calls: number; max_tools: number; request_bytes: number;

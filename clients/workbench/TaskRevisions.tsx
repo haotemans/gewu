@@ -2,7 +2,7 @@ import { signal, Scroll, Text, View } from "nsh";
 import { Checkbox, Input } from "nsh/base";
 import { CheckMark, rail, Tool, toolFocus } from "./ReaderControls";
 import type { PointRevision, StudyPack, TaskRevision } from "./sdk";
-import { pointMetrics } from "./StudyInfo";
+import { pointMetrics, taskMatch } from "./StudyInfo";
 import { tokens as t, ui } from "./theme";
 
 const small = () => ({ ...ui.caption, fontSize: 12.5, lineHeight: 19 });
@@ -25,9 +25,17 @@ export function TaskRevisions(p: {
   const value = () => edit()?.task ?? original().task;
   const links = () => edit()?.points ?? [original().point];
   const invalid = () => p.rows.find(incompleteTask);
+  const matches = p.pack.checklist.map((item) => taskMatch(p.pack, item));
+  const match = () => {
+    if (edit()) return;
+    const hit = matches[n() - 1];
+    if (!hit || p.pointEdits.some((r) => r.point === hit.point || r.point === original().point)) return;
+    return hit;
+  };
   const hint = () => {
     const bad = invalid();
     if (bad) return "第 " + bad.item + " 项" + (bad.points.length ? "需要 1 至 240 字的任务" : "至少关联一个要点");
+    if (!p.rows.length && !p.pointEdits.length && matches.some(Boolean)) return "其他要点含相同文字，请核对出处";
     return p.rows.length ? "已修订 " + p.rows.length + " 条任务 · 仅此笔记" : "修改任务或关联多个要点";
   };
   function point(index: number) {
@@ -83,6 +91,20 @@ export function TaskRevisions(p: {
             maxLength={240} focusStyle={toolFocus()} onCompositionChange={(e) => p.composing(e.composing)}
             onChange={(e) => update(e.value, links())} />
           <Text style={small()}>勾选支持这条任务的要点，可多选。保存时沿用学习包的完成状态。</Text>
+          <If when={!!match()}>
+            <View style={{ gap: 6, padding: 10, borderRadius: 8, backgroundColor: t.mistBlueSoft }}>
+              <Text style={{ ...small(), color: t.mistBlueText }}>
+                {"要点 " + match()?.point + " 含相同文字 · " + source(match()?.point ?? original().point).title}
+              </Text>
+              <Text style={small()}>{"“" + match()?.text + "”"}</Text>
+              <Tool compact icon="network" disabled={p.disabled}
+                label={"改为关联要点 " + match()?.point}
+                onPress={() => {
+                  const hit = match();
+                  if (hit) update(original().task, [hit.point]);
+                }} />
+            </View>
+          </If>
           <Each of={p.pack.points} key={(item) => item.label}>
             {(_, i) => (
               <View style={{ gap: 4 }}>

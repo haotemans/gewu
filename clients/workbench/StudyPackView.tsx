@@ -2,7 +2,7 @@ import { effect, keymap, signal, Text, token, View } from "nsh";
 import { Button, Checkbox, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { CheckMark, hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
-import { maximumLabel, requestedColumn, sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
+import { maximumLabel, requestedColumn, sourcesByDocument, StudyBounds, StudyInfo, taskCountNotice, taskMatch } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { DraftReview, SingleChoice, SubmitAnswer, choiceName } from "./StudyReview";
 import { chartState, Evidence, StudyData, StudyMap, type EvidenceActions } from "./StudyVisuals";
@@ -272,6 +272,7 @@ export function StudyPackView(
   const series = () => metric()?.chart ?? p.pack.chart;
   const computedHeader = () => !!series()?.bounds && (active() === "chart" || (!p.pack.local && (!!p.pack.chart || !!p.metric)));
   const groups = sourcesByDocument(p.pack);
+  const matches = p.pack.checklist.map((item) => taskMatch(p.pack, item));
   const used = groups.filter((g) => g.refs.length).length;
   return (
     <View style={{ gap: 15 }} onLayout={(e) => compact.set(e.bounds.size.width < 370)}>
@@ -297,6 +298,11 @@ export function StudyPackView(
         <Text role="header" style={{ fontSize: 23, fontWeight: 700, lineHeight: 32, color: t.ink }}>
           {p.pack.title}
         </Text>
+        <If when={!!taskCountNotice(p.pack)}>
+          <Text style={{ ...small(), color: t.creamText }}>
+            {taskCountNotice(p.pack) + "请核对清单出处，或调整问题后再次生成。"}
+          </Text>
+        </If>
         <If
           when={computedHeader()}
           else={
@@ -435,7 +441,6 @@ export function StudyPackView(
             {(item, i) => (
               <View
                 style={{
-                  ...rail,
                   gap: 3,
                   padding: 6,
                   borderWidth: 1,
@@ -450,7 +455,7 @@ export function StudyPackView(
                   checked={checked(i())}
                   disabled={p.busy}
                   onChange={() => check(i())}
-                  style={{ ...rail, flex: 1, padding: 8, gap: 11, minHeight: 39, borderRadius: 7 }}
+                  style={{ ...rail, padding: 8, gap: 11, minHeight: 39, borderRadius: 7 }}
                   focusVisibleStyle={toolFocus()}
                   hoverStyle={{ backgroundColor: t.hover }}
                 >
@@ -459,19 +464,61 @@ export function StudyPackView(
                     {item().task}
                   </Text>
                 </Checkbox>
-                <Tool
-                  icon="network"
-                  name={"查看要点 " + item().point}
-                  tip={p.pack.points[item().point - 1].label}
-                  onPress={() => {
-                    index.set(item().point - 1);
-                    active.set("map");
-                  }}
-                />
+                <View style={{ ...rail, paddingLeft: compact() ? 0 : 27 }}>
+                  <Button
+                    accessibilityLabel={"查看清单第 " + (i() + 1) + " 项原文"}
+                    testID={"pack-task-source-" + i()}
+                    disabled={p.busy}
+                    onPress={() => p.locate(p.pack.points[item().point - 1])}
+                    style={{ ...rail, flex: 1, minHeight: 32, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7 }}
+                    hoverStyle={{ backgroundColor: t.mistBlueSoft }}
+                    focusVisibleStyle={toolFocus()}
+                  >
+                    <Icon name="quote" size={14} color={t.mistBlueText} />
+                    <Text style={{ ...small(), flex: 1, numberOfLines: 2, color: t.mistBlueText }}>
+                      {(matches[i()] ? "模型关联 · " : "") + p.name(p.pack.points[item().point - 1].source)}
+                    </Text>
+                    <Icon name="arrow-up-right" size={13} color={t.mistBlueText} />
+                  </Button>
+                  <Tool
+                    compact icon="network"
+                    label={"要点 " + item().point}
+                    name={"查看要点 " + item().point}
+                    tip={p.pack.points[item().point - 1].label}
+                    onPress={() => {
+                      index.set(item().point - 1);
+                      active.set("map");
+                    }}
+                  />
+                </View>
+                <If when={!!matches[i()]}>
+                  <Button
+                    accessibilityLabel={"核对清单第 " + (i() + 1) + " 项相同文字"}
+                    disabled={p.busy}
+                    onPress={() => {
+                      const hit = matches[i()];
+                      if (hit) p.locate({ ...p.pack.points[hit.point - 1], quote: hit.text });
+                    }}
+                    style={{ ...rail, gap: 8, padding: 9, backgroundColor: t.mistBlueSoft, borderRadius: 7 }}
+                    focusVisibleStyle={toolFocus()}
+                  >
+                    <Icon name="search" size={15} color={t.mistBlueText} />
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <Text style={{ ...small(), color: t.mistBlueText }}>
+                        {"相同文字 · " + p.name(p.pack.points[matches[i()]!.point - 1].source)}
+                      </Text>
+                      <Text style={{ ...small(), color: t.ink, numberOfLines: 2 }}>{"“" + matches[i()]!.text + "”"}</Text>
+                    </View>
+                    <Icon name="arrow-up-right" size={13} color={t.mistBlueText} />
+                  </Button>
+                </If>
               </View>
             )}
           </Each>
-          <Text style={small()}>勾选后自动保存在本机。点右侧图标回到对应要点。</Text>
+          <Text style={small()}>勾选后自动保存在本机。点资料名核对原文，点要点查看图解。</Text>
+          <If when={matches.some(Boolean)}>
+            <Text style={small()}>相同文字只供比对。保存到笔记时，可在「核对和修订清单」中更换要点。</Text>
+          </If>
         </View>
       </If>
       <If when={active() === "quiz"}>

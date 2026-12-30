@@ -9,6 +9,29 @@ import { tabularNums, tokens as t, ui } from "./theme";
 
 const caption = () => ({ ...ui.caption, ...tabularNums, fontSize: 12.5, lineHeight: 19 });
 
+export function taskCountNotice(pack: StudyPack) {
+  if (pack.local || !pack.requested_tasks || pack.requested_tasks === pack.checklist.length) return "";
+  return "问题要求清单 " + pack.requested_tasks + " 项，模型给出了 " + pack.checklist.length + " 项。";
+}
+
+// A generated task can quote a slide correctly but link to a different
+// point. Offer a literal overlap for inspection, never a silent re-link.
+// Skip short fragments, ambiguous evidence and already matching citations.
+export function taskMatch(pack: StudyPack, item: StudyPack["checklist"][number]) {
+  if (pack.local) return;
+  const phrases = item.task.split(/[，。；：！？、“”‘’（）【】,;:!?()"\n]/)
+    .map((s) => s.trim()).filter((s) => Array.from(s.replace(/\s/g, "")).length >= 8)
+    .sort((a, b) => b.length - a.length);
+  let match: { point: number; text: string } | undefined;
+  for (const [index, point] of pack.points.entries()) {
+    const text = phrases.find((s) => point.quote.includes(s));
+    if (!text) continue;
+    if (index + 1 === item.point || match) return;
+    match = { point: index + 1, text };
+  }
+  return match;
+}
+
 // The model may explain a table without choosing a chart. A question
 // naming one verified column can still open that local comparison. Keep it
 // separate from the model's citations, and never revive a rejected chart.

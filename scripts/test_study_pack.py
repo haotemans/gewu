@@ -12,6 +12,8 @@ from test_pdf_citation import make_pdf
 from test_reader_agent import model_server
 from test_workbench_layout import CLIENT, HOST, PORT, credentials, expect, fresh, profile, workbench
 
+COUNTED = "请出一道三选一，另列出三项带期限的待办"
+
 
 def documents(book, h, root):
     doc = upload(book, "notes.docx", h, {
@@ -89,7 +91,7 @@ def review(request):
         pack["points"][0]["quote"] = "不存在的原文"
     elif goal == "bad quiz":
         pack["questions"][0]["answer"] = 8
-    elif goal == "三选一":
+    elif goal == COUNTED:
         pack["questions"][0]["explanation"] = "选项 B 准确。A 是乙组人数，C 是总人数，D 也不是甲组人数。"
     return "```json\n" + json.dumps(pack, ensure_ascii=False) + "\n```"
 
@@ -156,13 +158,16 @@ def verify(binary, root):
         expect("agent-preview", dict(body, response_format={"type": "json_schema"}), h, 409)
         standard = expect("agent-preview", body, h)
         assert standard["local_study_minutes"] == 5 and "response_format" not in standard
+        counted = expect("agent-preview", dict(body, prompt=COUNTED), h)
+        assert counted["requested_tasks"] == 3 and "response_format" not in counted
+        assert "requested_tasks" not in standard and not calls
         expect("agent-start", dict(request=standard["request"], structured=True, allow_cloud=True), h, 409)
         expect("agent-start", dict(request=standard["request"], slow_local=True, allow_cloud=True), h, 409)
 
         def generate(goal, state="done"):
             start = len(calls)
             server.reject_format = goal == "reject schema"
-            structured = server.reject_format or goal in ["三选一", "unescaped", "bad quote", "sheet column"]
+            structured = server.reject_format or goal in [COUNTED, "unescaped", "bad quote", "sheet column"]
             formats = len(server.formats)
             extended = goal == body["prompt"]
             before = int(time.time())
@@ -180,12 +185,17 @@ def verify(binary, root):
                 assert charts[0]["properties"]["source"]["enum"] == [35]
                 assert charts[0]["properties"]["column"]["enum"] == ["B", "C"]
                 fields = schema["properties"]["questions"]["items"]["properties"]
-                if goal == "三选一":
+                checklist = schema["properties"]["checklist"]
+                if goal == COUNTED:
                     assert shown["requested_choices"] == 3
+                    assert shown["requested_tasks"] == 3
+                    assert checklist["minItems"] == checklist["maxItems"] == 3
                     assert fields["choices"]["minItems"] == fields["choices"]["maxItems"] == 3
                     assert fields["answer"]["maximum"] == 2
                 else:
                     assert "requested_choices" not in shown
+                    assert "requested_tasks" not in shown
+                    assert checklist["minItems"] == 1 and checklist["maxItems"] == 12
                     assert fields["choices"]["minItems"] == 2 and fields["choices"]["maxItems"] == 5
             minutes = 15 if extended else 5
             assert shown["local_study_minutes"] == minutes
@@ -331,9 +341,12 @@ def verify(binary, root):
         assert len(expect("query", dict(links, rev=2), h)) == 8
         # Keep useful source material even if a model refers to a nonexistent
         # choice. Only a reviewed explanation can reach a graded note.
-        flagged = generate("三选一")
+        # The test service ignores the requested list length. Preserve its
+        # actual tasks with a visible mismatch, even after reopening.
+        flagged = generate(COUNTED)
         pending = expect("query", flagged, h)
         assert pending["structured"] is True
+        assert pending["requested_tasks"] == 3 and len(pending["checklist"]) == 2
         draft, stale = [q["id"] for q in pending["questions"]]
         assert all(q["state"] == "pending" and "explanation" not in q for q in pending["questions"])
         queue = {row["draft"]: row for row in expect("snapshot", dict(book=book), h)["drafts"]}
@@ -487,7 +500,9 @@ def verify(binary, root):
         assert expect("query", dict(reopen, note=task_id, request=task_id), h)["id"] == uid
         assert expect("query", original_query, h) == selected
         assert expect("query", dict(reopen, note=change_id, request=change_id), h)["id"] == selected["id"]
-        last = expect("query", flagged, h)["questions"][0]["last"]
+        reopened = expect("query", flagged, h)
+        assert reopened["requested_tasks"] == 3 and reopened["checklist"] == pending["checklist"]
+        last = reopened["questions"][0]["last"]
         assert last["explanation_edited"] and last["explanation"] == revision
         items = expect("snapshot", dict(book=book), h)["items"]
         assert next(d for d in items if d["id"] == uid)["study_pack"]

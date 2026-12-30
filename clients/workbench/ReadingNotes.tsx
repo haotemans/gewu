@@ -4,6 +4,7 @@ import { CheckMark, Tool, toolFocus } from "./ReaderControls";
 import type { AgentReference } from "./agentBoard";
 import { Icon } from "./Art";
 import { NoteRevisions, incompleteRevision } from "./NoteRevisions";
+import { taskCountNotice } from "./StudyInfo";
 import { TaskRevisions, incompleteTask } from "./TaskRevisions";
 import { ReadingText } from "./IndexedReader";
 import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
@@ -356,6 +357,11 @@ export function ReadingNotes(p: {
                     " 项完成 · "+pack?.questions.filter((q) => q.state!=="rejected").length+" 道题 · "+used().size+" 份来源"}
                 </Text>
                 <Text style={small()}>保存当前内容和勾选状态。笔记中的链接可重新打开交互版，后续进度独立保留。</Text>
+                <If when={!!pack && !!taskCountNotice(pack)}>
+                  <Text style={{ ...small(), color: t.creamText }}>
+                    {taskCountNotice(pack!) + "笔记将保留全部条目，可在下方核对和修订。"}
+                  </Text>
+                </If>
                 <If when={!!metric}>
                   <Option checked={compare()} disabled={p.busy} text={(pack?.chart ? "附上同表对照 · " : "附上本地原表 · ") + metric?.chart.title}
                     toggle={() => compare.set(!compare())}/>

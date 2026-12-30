@@ -7,6 +7,8 @@ import type { Clip } from "./AgentSources";
 import { tabularNums, tokens as t } from "./theme";
 
 export const studyGoal = "结合所选资料，画出核心概念和它们的关系，比较原文数据，整理一份复习清单，再出几道易错的单选题。";
+export const workInstructions = "逐项提取原文中的工作待办，写明负责人、时间和具体动作，缺少的信息标为待确认。";
+export const workGoal = "综合所选资料，图解主要决定和依据，有可比数据时绘图。" + workInstructions + "根据关键判断出一道三选一自测题。";
 const small = () => ({ fontSize: 12.5, lineHeight: 19, color: t.secondary });
 
 // Whole-file selection is a separate, reversible edit. Opening the picker or

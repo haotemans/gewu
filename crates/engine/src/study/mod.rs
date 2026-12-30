@@ -14,6 +14,8 @@ mod review;
 mod sources;
 use chart::Chart;
 pub(crate) use notes::snapshot;
+#[cfg(feature = "ai")]
+pub(crate) use review::requested_tasks;
 pub(crate) use review::{drafts, requested as requested_choices};
 pub use sources::StudyDocument;
 pub(crate) use sources::sources;
@@ -462,6 +464,13 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
     {
         // Do not expose endpoints, raw drafts or the rest of the job.
         view["model"] = json!(model);
+        // Derive the count on read so old packs stay editable and an
+        // ignored instruction never silently truncates the model's list.
+        if let Some(n) = review::requested_tasks(&prompt)
+            && n != loaded.pack.checklist.len()
+        {
+            view["requested_tasks"] = json!(n);
+        }
         view["prompt"] = json!(prompt);
         if structured == Some(true) {
             view["structured"] = json!(true);

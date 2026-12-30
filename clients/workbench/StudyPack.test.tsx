@@ -1,14 +1,15 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint, type Doc, type StudyPack } from "./sdk";
-import { elapsed, highlights, maximumLabel, requestedColumn, sourcesByDocument } from "./StudyInfo";
+import { elapsed, highlights, maximumLabel, requestedColumn, sourcesByDocument, taskCountNotice, taskMatch } from "./StudyInfo";
 import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
+import { workGoal, workInstructions } from "./StudyIntake";
 
 const book = { id: "book", book: "book", rev: 1, title: "考研资料", kind: "book" };
 const note = { ...book, id: "chapter", title: "01 考纲", kind: "note" };
 const file = { ...book, id: "handout", title: "第二讲.docx", kind: "file" };
 const outline = "抽样误差随样本量变化。";
-const quote = "实验甲组 37 人，乙组 61 人。";
+const quote = "本次实验甲组 37 人，乙组 61 人。";
 const sources = [
   { id: note.id, part: 0, rev: 1, quote: outline },
   { id: file.id, part: 1, rev: 1, quote },
@@ -184,6 +185,7 @@ async function launch(online = true, windows = false, missing = false, requested
             endpoint: "http://localhost:8080/v1/chat/completions",
             study_roles: ["复核输出格式"],
             requested_choices: req.structured ? 3 : undefined,
+            requested_tasks: req.prompt === "按课件列三项待办" ? 3 : undefined,
             response_format: req.structured
               ? { type: "json_schema", json_schema: { name: "gewu_study", strict: true, schema: { type: "object" } } }
               : undefined,
@@ -376,6 +378,111 @@ test("a rejected review can return to its excerpts without retrying or silently 
   expect(JSON.parse(previews[2])).toEqual(JSON.parse(previews[0]));
   expect(starts).toHaveLength(1);
   expect(commands).toHaveLength(0);
+});
+
+test("the work preset keeps personal instructions and the approved excerpts in an interactive pack", async () => {
+  const { app, previews, starts } = await launch();
+  await app.press("id:studio-generate");
+  await app.press("工作待办");
+  expect(app.value("id:agent-question")).toBe(workGoal);
+  await app.clear("id:agent-question");
+  const personal = "按原始排班表分组，再出两道四选一题";
+  await app.type("id:agent-question", personal);
+  await app.press("工作待办");
+  await app.press("工作待办");
+  expect(app.value("id:agent-question")).toBe(personal + "\n" + workInstructions);
+  await app.press("交互学习包");
+  expect(app.value("id:agent-question")).toBe(personal);
+  await app.press("工作待办");
+  await app.press("预览 Agent 任务");
+  await app.waitFor("确认调用 Agent");
+  const body = JSON.parse(previews[0]);
+  expect(body.study_pack).toBe(true);
+  expect(body.context.sources).toEqual(sources);
+  expect(body.prompt).toBe(personal + "\n" + workInstructions);
+  expect(body.prompt.includes("三选一")).toBe(false);
+  expect(starts).toHaveLength(0);
+});
+
+test("task counts are shown before consent and mismatches survive opening a note", async () => {
+  const { app, pack, starts, previews } = await launch();
+  expect(taskCountNotice(pack)).toBe("");
+  expect(taskCountNotice({ ...pack, requested_tasks: 2 })).toBe("");
+  expect(taskCountNotice({ ...pack, requested_tasks: 4, local: true })).toBe("");
+  pack.requested_tasks = 3;
+  const before = JSON.stringify(pack.checklist);
+  await app.press("id:studio-generate");
+  await app.clear("id:agent-question");
+  await app.type("id:agent-question", "按课件列三项待办");
+  await app.press("预览 Agent 任务");
+  await app.waitFor("从问题识别出清单 3 项。未约束条数，生成后会核对。");
+  await app.press("label:约束输出格式");
+  await app.waitFor("从问题识别出清单 3 项。复核时约束条数，仍需对照原文核实内容。");
+  expect(previews).toHaveLength(2);
+  expect(starts).toHaveLength(0);
+  await app.press("确认调用 Agent");
+  await app.waitFor("问题要求清单 3 项，模型给出了 2 项。请核对清单出处，或调整问题后再次生成。");
+  await app.press("id:pack-save");
+  await app.waitFor("问题要求清单 3 项，模型给出了 2 项。笔记将保留全部条目，可在下方核对和修订。");
+  expect(JSON.stringify(pack.checklist)).toBe(before);
+  expect(starts).toHaveLength(1);
+});
+
+test("a checklist source opens its own passage without checking an item or starting a model", async () => {
+  const { app, pack, commands, starts } = await launch(true, false, false, undefined, "saved");
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:pack-list");
+  await app.press("id:pack-list");
+  await app.press("label:查看清单第 2 项原文");
+  await app.waitFor("label:选择第 2 段");
+  await app.waitFor("0 / 2 已完成");
+  await app.press("label:查看要点 2");
+  await app.waitFor("乙组样本更大。");
+  expect(pack.checked).toHaveLength(0);
+  expect(commands).toHaveLength(0);
+  expect(starts).toHaveLength(0);
+});
+
+test("literal task matches require a distinct unambiguous quotation", () => {
+  const pack = sample();
+  const row = { task: "周一上午，站点主管核对逾期清单，标记重复工单。", point: 1 };
+  pack.points[1].quote = "上午\n站点主管核对逾期清单，标记重复工单。";
+  expect(taskMatch(pack, row)).toEqual({ point: 2, text: "站点主管核对逾期清单" });
+  expect(taskMatch(pack, { ...row, point: 2 })).toBe(undefined);
+  expect(taskMatch(pack, { ...row, task: "标记重复工单" })).toBe(undefined);
+  expect(taskMatch({ ...pack, local: true }, row)).toBe(undefined);
+  pack.points.push({ ...pack.points[1], source: 3 });
+  expect(taskMatch(pack, row)).toBe(undefined);
+});
+
+test("a checklist overlap opens the other passage and changes only the note after an explicit edit", async () => {
+  const { app, pack, notes, starts, commands } = await launch(true, false, false, undefined, "saved");
+  const text = "核实人数，" + quote;
+  pack.checklist[0] = { task: text, point: 1 };
+  const before = JSON.stringify(pack.checklist);
+  await app.press("复习笔记");
+  await app.waitFor("打开学习包");
+  await app.press("打开学习包");
+  await app.waitFor("id:pack-list");
+  await app.press("id:pack-list");
+  await app.press("label:核对清单第 1 项相同文字");
+  await app.waitFor("label:选择第 2 段");
+  await app.waitFor("0 / 2 已完成");
+  expect(commands).toHaveLength(0);
+  await app.press("id:pack-save");
+  await app.waitFor("其他要点含相同文字，请核对出处");
+  await app.press("核对和修订清单");
+  await app.waitFor("要点 2 含相同文字 · 第二讲.docx");
+  await app.press("改为关联要点 2");
+  await app.waitFor("已修订 1 条任务 · 仅此笔记");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[0]).plan.pack.task_revisions).toEqual([{ item: 1, task: text, points: [2] }]);
+  expect(JSON.stringify(pack.checklist)).toBe(before);
+  expect(pack.checked).toHaveLength(0);
+  expect(starts).toHaveLength(0);
 });
 
 test("checklist, draft approval, grading, save and reopen keep the original pack", async () => {
