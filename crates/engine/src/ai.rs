@@ -2,6 +2,8 @@
 use super::*;
 use futures_util::StreamExt;
 use gewu_chat::{Chat, ChatClient, ChatEvent, Message, Role, Vendor};
+mod catalog;
+pub use catalog::ModelCatalogs;
 mod config;
 mod diagnostics;
 pub use diagnostics::ModelProbe;
@@ -10,7 +12,8 @@ pub use illustration::Illustration;
 mod outbound;
 mod reader_agent;
 pub use config::{
-    AiConfigStatus, AiConfigUpdate, ai_profiles, load_ai_config, load_image_config, save_ai_config,
+    AiConfigStatus, AiConfigUpdate, ModelSelection, ai_profiles, load_ai_config, load_image_config,
+    save_ai_config, switch_ai_model,
 };
 pub use outbound::OutboundApproval;
 use outbound::{ANSWER, PRACTICE, dispatch, practice_payload};

@@ -3,14 +3,14 @@ use super::{
     Chat, ChatClient, ChatError, ChatEvent, CheckedRequest, Message, Protocol, Role, Vendor, native,
 };
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const MAX_PAGES: usize = 16;
 const MAX_MODELS: usize = 4096;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ModelCatalog {
     pub models: Vec<String>,
     pub truncated: bool,

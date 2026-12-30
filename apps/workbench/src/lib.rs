@@ -89,6 +89,8 @@ struct App {
     ai_status: std::sync::Arc<std::sync::RwLock<gewu_engine::ai::AiConfigStatus>>,
     #[cfg(feature = "ai")]
     previews: outbound::Previews,
+    #[cfg(feature = "ai")]
+    catalogs: gewu_engine::ai::ModelCatalogs,
 }
 
 impl App {
@@ -400,7 +402,7 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
             let timeout = std::time::Duration::from_secs(probe.timeout_secs());
             let result = app
                 .lifetime
-                .until_closed(tokio::time::timeout(timeout, probe.run()))
+                .until_closed(tokio::time::timeout(timeout, probe.run(&app.catalogs)))
                 .await
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
                 .unwrap_or(Err("timeout"));
@@ -408,12 +410,25 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
             reply["elapsed_ms"] = json!(started.elapsed().as_millis());
             Ok(Json(reply))
         }
-        Some("save") => {
-            let update: gewu_engine::ai::AiConfigUpdate =
-                serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
-            let saved = gewu_engine::ai::save_ai_config(update)
-                .await
-                .map_err(|_| StatusCode::CONFLICT)?;
+        Some(action @ ("save" | "switch")) => {
+            let saved = if action == "switch" {
+                let choice = serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
+                gewu_engine::ai::switch_ai_model(choice).await
+            } else {
+                let ticket = input
+                    .as_object_mut()
+                    .and_then(|v| v.remove("catalog_id"))
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                let update = serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
+                if let Some(id) = ticket {
+                    app.catalogs.save(update, id).await
+                } else {
+                    gewu_engine::ai::save_ai_config(update).await
+                }
+            }
+            .map_err(|_| StatusCode::CONFLICT)?;
             if saved.is_image() {
                 app.previews
                     .set_illustration(None)
@@ -537,6 +552,8 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
         ai_status,
         #[cfg(feature = "ai")]
         previews: Default::default(),
+        #[cfg(feature = "ai")]
+        catalogs: Default::default(),
         feed,
     });
     if let Some(dir) = web_dir {
@@ -644,6 +661,8 @@ mod tests {
             )),
             #[cfg(feature = "ai")]
             previews: Default::default(),
+            #[cfg(feature = "ai")]
+            catalogs: Default::default(),
         };
         sample::seed(&mut Engine::open(&path)?)?;
         let call = |op, body: Value| local(app.clone(), op, body.to_string().into());
@@ -710,6 +729,7 @@ mod tests {
                 },
             )),
             previews: Default::default(),
+            catalogs: Default::default(),
         };
         let mut h = HeaderMap::new();
         h.insert("host", HOST.parse().unwrap());

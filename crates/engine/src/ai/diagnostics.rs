@@ -1,5 +1,7 @@
 //! Read-only model checks. No workspace, job queue, configuration writes or user text.
-use super::{AiConfigUpdate, ChatClient, Vendor, config, illustration};
+use super::{
+    AiConfigUpdate, ChatClient, ModelCatalogs, Vendor, catalog::CatalogScope, config, illustration,
+};
 use gewu_chat::{ChatError, Protocol, endpoint_for, is_loopback_http};
 use serde_json::{Value, json};
 
@@ -7,7 +9,7 @@ pub struct ModelProbe {
     client: ChatClient,
     provider: Vendor,
     model: String,
-    listing: bool,
+    catalog: Option<CatalogScope>,
 }
 
 fn failure(error: ChatError) -> &'static str {
@@ -84,23 +86,25 @@ impl ModelProbe {
         if key.is_none() && !local {
             return Err("missing_key");
         }
+        let catalog =
+            listing.then(|| CatalogScope::new(provider, protocol, &endpoint, key.as_deref()));
         let client = ChatClient::from_endpoint_and_key(provider, endpoint, key).map_err(failure)?;
         Ok(Self {
             client,
             provider,
             model: model.to_owned(),
-            listing,
+            catalog,
         })
     }
 
-    pub async fn run(self) -> Result<Value, &'static str> {
-        if self.listing {
+    pub async fn run(self, catalogs: &ModelCatalogs) -> Result<Value, &'static str> {
+        if let Some(scope) = self.catalog {
             let catalog = self
                 .client
                 .list_models(self.provider)
                 .await
                 .map_err(failure)?;
-            return Ok(json!(catalog));
+            return catalogs.remember(scope, catalog).map_err(|_| "unavailable");
         }
         if self.provider == Vendor::Images {
             let image = self
@@ -121,7 +125,7 @@ impl ModelProbe {
     }
 
     pub fn timeout_secs(&self) -> u64 {
-        if self.listing {
+        if self.catalog.is_some() {
             20
         } else if self.provider == Vendor::Images {
             120

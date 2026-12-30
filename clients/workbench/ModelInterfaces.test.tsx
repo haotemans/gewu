@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { endpoint, type ModelProfile } from "./sdk";
+import { endpoint, type ModelProfile, type Provider } from "./sdk";
 
 const book = { id: "b", book: "b", kind: "book", title: "物理", rev: 1 };
 const note = { ...book, id: "n", kind: "note", title: "光学" };
@@ -8,8 +8,10 @@ const imageBase = "https://api.openai.com/v1/images/generations";
 
 async function launch(imagesReady = true, profiles?: ModelProfile[]) {
   const diagrams: string[] = [], saved: string[] = [], asks: string[] = [];
-  const checks: string[] = [];
-  const probe = { delay: 0, error: "", models: ["first", "second", "third", "fourth", "fifth", "vision-image", "route/last"] };
+  const checks: string[] = [], switches: string[] = [];
+  let current: Provider = "openai";
+  const probe = { delay: 0, error: "", failSwitch: false,
+    models: ["first", "second", "third", "fourth", "fifth", "vision-image", "route/last"] };
   const app = await open("./App.tsx", {
     width: 1360, height: 880, clock: {},
     network: {
@@ -29,18 +31,30 @@ async function launch(imagesReady = true, profiles?: ModelProfile[]) {
         if (["models", "test", "test-image"].includes(req.op)) {
           checks.push(body!);
           return { delay: probe.delay, body: probe.error ? { error: probe.error } : req.op === "models" ?
-            { models: probe.models, truncated: false } : { ok: true, elapsed_ms: 142 } };
+            { models: probe.models, truncated: false, catalog_id: "discovery-1" } : { ok: true, elapsed_ms: 142 } };
         }
         if (req.op === "save") saved.push(body!);
+        if (req.op === "switch") {
+          switches.push(body!);
+          if (probe.failSwitch) return { status: 409 };
+        }
         const image = req.op === "image-get" || req.provider === "images";
-        const provider = req.provider ?? (image ? "images" : "openai");
+        const provider = req.provider ?? (image ? "images" : current);
         const prior = profiles?.find((v) => v.provider === provider);
+        if (req.op === "save" || req.op === "switch") {
+          if (!image) current = provider;
+          profiles = [...(profiles ?? []).filter((v) => v.provider !== provider), {
+            provider, model: req.model, base_url: req.base_url, protocol: req.protocol ?? "chat",
+            catalog: req.catalog_id ? { models: probe.models, truncated: false } : prior?.catalog,
+          }];
+        }
         return { body: { provider, profiles, model: req.model ?? prior?.model ?? (profiles ? "" : image ? "diagram" : "tutor"),
           protocol: req.protocol ?? prior?.protocol ?? (image ? "images" : "chat"), base_url: req.base_url ?? prior?.base_url ?? "",
           has_key: !image || imagesReady || req.op === "save", key_source: !image || imagesReady || req.op === "save" ? "credential" : "none",
           endpoint: image ? imageBase : (prior?.base_url || "https://api.openai.com/v1") + "/chat/completions" } };
       },
-      ["POST " + endpoint + "preview"]: ({ body }) => ({ body: { provider: "openai", model: "tutor", request: "chat-id",
+      ["POST " + endpoint + "preview"]: ({ body }) => ({ body: { provider: current,
+        model: profiles?.find((v) => v.provider === current)?.model ?? "tutor", request: "chat-id",
         endpoint: "https://api.openai.com/v1/chat/completions", expires: 1900000000,
         payload: { instruction: JSON.parse(body!).prompt, evidence: { sources: [], memory: [], turns: [] } } } }),
       ["POST " + endpoint + "ask"]: ({ body }) => { asks.push(body!); return { body: { id: "answer" } }; },
@@ -53,7 +67,7 @@ async function launch(imagesReady = true, profiles?: ModelProfile[]) {
     },
   });
   await app.waitFor("光学");
-  return { app, diagrams, saved, asks, checks, probe };
+  return { app, diagrams, saved, asks, checks, probe, switches };
 }
 
 test("fetch, search and test a draft model using an unsaved key without sending workspace data", async () => {
@@ -95,8 +109,103 @@ test("fetch, search and test a draft model using an unsaved key without sending 
   expect(diagrams).toHaveLength(0);
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
-  expect(JSON.parse(saved[0])).toEqual({ ...params, op: "save", model: "first", clear_key: false });
+  expect(JSON.parse(saved[0])).toEqual({ ...params, op: "save", model: "first", clear_key: false, catalog_id: "discovery-1" });
   expect(app.value("id:ai-key-input")).toBe("");
+});
+
+test("saved discovery can be switched from either composer without losing the question or sending it", async () => {
+  const { app, checks, switches, saved, asks, diagrams, probe } = await launch();
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
+  await app.press("获取模型");
+  await app.waitFor("已获取 7 个模型");
+  await app.press("label:选择模型 first");
+  await app.press("保存模型配置");
+  await app.waitFor("已保存 7 个");
+  await app.press("label:关闭工作空间设置");
+  await app.waitFor("first");
+  await app.type("id:workspace-question", "用实例解释光的折射");
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 OpenAI / 兼容 · second");
+  await app.press("label:下一页对话模型");
+  await app.waitFor("route/last");
+  await app.type("id:quick-model-search", "LAST");
+  await app.press("label:切换至 OpenAI / 兼容 · route/last");
+  await app.waitFor("id:composer-model");
+  expect(app.count("id:quick-model-search")).toBe(0);
+  expect(app.value("id:workspace-question")).toBe("用实例解释光的折射");
+  expect(JSON.parse(switches[0])).toEqual({ op: "switch", provider: "openai", protocol: "chat",
+    base_url: "", model: "route/last" });
+  await app.press("label:侧栏对话");
+  await app.waitFor("id:side-question");
+  await app.waitFor("route/last");
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 OpenAI / 兼容 · second");
+  probe.failSwitch = true;
+  await app.press("label:切换至 OpenAI / 兼容 · second");
+  await app.waitFor("切换失败，请重新打开列表，或在模型设置中检查密钥和模型。");
+  await app.keyboard.press("escape");
+  expect(app.count("id:quick-model-search")).toBe(0);
+  expect(app.texts()).toContain("route/last");
+  probe.failSwitch = false;
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 OpenAI / 兼容 · third");
+  await app.press("label:切换至 OpenAI / 兼容 · third");
+  expect(app.value("id:side-question")).toBe("用实例解释光的折射");
+  await app.press("id:composer-send");
+  await app.waitFor("确认发送至 third");
+  expect(checks).toHaveLength(1);
+  expect(saved).toHaveLength(1);
+  expect(asks).toHaveLength(0);
+  expect(diagrams).toHaveLength(0);
+});
+
+test("the menu distinguishes identical IDs by service, excludes image profiles and keeps manual aliases", async () => {
+  const { app, checks, switches } = await launch(true, [
+    { provider: "openai", model: "tutor", protocol: "responses", catalog: { models: ["tutor", "alias"], truncated: false } },
+    { provider: "glm", model: "tutor", protocol: "chat" },
+    { provider: "images", model: "private-image", catalog: { models: ["picture"], truncated: false } },
+  ]);
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 智谱 GLM · tutor");
+  expect(app.count("label:切换至 OpenAI / 兼容 · tutor")).toBe(1);
+  expect(app.count("private-image")).toBe(0);
+  expect(app.count("picture")).toBe(0);
+  await app.press("label:切换至 OpenAI / 兼容 · tutor");
+  expect(switches).toHaveLength(0);
+  await app.press("label:切换对话模型");
+  await app.type("id:quick-model-search", "智谱");
+  await app.waitFor("label:切换至 智谱 GLM · tutor");
+  expect(app.count("alias")).toBe(0);
+  await app.press("label:切换至 智谱 GLM · tutor");
+  expect(JSON.parse(switches[0])).toEqual({ op: "switch", provider: "glm", protocol: "chat", model: "tutor" });
+  await app.press("label:切换对话模型");
+  await app.press("模型设置");
+  await app.waitFor("Chat Completions");
+  expect(app.value("id:ai-model-input")).toBe("tutor");
+  expect(checks).toHaveLength(0);
+});
+
+test("a failed refresh keeps the saved picker and editing the gateway drops the pending catalog", async () => {
+  const { app, probe, saved } = await launch(true, [
+    { provider: "openai", model: "tutor", catalog: { models: ["tutor", "fallback"], truncated: false } },
+  ]);
+  await app.press("label:工作空间设置");
+  await app.waitFor("已保存 2 个");
+  probe.error = "authentication";
+  await app.press("获取模型");
+  await app.waitFor("认证失败，请检查 API Key 和访问权限。");
+  await app.press("label:展开模型列表");
+  await app.waitFor("已保存 2 个模型");
+  await app.press("label:选择模型 fallback");
+  probe.error = "";
+  await app.press("获取模型");
+  await app.waitFor("已获取 7 个模型");
+  await app.type("id:ai-baseurl-input","https://other.example/v1");
+  expect(app.count("label:展开模型列表")).toBe(0);
+  await app.press("保存模型配置");
+  await app.waitFor("模型配置已保存，立即生效");
+  expect(JSON.parse(saved[0]).catalog_id).toBe(undefined);
 });
 
 test("model diagnostics report failures, discard stale results and allow manual entry", async () => {

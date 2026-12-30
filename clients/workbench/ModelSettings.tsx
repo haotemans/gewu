@@ -2,15 +2,11 @@ import { batch, cleanup, signal, Text, View } from "nsh";
 import { Input, Toggle, ToggleGroup } from "nsh/base";
 import { Icon } from "./Art";
 import { ModelPicker } from "./ModelPicker";
+import { providers, protocols } from "./modelProfiles";
 import { Modes, rail, Tool, toolFocus } from "./ReaderControls";
 import { api, type AiConfig, type ModelCatalog, type ModelProfile, type Protocol, type Provider } from "./sdk";
 import { tokens as t, ui } from "./theme";
 
-const providers: Record<Provider, string> = {
-  openai: "OpenAI / 兼容", claude: "Claude", gemini: "Gemini", grok: "Grok",
-  deepseek: "DeepSeek", qwen: "通义千问", kimi: "Kimi", glm: "智谱 GLM",
-  sensenova: "商汤日日新", images: "OpenAI Images",
-};
 const domestic: Provider[] = ["deepseek", "qwen", "kimi", "glm"];
 const global: Provider[] = ["openai", "claude", "gemini", "grok"];
 // Suggestions are local to the form. Opening settings must not enable a model.
@@ -27,10 +23,6 @@ function defaultModel(id: Provider, protocol: Protocol) {
   return defaults[id];
 }
 
-const protocols: Record<Protocol, string> = {
-  chat: "Chat Completions", responses: "Responses", anthropic: "Anthropic Messages",
-  gemini: "Gemini 原生", images: "OpenAI Images · 生图",
-};
 const bases: Record<Provider, string> = {
   openai: "https://api.openai.com/v1", images: "https://api.openai.com/v1",
   claude: "https://api.anthropic.com/v1", gemini: "https://generativelanguage.googleapis.com/v1beta",
@@ -140,6 +132,11 @@ export function ModelSettings(p: {
       model.set(value);
     });
   }
+  function displayCatalog(list?: ModelCatalog) {
+    const favored = (id: string) => id === model().trim() ? 2 :
+      Number(image() && /image|dall-e|flux|绘图/i.test(id));
+    catalog.set(list?.models.length ? { ...list, models: [...list.models].sort((a, b) => favored(b) - favored(a)) } : undefined);
+  }
   function select(id: Provider, saved?: ModelProfile) {
     const mode = initial(id, saved);
     batch(() => {
@@ -148,6 +145,7 @@ export function ModelSettings(p: {
       protocol.set(mode);
       base.set(saved?.base_url || "");
       model.set(saved?.model?.trim() || defaultModel(id, mode));
+      displayCatalog(active()?.profiles?.find((v) => v.provider === id)?.catalog);
     });
   }
   function choose(name: string) {
@@ -191,7 +189,7 @@ export function ModelSettings(p: {
     const listing = action === "models";
     if (!listing && !model().trim()) return;
     if (action === "testImage" && !confirmImage()) return;
-    resetCheck(listing);
+    resetCheck(false);
     if (action === "test" && image()) {
       confirmImage.set(true);
       return;
@@ -209,9 +207,7 @@ export function ModelSettings(p: {
           listError.set("服务未返回可选模型，可手动填写模型 ID。");
           return;
         }
-        const favored = (id: string) => id === model().trim() ? 2 :
-          Number(image() && /image|dall-e|flux|绘图/i.test(id));
-        catalog.set({ ...result, models: [...result.models].sort((a, b) => favored(b) - favored(a)) });
+        displayCatalog(result);
         picking.set(true);
       } else if (result.ok) {
         passed.set((image() ? "连接成功，已收到测试图片" : "连接成功，模型已回复") + " · " + result.elapsed_ms + " ms");
@@ -226,11 +222,13 @@ export function ModelSettings(p: {
   }
   async function save(clear = false) {
     if (disabled() || checking() || !endpoint()) return;
-    saving.set(true); p.onBusy(true); resetCheck();
+    saving.set(true); p.onBusy(true); resetCheck(false);
     try {
-      const status = await api.aiConfig.save({ ...draft(clear), clear_key: clear });
+      const status = await api.aiConfig.save({ ...draft(clear), clear_key: clear,
+        catalog_id: clear ? undefined : catalog()?.catalog_id });
       if (disposed) return;
       active.set(status); secret.set("");
+      displayCatalog(status.profiles?.find((v) => v.provider === status.provider)?.catalog);
       notice.set(clear ? "已清除保存的密钥" : image() ? "讲解图配置已保存" : "模型配置已保存，立即生效");
       p.onSave(status);
     } catch (e) {
@@ -293,20 +291,24 @@ export function ModelSettings(p: {
               onPress={() => editModel(suggested())} />
           </If>
           <If when={!!catalog() && !picking()}>
-            <Tool name="展开模型列表" label={(catalog()?.models.length ?? 0) + " 个模型"} icon="chevron-down"
+            <Tool name="展开模型列表" label={(catalog()?.catalog_id ? "已获取 " : "已保存 ") + (catalog()?.models.length ?? 0) + " 个"} icon="chevron-down"
               compact disabled={disabled() || !!checking()} onPress={() => picking.set(true)} />
           </If>
           <Tool icon={checking() === "models" ? "x" : "list"} kind="subtle" compact
             label={checking() === "models" ? "取消获取" : "获取模型"}
             disabled={disabled() || !endpoint() || (!!checking() && checking() !== "models")}
             tip="使用当前密钥获取服务商的模型列表，无需先保存"
-            onPress={() => checking() === "models" ? resetCheck() : void check("models")} />
+            onPress={() => checking() === "models" ? resetCheck(false) : void check("models")} />
         </View>
         <Input testID="ai-model-input" style={field()} value={model()} readonly={disabled()} focusStyle={toolFocus()}
           onChange={(e) => editModel(e.value)}
           placeholder={image() ? "填写图片模型 ID" : "填写 " + providers[provider()] + " 的模型 ID"} />
         <If when={picking() && !!catalog()}>
           <ModelPicker catalog={catalog()!} selected={model().trim()} image={image()} pick={editModel} close={() => picking.set(false)} />
+        </If>
+        <If when={!!catalog()?.catalog_id}>
+          <Text style={ui.caption}>{image() ? "保存配置后可直接从列表选择讲解图模型。" :
+            "保存配置后，点对话框底部的模型名即可切换。"}</Text>
         </If>
         <If when={!!listError()}>
           <Text style={{ ...ui.caption, color: t.dangerText }}>{listError()}</Text>

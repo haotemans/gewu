@@ -31,7 +31,7 @@ export function ModelPicker(p: {
             style={{ flex: 1, minWidth: 0, height: 30, fontSize: 13, color: t.ink }} focusStyle={toolFocus()} />
         </View>
         <Text style={ui.caption}>{query().trim() ? "匹配 " + matches().length + " 个" :
-          "已获取 " + p.catalog.models.length + " 个模型"}</Text>
+          (p.catalog.catalog_id ? "已获取 " : "已保存 ") + p.catalog.models.length + " 个模型"}</Text>
         <Tool icon="x" name="收起模型列表" compact onPress={p.close} />
       </View>
       <If when={rows().length > 0} else={

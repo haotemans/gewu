@@ -71,6 +71,8 @@ import {
   type Part,
   type ReadingGuide,
   type Config,
+  type AiConfig,
+  type ModelSelection,
   type Draft,
 } from "./sdk";
 import { Logo, Icon } from "./Art";
@@ -2666,10 +2668,25 @@ function App() {
       "alt+r": () => { if (width() >= 760 && !activeGuide() && !paired()) focused.set(!focused()); },
     }, { when: "notEditing", repeat: false });
   });
+  function applyModel(status: AiConfig) {
+    if (status.provider === "images") return;
+    config.set({ ...config(), model: status.model.trim() || null });
+    cancelPreview();
+  }
+  async function switchModel(choice: ModelSelection) {
+    if (busy() || aiSaving()) throw new Error("正在处理其他操作，请稍后重试。");
+    busy.set(true);
+    try {
+      applyModel(await api.aiConfig.switchModel(choice));
+    } finally {
+      busy.set(false);
+    }
+  }
   function Composer(p: { side?: boolean }) {
     return (
       <WorkspaceComposer side={p.side} value={question()} setValue={(value) => question.set(value)} busy={busy()}
-        selected={selected()} send={(value) => send(value)} model={cloud() ? config().model : null}
+        selected={selected()} send={(value) => send(value)} switchModel={switchModel}
+        model={cloud() || config().ai_config ? config().model : null}
         inBook={!!scope()} add={createSource} sources={showSources}
         remove={(id) => chosen.set(chosen().filter((item) => item !== id))}
         configure={config().ai_config ? () => configureModel() : undefined}
@@ -3323,12 +3340,7 @@ function App() {
                             </>
                           }
                         >
-                          <ModelSettings onBusy={(v) => aiSaving.set(v)} onSave={(status) => {
-                            if (status.provider !== "images") {
-                              config.set({ ...config(), model: status.model.trim() || null });
-                              cancelPreview();
-                            }
-                          }} />
+                          <ModelSettings onBusy={(v) => aiSaving.set(v)} onSave={applyModel} />
                         </If>
                         <If when={!settingsAgent()}>
                           <Button

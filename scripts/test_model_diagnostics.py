@@ -9,7 +9,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from test_model_interfaces import PNG
-from test_workbench_layout import CLIENT, HOST, credentials, expect, profile, workbench
+from test_workbench_layout import CLIENT, HOST, credentials, expect, fresh, profile, workbench
 
 DRAFT = "temporary-fixture"
 STORED = "saved-fixture"
@@ -40,6 +40,8 @@ class Provider(BaseHTTPRequestHandler):
             return self.reply(dict(data=[]))
         if parts.path.startswith("/large/"):
             return self.reply(dict(data=[dict(id=str(i)) for i in range(4200)]))
+        if parts.path.startswith("/saved/"):
+            return self.reply(dict(data=[dict(id="first"), dict(id="second"), dict(id="first")]))
         if parts.path.startswith("/gemini/"):
             if parts.query:
                 return self.reply(dict(models=[dict(name="models/next")]))
@@ -50,7 +52,8 @@ class Provider(BaseHTTPRequestHandler):
             ], nextPageToken="next /+&"))
         if parts.query:
             return self.reply(dict(data=[dict(id="fixture"), dict(id="next")]))
-        self.reply(dict(data=[dict(id="fixture", key=DRAFT), dict(id=DRAFT), dict(id="echo-" + DRAFT),
+        echoed = self.headers.get("Authorization", "Bearer " + DRAFT).removeprefix("Bearer ")
+        self.reply(dict(data=[dict(id="fixture", key=echoed), dict(id=echoed), dict(id="echo-" + echoed),
                               dict(id=""), dict(id="x\nbad"), dict(id="m" * 257), dict(id="fixture")],
                         has_more=True, last_id="next /+&", next="https://example.invalid"))
 
@@ -176,6 +179,99 @@ def verify(binary, root, server):
             assert server.calls.pop()[1]["Authorization"] == "Bearer local"
             assert probe("models", base_url="https://other.invalid/v1", api_key="")["error"] == "gateway_changed"
             assert probe("test", api_key="")["ok"] and server.calls.pop()[1]["Authorization"] == "Bearer " + STORED
+            pending = probe("models", api_key="")
+            server.calls.clear()
+            save = dict(draft, op="save", api_key="", catalog_id=pending["catalog_id"])
+            expect("ai-config", dict(save, api_key=DRAFT), h, 409)
+            saved = expect("ai-config", save, h)
+            assert STORED not in str(saved) and "catalog_id" not in str(saved)
+            assert saved["profiles"][0]["catalog"]["models"][-1] == "next"
+            assert expect("ai-config", dict(draft, op="save", api_key=STORED), h) == saved
+            updated = expect("ai-config", dict(draft, op="save", api_key=DRAFT), h)
+            assert "catalog" not in updated["profiles"][0]
+
+
+def verify_catalog(binary, root, server):
+    """Saving and switching are local, scoped to a profile, and survive a restart."""
+    env = profile(root / "catalog-profile")
+    db = root / "catalog.sqlite"
+    url = f"http://{HOST}:{server.server_port}"
+    chat = dict(provider="openai", protocol="responses", base_url=url + "/saved/v1", model="first")
+    switch = dict(chat, op="switch", model="second")
+    image = dict(chat, provider="images", protocol="images")
+    other = dict(chat, provider="deepseek", protocol="chat", model="manual")
+    with workbench(binary, db, env) as session:
+        h = credentials(session)
+        # Avoid using any machine-wide Windows credential on a developer's desktop.
+        if os.name == "nt" and any(expect("ai-config", dict(op=op), h)["key_source"] == "credential"
+                                   for op in ("get", "image-get")):
+            raise RuntimeError("Run the catalog fixture on a clean profile without saved model keys")
+        found = expect("ai-config", dict(chat, op="models"), h)
+        ticket = found["catalog_id"]
+        assert found["models"] == ["first", "second"] and len(server.calls) == 1
+        server.calls.clear()
+        save = dict(chat, op="save", catalog_id=ticket)
+        expect("ai-config", dict(save, protocol="chat"), h, 409)
+        expect("ai-config", dict(save, base_url=url + "/different"), h, 409)
+        expect("ai-config", dict(save, catalog_id=fresh()), h, 409)
+        expect("ai-config", dict(save, catalog=found), h, 400)
+        assert not list((root / "catalog-profile").rglob("ai-*.json"))
+        active = expect("ai-config", save, h)
+        assert active["profiles"][0]["catalog"] == dict(models=found["models"], truncated=False)
+        assert "catalog_id" not in str(active)
+        same = expect("ai-config", dict(chat, op="save"), h)
+        assert same == active
+        book, note = fresh(), fresh()
+        for key in [book, note]:
+            content = dict(kind="book") if key == book else dict(kind="note", text="catalog fixture")
+            change = dict(op="create", id=key, book=book, title="fixture", content=content)
+            expect("run", dict(request=fresh(), command=dict(op="apply", change=change)), h)
+        review = dict(book=book, prompt="why?", context=dict(sources=[dict(id=note, rev=1)]))
+        first = expect("preview", review, h)
+        assert first["model"] == "first"
+        expect("ai-config", switch, CLIENT, 412)
+        expect("ai-config", dict(switch, api_key=DRAFT), h, 400)
+        for changes in [dict(model="unknown"), dict(base_url=url), dict(protocol="chat")]:
+            expect("ai-config", {**switch, **changes}, h, 409)
+        assert expect("ai-config", dict(op="get"), h) == active
+        updated = expect("ai-config", switch, h)
+        assert updated["model"] == "second" and updated["endpoint"] == chat["base_url"] + "/responses"
+        expect("ask", dict(request=first["request"], allow_cloud=True), h, 409)
+        assert expect("preview", review, h)["model"] == "second"
+        assert not server.calls
+        images = expect("ai-config", dict(image, op="models"), h)
+        expect("ai-config", dict(image, op="save", catalog_id=images["catalog_id"]), h)
+        expect("ai-config", dict(image, op="switch"), h, 409)
+        assert expect("ai-config", dict(op="get"), h)["model"] == "second"
+        assert len(server.calls) == 1
+        server.calls.clear()
+
+    with workbench(binary, db, env) as session:
+        h = credentials(session)
+        assert expect("status", {}, CLIENT)["model"] == "second"
+        expect("ai-config", save, h, 409)  # discovery tickets die with the session
+        assert expect("ai-config", dict(switch, model="first"), h)["model"] == "first"
+        expect("ai-config", dict(other, op="save"), h)
+        assert expect("ai-config", switch, h)["model"] == "second"
+        assert expect("ai-config", dict(other, op="switch"), h)["provider"] == "deepseek"
+        assert expect("ai-config", dict(op="image-get"), h)["model"] == "first"
+        changed = expect("ai-config", dict(chat, op="save", protocol="chat"), h)
+        assert "catalog" not in changed["profiles"][0] and not server.calls
+        gemini = dict(chat, protocol="gemini", base_url=url + "/gemini/v1/models/fixture:generateContent",
+                      model="fixture")
+        result = expect("ai-config", dict(gemini, op="models"), h)
+        expect("ai-config", dict(gemini, op="save", catalog_id=result["catalog_id"]), h)
+        native = expect("ai-config", dict(gemini, op="switch", model="next"), h)
+        assert native["endpoint"] == url + "/gemini/v1/models/next:generateContent"
+        assert len(server.calls) == 2
+        server.calls.clear()
+        large = dict(chat, base_url=url + "/large", model="manual")
+        result = expect("ai-config", dict(large, op="models"), h)
+        assert result["truncated"] and len(result["models"]) == 4096
+        expect("ai-config", dict(large, op="save", catalog_id=result["catalog_id"]), h)
+        expect("ai-config", dict(large, op="switch", model="4095"), h)
+        assert expect("ai-config", dict(large, op="switch"), h)["model"] == "manual"
+        assert len(server.calls) == 1
 
 
 if __name__ == "__main__":
@@ -185,7 +281,8 @@ if __name__ == "__main__":
         thread.start()
         try:
             verify(Path(sys.argv[1]).resolve(), Path(tmp), mock)
+            verify_catalog(Path(sys.argv[1]).resolve(), Path(tmp), mock)
         finally:
             mock.shutdown()
             thread.join(timeout=5)
-    print("PASS: read-only model discovery, five protocol probes, pagination, errors and credential scope")
+    print("PASS: discovery, five protocols, credential scope, saved catalogs, quick switches and restart")

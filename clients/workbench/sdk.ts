@@ -61,11 +61,12 @@ export type Config = {
 };
 export type Provider = "openai" | "claude" | "gemini" | "grok" | "deepseek" | "qwen" | "kimi" | "glm" | "sensenova" | "images";
 export type Protocol = "chat" | "responses" | "anthropic" | "gemini" | "images";
-export type ModelProfile = { provider: Provider; protocol?: Protocol; model: string; base_url?: string };
-type ModelDraft = ModelProfile & { base_url: string; api_key?: string };
+export type ModelSelection = { provider: Provider; protocol?: Protocol; model: string; base_url?: string };
+export type ModelProfile = ModelSelection & { catalog?: ModelCatalog };
+type ModelDraft = ModelSelection & { base_url: string; api_key?: string };
 type ModelProbeFailure = { error: string };
 type ModelTest = { ok: true; elapsed_ms: number } | ModelProbeFailure;
-export type ModelCatalog = { models: string[]; truncated: boolean };
+export type ModelCatalog = { models: string[]; truncated: boolean; catalog_id?: string };
 export type DiagramReview = { request: string; endpoint: string; request_bytes: number;
   payload: { model: string; prompt: string; n: number; size: string } };
 export type AiConfig = {
@@ -291,6 +292,10 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     if (res.status === 409) throw new Error("请检查图片模型配置，重新预览后再确认。");
     if (res.status === 502) throw new Error("未收到有效的 PNG 图片，请核对模型、密钥和接口权限。");
   }
+  if (op === "ai-config" && res.status === 409 && (body as { op?: string }).op === "switch")
+    throw new Error("切换失败，请重新打开列表，或在模型设置中检查密钥和模型。");
+  if (op === "ai-config" && res.status === 409 && (body as { catalog_id?: string }).catalog_id)
+    throw new Error("保存失败，请核对地址、模型和密钥，再重新获取模型。");
   if (op === "ai-config" && res.status === 409)
     throw new Error("保存失败。请检查模型 ID、接口类型和 HTTPS 地址。本机可用 HTTP，切换地址需重新填写或清除密钥。");
   if (!res.ok)
@@ -437,7 +442,9 @@ export const api = {
       post<ModelTest>("ai-config", { op: "test", ...draft }, undefined, signal),
     testImage: (draft: ModelDraft, signal: AbortSignal) =>
       post<ModelTest>("ai-config", { op: "test-image", ...draft, allow_cloud: true }, undefined, signal),
-    save: (update: ModelDraft & { clear_key?: boolean }) => post<AiConfig>("ai-config", { op: "save", ...update }),
+    save: (update: ModelDraft & { clear_key?: boolean; catalog_id?: string }) => post<AiConfig>("ai-config", { op: "save", ...update }),
+    switchModel: ({ provider, model, protocol, base_url }: ModelSelection) =>
+      post<AiConfig>("ai-config", { op: "switch", provider, model, protocol, base_url }),
   },
 };
 

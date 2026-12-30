@@ -2,8 +2,9 @@ import { signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { Icon } from "./Art";
 import { FileBadge } from "./LibraryControls";
+import { ModelSwitcher } from "./ModelSwitcher";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
-import type { Doc } from "./sdk";
+import type { Doc, ModelSelection } from "./sdk";
 import { tokens as t, ui } from "./theme";
 
 // Both layouts edit the same draft. Only the active pane mounts an editor.
@@ -12,13 +13,15 @@ export function WorkspaceComposer(p: {
   busy: boolean; selected: Doc[]; send: (q: string) => void;
   guide?: () => void; agent?: () => void; sources: () => void; remove: (id: string) => void;
   add: () => void; inBook: boolean; configure?: () => void; diagram?: () => void;
+  switchModel: (option: ModelSelection) => Promise<void>;
 }) {
   const width = signal(p.side ? 300 : 620), height = signal(24);
   const focused = signal(false), menu = signal(false), composing = signal(false);
   const enabled = () => !p.busy && !composing() && !!p.selected.length && !!p.value.trim();
-  const label = () => p.model ? "预览提问" : "本地检索";
+  const label = () => p.model && p.inBook ? "预览提问" : "本地检索";
+  const showTools = () => !p.side && width() > 520 && !!p.guide && !!p.agent;
   const placeholder = () => !p.selected.length ? (p.inBook ? "添加资料，或勾选左栏内容…" : "选择笔记本，搜索资料…")
-    : p.model ? "想了解什么？" : "搜索已选内容…";
+    : p.model && p.inBook ? "想了解什么？" : "搜索已选内容…";
   const maxChips = () => width() > 490 ? 3 : width() > 310 ? 2 : 1;
   const chipWidth = () => Math.floor((width() - 24 - (p.selected.length > maxChips() ? 50 : 0)) / maxChips()) - 5;
   function send(q: string) {
@@ -88,18 +91,23 @@ export function WorkspaceComposer(p: {
           <If when={!!p.guide}><Tool icon="sparkles" label="交互伴读" onPress={() => run(p.guide)} /></If>
           <If when={!!p.agent}><Tool icon="network" label="Agent" onPress={() => run(p.agent)} /></If>
         </Popover>
-        <Button accessibilityLabel={p.configure ? "配置对话模型" : label()} disabled={!p.configure || p.busy}
-          tooltip={hint(p.model ? p.model + " · 发送前核对选文" : p.inBook ? "本地检索 · 点击配置模型" : "在笔记本内可使用模型问答")}
-          onPress={() => p.configure?.()} focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}
-          style={{ ...rail, minWidth: 0, flexShrink: 1, paddingHorizontal: 6, height: 32, borderRadius: 8 }}>
-          <Icon name={p.model ? "sparkles" : "search"} size={15} color={p.model ? t.lavenderText : t.secondary} />
-          <Text style={{ ...ui.caption, color: t.ink, fontWeight: 550, fontSize: 13, flexShrink: 1, numberOfLines: 1 }}>
-            {p.model || "本地检索"}
-          </Text>
-          <If when={!!p.configure}><Icon name="settings" size={13} color={t.secondary} /></If>
-        </Button>
+        <If when={!!p.model && !!p.configure} else={
+          <Button accessibilityLabel={p.configure ? "配置对话模型" : label()} disabled={!p.configure || p.busy}
+            tooltip={hint(p.model ? p.model + " · 发送前核对选文" : p.inBook ? "本地检索 · 点击配置模型" : "在笔记本内可使用模型问答")}
+            onPress={() => p.configure?.()} focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}
+            style={{ ...rail, minWidth: 0, flexShrink: 1, paddingHorizontal: 6, height: 32, borderRadius: 8 }}>
+            <Icon name={p.model ? "sparkles" : "search"} size={15} color={p.model ? t.lavenderText : t.secondary} />
+            <Text style={{ ...ui.caption, color: t.ink, fontWeight: 550, fontSize: 13, flexShrink: 1, numberOfLines: 1 }}>
+              {p.model || "本地检索"}
+            </Text>
+            <If when={!!p.configure}><Icon name="settings" size={13} color={t.secondary} /></If>
+          </Button>
+        }>
+          <ModelSwitcher model={p.model!} busy={p.busy} inBook={p.inBook} select={p.switchModel}
+            configure={p.configure!} maxWidth={Math.max(75, width() - (showTools() ? 308 : 105))} />
+        </If>
         <View style={{ flex: 1, minWidth: 0 }} />
-        <If when={!p.side && width() > 520 && !!p.guide && !!p.agent}>
+        <If when={showTools()}>
           <Tool icon="sparkles" label="交互伴读" onPress={() => p.guide?.()} />
           <Tool icon="network" label="Agent" name="用已选资料启动 Agent" onPress={() => p.agent?.()} />
         </If>

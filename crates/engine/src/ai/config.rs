@@ -2,7 +2,7 @@
 //! Secrets are kept in the OS credential store on Windows (or a 0600 file on Unix),
 //! never inside `workspace.sqlite` and never returned in status payloads.
 use super::*;
-use gewu_chat::{ChatError, Protocol, endpoint_for, is_loopback_http};
+use gewu_chat::{ChatError, ModelCatalog, Protocol, endpoint_for, is_loopback_http};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -19,6 +19,19 @@ struct StoredSettings {
     protocol: Option<Protocol>,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog: Option<ModelCatalog>,
+}
+
+/// A quick switch can only select from a saved profile. The address and protocol
+/// guard against a stale menu and are never used as new connection settings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSelection {
+    provider: Vendor,
+    model: String,
+    protocol: Option<Protocol>,
     base_url: Option<String>,
 }
 
@@ -234,6 +247,21 @@ pub(super) async fn resolve_key(vendor: Vendor, endpoint: &str) -> Result<Option
     resolve_bound_key(vendor, endpoint, None).await
 }
 
+// A pasted Gemini inference URL pins the old ID. Compare the gateway above that
+// segment and let endpoint_for rebuild it when a different model is selected.
+fn gateway_base(base: &str, protocol: Protocol) -> &str {
+    let base = base.trim_end_matches('/');
+    if protocol == Protocol::Gemini
+        && let Some((root, id)) = base
+            .strip_suffix(":generateContent")
+            .and_then(|s| s.rsplit_once("/models/"))
+        && !id.contains('/')
+    {
+        return root;
+    }
+    base
+}
+
 // A draft may change a model (including its Gemini URL segment) on the same
 // validated gateway. Queued work still requires the exact approved endpoint.
 pub(super) async fn resolve_bound_key(
@@ -252,7 +280,7 @@ pub(super) async fn resolve_bound_key(
                 .zip(saved.base_url.as_deref())
                 .is_some_and(|(draft, previous)| {
                     !draft.is_empty()
-                        && draft.trim_end_matches('/') == previous.trim_end_matches('/')
+                        && gateway_base(draft, protocol) == gateway_base(previous, protocol)
                 });
         if !same_base
             && stored != endpoint
@@ -360,6 +388,21 @@ pub async fn save_ai_config_at(
     update: AiConfigUpdate,
     use_os_store: bool,
 ) -> Result<AiConfigStatus> {
+    save_profile(dir, update, use_os_store, None).await
+}
+
+impl ModelCatalogs {
+    pub async fn save(&self, update: AiConfigUpdate, ticket: Uuid) -> Result<AiConfigStatus> {
+        save_profile(&config_dir(), update, true, Some((self, ticket))).await
+    }
+}
+
+async fn save_profile(
+    dir: &Path,
+    update: AiConfigUpdate,
+    use_os_store: bool,
+    discovery: Option<(&ModelCatalogs, Uuid)>,
+) -> Result<AiConfigStatus> {
     let model = update.model.trim().to_owned();
     let base_url = update
         .base_url
@@ -370,28 +413,55 @@ pub async fn save_ai_config_at(
     let protocol = update
         .protocol
         .unwrap_or_else(|| update.provider.default_protocol());
-    endpoint_for(update.provider, protocol, base_url.as_deref(), &model)
+    let endpoint = endpoint_for(update.provider, protocol, base_url.as_deref(), &model)
         .map_err(format_endpoint_error)?;
     if model.len() > 256 || model.chars().any(char::is_control) {
         return Err("模型 ID 无效".into());
     }
     let previous = read_settings(dir, Some(update.provider));
+    let previous_protocol = previous
+        .as_ref()
+        .and_then(|s| s.protocol)
+        .unwrap_or_else(|| update.provider.default_protocol());
     let changed_gateway = previous
         .as_ref()
         .and_then(|s| s.base_url.as_deref())
-        .map(|v| v.trim_end_matches('/'))
-        != base_url.as_deref().map(|v| v.trim_end_matches('/'));
+        .map(|v| gateway_base(v, previous_protocol))
+        != base_url.as_deref().map(|v| gateway_base(v, protocol));
+    let entered = update
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
     if changed_gateway
         && !update.clear_key
-        && update
-            .api_key
-            .as_deref()
-            .is_none_or(|k| k.trim().is_empty())
+        && entered.is_none()
         && stored_key_at(dir, update.provider).await.is_some()
     {
         return Err("切换接口地址时请重新填写密钥或清除已保存的密钥".into());
     }
 
+    let catalog = if let Some((catalogs, id)) = discovery {
+        if update.clear_key {
+            return Err("cannot use a list while clearing its credential".into());
+        }
+        let key = match entered {
+            Some(key) => Some(key.to_owned()),
+            None if changed_gateway && is_loopback_http(&endpoint) => None,
+            None => resolve_bound_key(update.provider, &endpoint, base_url.as_deref()).await?,
+        };
+        let scope =
+            catalog::CatalogScope::new(update.provider, protocol, &endpoint, key.as_deref());
+        Some(catalogs.get(id, &scope)?)
+    } else if changed_gateway
+        || previous_protocol != protocol
+        || update.clear_key
+        || (entered.is_some() && stored_key_at(dir, update.provider).await.as_deref() != entered)
+    {
+        None
+    } else {
+        previous.and_then(|s| s.catalog)
+    };
     if update.clear_key {
         #[cfg(windows)]
         if use_os_store {
@@ -428,10 +498,14 @@ pub async fn save_ai_config_at(
         protocol: Some(protocol),
         model,
         base_url,
+        catalog,
     };
-    let bytes = serde_json::to_vec_pretty(&settings)?;
+    persist_profile(dir, settings).await
+}
+
+async fn persist_profile(dir: &Path, mut settings: StoredSettings) -> Result<AiConfigStatus> {
     if let Some(active) = read_settings(dir, None)
-        && active.provider != update.provider
+        && active.provider != settings.provider
         && !profile_path(dir, active.provider).exists()
     {
         write_atomic(
@@ -440,11 +514,72 @@ pub async fn save_ai_config_at(
             false,
         )?;
     }
-    write_atomic(&profile_path(dir, update.provider), &bytes, false)?;
-    if update.provider != Vendor::Images {
-        write_atomic(&dir.join(SETTINGS_FILE), &bytes, false)?;
+    write_atomic(
+        &profile_path(dir, settings.provider),
+        &serde_json::to_vec(&settings)?,
+        false,
+    )?;
+    if settings.provider != Vendor::Images {
+        // Keep frequent active-model reads small. The catalog lives only in the profile.
+        settings.catalog = None;
+        write_atomic(
+            &dir.join(SETTINGS_FILE),
+            &serde_json::to_vec_pretty(&settings)?,
+            false,
+        )?;
     }
-    Ok(load_profile_at(dir, Some(update.provider)).await)
+    Ok(load_profile_at(dir, Some(settings.provider)).await)
+}
+
+pub async fn switch_ai_model(choice: ModelSelection) -> Result<AiConfigStatus> {
+    let dir = config_dir();
+    let mut saved = read_settings(&dir, Some(choice.provider)).ok_or("unknown profile")?;
+    let protocol = saved
+        .protocol
+        .unwrap_or_else(|| saved.provider.default_protocol());
+    if saved.provider == Vendor::Images
+        || choice.protocol != saved.protocol
+        || choice.base_url != saved.base_url
+        || choice.model.trim().is_empty()
+        || choice.model.len() > 256
+        || choice.model.chars().any(char::is_control)
+    {
+        return Err("invalid model selection".into());
+    }
+    if saved.model != choice.model {
+        let catalog = saved.catalog.as_mut().ok_or("no saved models")?;
+        if !catalog.models.contains(&choice.model) {
+            return Err("model not in saved list".into());
+        }
+        // A working manually entered alias may not appear in GET /models.
+        if !saved.model.is_empty()
+            && !catalog.models.contains(&saved.model)
+            && catalog.models.len() <= 4096
+        {
+            catalog.models.push(saved.model);
+        }
+        saved.model = choice.model;
+        if protocol == Protocol::Gemini {
+            saved.base_url = saved
+                .base_url
+                .map(|base| gateway_base(&base, protocol).to_owned());
+        }
+    }
+    let endpoint = endpoint_for(
+        saved.provider,
+        protocol,
+        saved.base_url.as_deref(),
+        &saved.model,
+    )
+    .map_err(format_endpoint_error)?;
+    if !is_loopback_http(&endpoint)
+        && resolve_bound_key(saved.provider, &endpoint, saved.base_url.as_deref())
+            .await?
+            .is_none()
+    {
+        return Err("credential required".into());
+    }
+    persist_profile(&dir, saved).await
 }
 
 #[cfg(test)]
