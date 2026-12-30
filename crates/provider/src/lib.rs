@@ -1,5 +1,7 @@
 //! In-process cloud chat client. The optional server adapter owns authentication and SSE.
 mod budget;
+mod diagnostics;
+pub use diagnostics::ModelCatalog;
 mod native;
 pub use native::image_request;
 mod profiles;
@@ -212,9 +214,22 @@ impl ChatClient {
             .providers
             .get(&input.provider)
             .ok_or(ChatError::NotConfigured)?;
-        let protocol = Protocol::for_endpoint(&provider.url);
         let request = input.checked_request_for(&provider.url)?;
-        let response = self.send(input.provider, request).await?;
+        self.chat_stream(
+            input.provider,
+            Protocol::for_endpoint(&provider.url),
+            request,
+        )
+        .await
+    }
+
+    async fn chat_stream(
+        &self,
+        vendor: Vendor,
+        protocol: Protocol,
+        request: CheckedRequest,
+    ) -> Result<impl Stream<Item = ChatEvent> + use<>, ChatError> {
+        let response = self.send(vendor, request).await?;
         let native = protocol != Protocol::Chat;
         // Pull upstream only while the downstream client is consuming its response.
         Ok(async_stream::stream! {

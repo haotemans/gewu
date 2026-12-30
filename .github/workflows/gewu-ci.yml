@@ -200,6 +200,7 @@ jobs:
         run: |
           python -B scripts/test_office_reader.py target/unpacked/GEWU/gewu-workbench.exe
           python -B scripts/test_reader_agent.py target/unpacked/GEWU/gewu-workbench.exe
+          python -B scripts/test_model_diagnostics.py target/unpacked/GEWU/gewu-workbench.exe
       - name: Test the extracted Windows host without PDF tools (not GUI)
         timeout-minutes: 3
         run: |

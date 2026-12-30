@@ -359,8 +359,11 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
     if !h.contains_key("x-gewu-session") {
         return Err(StatusCode::PRECONDITION_FAILED);
     }
+    if body.len() > 32 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
     static SETTINGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _lock = SETTINGS.lock().await;
+    let lock = SETTINGS.lock().await;
     let mut input: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let op = input
         .as_object_mut()
@@ -375,6 +378,36 @@ async fn ai_config(State(app): State<App>, h: HeaderMap, body: Bytes) -> Reply {
             configuration_json(status)
         }
         Some("image-get") => configuration_json(gewu_engine::ai::load_image_config().await),
+        Some(action @ ("models" | "test" | "test-image")) => {
+            if action == "test-image"
+                && input.as_object_mut().and_then(|v| v.remove("allow_cloud"))
+                    != Some(Value::Bool(true))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let _permit = CHECKS
+                .try_acquire()
+                .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+            let draft = serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let probe = gewu_engine::ai::ModelProbe::prepare(action, draft).await;
+            drop(lock);
+            let probe = match probe {
+                Ok(probe) => probe,
+                Err(code) => return Ok(Json(json!({"error":code}))),
+            };
+            let started = std::time::Instant::now();
+            let timeout = std::time::Duration::from_secs(probe.timeout_secs());
+            let result = app
+                .lifetime
+                .until_closed(tokio::time::timeout(timeout, probe.run()))
+                .await
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                .unwrap_or(Err("timeout"));
+            let mut reply = result.unwrap_or_else(|code| json!({"error":code}));
+            reply["elapsed_ms"] = json!(started.elapsed().as_millis());
+            Ok(Json(reply))
+        }
         Some("save") => {
             let update: gewu_engine::ai::AiConfigUpdate =
                 serde_json::from_value(input).map_err(|_| StatusCode::BAD_REQUEST)?;

@@ -108,7 +108,7 @@ impl Chat {
         Ok(request)
     }
 
-    fn native_body(&self, protocol: Protocol) -> Result<Value, ChatError> {
+    pub(super) fn native_body(&self, protocol: Protocol) -> Result<Value, ChatError> {
         let system = self
             .messages
             .iter()

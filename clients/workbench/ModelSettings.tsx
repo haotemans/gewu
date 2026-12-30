@@ -1,8 +1,9 @@
 import { batch, cleanup, signal, Text, View } from "nsh";
 import { Input, Toggle, ToggleGroup } from "nsh/base";
 import { Icon } from "./Art";
+import { ModelPicker } from "./ModelPicker";
 import { Modes, rail, Tool, toolFocus } from "./ReaderControls";
-import { api, type AiConfig, type ModelProfile, type Protocol, type Provider } from "./sdk";
+import { api, type AiConfig, type ModelCatalog, type ModelProfile, type Protocol, type Provider } from "./sdk";
 import { tokens as t, ui } from "./theme";
 
 const providers: Record<Provider, string> = {
@@ -61,6 +62,29 @@ const field = () => ({
 });
 const caption = () => ({ ...ui.caption, fontWeight: 600 } as const);
 
+type Check = "models" | "test" | "testImage";
+function checkError(code: string, listing: boolean) {
+  switch (code) {
+    case "missing_key": return "请先填写 API Key，直接测试即可，无需保存。";
+    case "invalid_key": return "API Key 格式有误，请检查空格和换行。";
+    case "invalid_model": return "请填写有效的模型 ID，或从列表中选择。";
+    case "invalid_config": return "请核对接口类型、模型 ID 和地址。远程地址须使用 HTTPS。";
+    case "gateway_changed": return "接口地址已变更，请重新填写 API Key。";
+    case "credential": return "无法读取已存密钥，请重新填写 API Key。";
+    case "authentication": return "认证失败，请检查 API Key 和访问权限。";
+    case "billing": return "服务商拒绝计费，请检查账户余额和额度。";
+    case "rate_limited": return "请求受限，请检查额度或稍后重试。";
+    case "timeout": return "请求超时，请检查网络和接口地址后重试。";
+    case "unreachable": return "无法连接服务，请检查网络、接口地址和本地服务状态。";
+    case "budget": return "请求超过本机设定的大小限制。";
+    case "invalid_image": return "未收到有效的 PNG，请核对图片模型和接口格式。";
+    case "rejected": return listing ? "服务未提供模型列表，可手动填写模型 ID 后测试。" :
+      "请求被拒绝，请检查模型 ID、接口类型和使用权限。";
+    default: return listing ? "未收到有效的模型列表，可手动填写模型 ID。" :
+      "未收到完整的模型回复，请核对模型和接口类型。";
+  }
+}
+
 function Options(p: {
   label: string; values: string[]; active: string; disabled: boolean; choose: (name: string) => void;
 }) {
@@ -88,6 +112,8 @@ export function ModelSettings(p: {
   const provider = signal<Provider>(p.imageOnly ? "images" : "openai"), protocol = signal<Protocol>("chat");
   const model = signal(""), base = signal(""), secret = signal(""), notice = signal(""), error = signal("");
   const active = signal<AiConfig | undefined>(undefined), saving = signal(false), loading = signal(true);
+  const checking = signal<Check | "">(""), confirmImage = signal(false), passed = signal("");
+  const catalog = signal<ModelCatalog | undefined>(undefined), picking = signal(false), listError = signal("");
   const image = () => provider() === "images";
   const disabled = () => saving() || loading();
   const suggested = () => defaultModel(provider(), protocol());
@@ -97,12 +123,27 @@ export function ModelSettings(p: {
   const custom = () => ["deepseek", "openai", "images"].includes(provider());
   const choices = (): Protocol[] => provider() === "openai" ? ["chat", "responses", "anthropic", "gemini"]
     : provider() === "gemini" ? ["gemini", "chat"] : [protocol()];
-  let disposed = false;
-  cleanup(() => { disposed = true; secret.set(""); });
+  let disposed = false, pending: AbortController | undefined;
+  cleanup(() => { disposed = true; pending?.abort(); secret.set(""); });
+  function resetCheck(dropCatalog = true) {
+    pending?.abort(); pending = undefined;
+    checking.set(""); confirmImage.set(false); passed.set("");
+    notice.set(""); error.set(""); listError.set(""); picking.set(false);
+    if (dropCatalog) catalog.set(undefined);
+  }
+  function editModel(value: string) {
+    batch(() => {
+      resetCheck(false);
+      if (protocol() === "gemini" && value !== model()) {
+        base.set(base().trim().replace(/\/models\/[^/]+:generateContent\/?$/, ""));
+      }
+      model.set(value);
+    });
+  }
   function select(id: Provider, saved?: ModelProfile) {
     const mode = initial(id, saved);
     batch(() => {
-      secret.set(""); notice.set(""); error.set("");
+      resetCheck(); secret.set("");
       provider.set(id);
       protocol.set(mode);
       base.set(saved?.base_url || "");
@@ -119,13 +160,13 @@ export function ModelSettings(p: {
     if (disabled() || !next || next === protocol()) return;
     batch(() => {
       if (!model().trim() || model().trim() === suggested()) model.set(defaultModel(provider(), next));
-      protocol.set(next); notice.set(""); error.set(""); secret.set("");
+      protocol.set(next); resetCheck(); secret.set("");
       if (base().trim()) base.set(base().trim().replace(/\/(chat\/completions|responses|messages|models\/[^/]+:generateContent)\/?$/, ""));
     });
   }
   async function load(images: boolean) {
     loading.set(true);
-    secret.set(""); notice.set(""); error.set("");
+    resetCheck(); secret.set("");
     try {
       const status = await (images ? api.aiConfig.image() : api.aiConfig.get());
       if (disposed) return;
@@ -137,16 +178,57 @@ export function ModelSettings(p: {
     }
   }
   void load(!!p.imageOnly);
-  async function save(clear = false) {
-    if (disabled() || !endpoint()) return;
-    saving.set(true); p.onBusy(true); notice.set(""); error.set("");
+  function draft(clear = false) {
+    const key = secret().trim();
+    return {
+      provider: provider(), model: model().trim(), base_url: base().trim(),
+      ...(protocol() !== "chat" ? { protocol: protocol() } : {}),
+      ...(key && !clear ? { api_key: key } : {}),
+    };
+  }
+  async function check(action: Check) {
+    if (disabled() || !endpoint() || checking()) return;
+    const listing = action === "models";
+    if (!listing && !model().trim()) return;
+    if (action === "testImage" && !confirmImage()) return;
+    resetCheck(listing);
+    if (action === "test" && image()) {
+      confirmImage.set(true);
+      return;
+    }
+    const request = new AbortController();
+    pending = request; checking.set(action);
+    const problem = listing ? listError : error;
     try {
-      const key = secret().trim();
-      const status = await api.aiConfig.save({
-        provider: provider(), model: model().trim(), base_url: base().trim(),
-        ...(protocol() !== "chat" ? { protocol: protocol() } : {}),
-        ...(key && !clear ? { api_key: key } : {}), clear_key: clear,
-      });
+      const result = await api.aiConfig[action](draft(), request.signal);
+      if (disposed || pending !== request) return;
+      if ("error" in result) {
+        problem.set(checkError(result.error, listing));
+      } else if ("models" in result) {
+        if (!result.models.length) {
+          listError.set("服务未返回可选模型，可手动填写模型 ID。");
+          return;
+        }
+        const favored = (id: string) => id === model().trim() ? 2 :
+          Number(image() && /image|dall-e|flux|绘图/i.test(id));
+        catalog.set({ ...result, models: [...result.models].sort((a, b) => favored(b) - favored(a)) });
+        picking.set(true);
+      } else if (result.ok) {
+        passed.set((image() ? "连接成功，已收到测试图片" : "连接成功，模型已回复") + " · " + result.elapsed_ms + " ms");
+      } else {
+        problem.set(checkError("upstream", listing));
+      }
+    } catch (e) {
+      if (!disposed && pending === request) problem.set(e instanceof Error ? e.message : "检查失败，请重试。");
+    } finally {
+      if (!disposed && pending === request) { pending = undefined; checking.set(""); }
+    }
+  }
+  async function save(clear = false) {
+    if (disabled() || checking() || !endpoint()) return;
+    saving.set(true); p.onBusy(true); resetCheck();
+    try {
+      const status = await api.aiConfig.save({ ...draft(clear), clear_key: clear });
       if (disposed) return;
       active.set(status); secret.set("");
       notice.set(clear ? "已清除保存的密钥" : image() ? "讲解图配置已保存" : "模型配置已保存，立即生效");
@@ -161,7 +243,9 @@ export function ModelSettings(p: {
   function badge() {
     const s = current();
     if (loading()) return "读取中…";
-    if (!s) return "保存后检查";
+    if (passed()) return "测试通过";
+    if (secret().trim()) return "密钥待保存";
+    if (!s || base().trim() !== s.base_url) return "尚未测试";
     if (s.key_source === "credential") return "已配置 · 凭据管理器";
     if (s.key_source === "env") return "已配置 · 环境变量";
     return s.has_key ? "本地回环 · 无需密钥" : "未配置";
@@ -202,22 +286,41 @@ export function ModelSettings(p: {
         <If when={provider() === "gemini"}><Text style={ui.caption}>{protocol() === "gemini" ? "Google Gemini · 原生接口" : "Google Gemini · 官方兼容接口"}</Text></If>
       </View>
       <View style={{ gap: 5 }}>
-        <View style={{ ...rail, justifyContent: "space-between", minHeight: 32 }}>
-          <Text style={caption()}>模型名称</Text>
+        <View style={{ ...rail, flexWrap: "wrap", minHeight: 32 }}>
+          <Text style={{ ...caption(), flex: 1, minWidth: 55 }}>模型名称</Text>
           <If when={!!suggested() && model() !== suggested()}>
             <Tool label="恢复默认" compact disabled={disabled()} tip={"使用 " + suggested()}
-              onPress={() => { model.set(suggested()); notice.set(""); error.set(""); }} />
+              onPress={() => editModel(suggested())} />
           </If>
+          <If when={!!catalog() && !picking()}>
+            <Tool name="展开模型列表" label={(catalog()?.models.length ?? 0) + " 个模型"} icon="chevron-down"
+              compact disabled={disabled() || !!checking()} onPress={() => picking.set(true)} />
+          </If>
+          <Tool icon={checking() === "models" ? "x" : "list"} kind="subtle" compact
+            label={checking() === "models" ? "取消获取" : "获取模型"}
+            disabled={disabled() || !endpoint() || (!!checking() && checking() !== "models")}
+            tip="使用当前密钥获取服务商的模型列表，无需先保存"
+            onPress={() => checking() === "models" ? resetCheck() : void check("models")} />
         </View>
         <Input testID="ai-model-input" style={field()} value={model()} readonly={disabled()} focusStyle={toolFocus()}
-          onChange={(e) => { model.set(e.value); notice.set(""); }}
+          onChange={(e) => editModel(e.value)}
           placeholder={image() ? "填写图片模型 ID" : "填写 " + providers[provider()] + " 的模型 ID"} />
+        <If when={picking() && !!catalog()}>
+          <ModelPicker catalog={catalog()!} selected={model().trim()} image={image()} pick={editModel} close={() => picking.set(false)} />
+        </If>
+        <If when={!!listError()}>
+          <Text style={{ ...ui.caption, color: t.dangerText }}>{listError()}</Text>
+        </If>
       </View>
       <View style={{ gap: 5 }}>
         <If when={custom()}>
           <Text style={caption()}>接口地址 · Base URL</Text>
           <Input testID="ai-baseurl-input" style={field()} value={base()} readonly={disabled()} focusStyle={toolFocus()}
-            onChange={(e) => { base.set(e.value); notice.set(""); }}
+            onChange={(e) => {
+              if (e.value === base()) return;
+              resetCheck(); base.set(e.value);
+              if (secret()) { secret.set(""); notice.set("地址已修改，请重新填写 API Key。"); }
+            }}
             placeholder={endpoint() ? "留空使用官方地址，或填写兼容服务地址" : "填写支持该接口的网关地址"} />
         </If>
         <View selectable>
@@ -230,15 +333,45 @@ export function ModelSettings(p: {
       <View style={{ gap: 5 }}>
         <Text style={caption()}>API Key</Text>
         <Input testID="ai-key-input" masked style={field()} value={secret()} readonly={disabled()} focusStyle={toolFocus()}
-          onChange={(e) => { secret.set(e.value); notice.set(""); }}
-          placeholder={current()?.key_source === "credential" ? "留空保留已存密钥" : "输入此服务的 API Key"} />
-        <Text style={ui.caption}>Windows 使用系统凭据管理器。远程地址须使用 HTTPS，切换地址请重新填写密钥。</Text>
+          onChange={(e) => { resetCheck(); secret.set(e.value); }}
+          placeholder={current()?.key_source === "credential" && current()?.base_url === base().trim() ?
+            "留空使用已存密钥" : "输入此服务的 API Key"} />
+        <Text style={ui.caption}>Windows 使用系统凭据管理器。切换地址请重新填写密钥。</Text>
+        <Text style={ui.caption}>{image() ? "测试生图前会再次确认，服务商可能收费。" :
+          "测试仅发送「Reply only with OK.」，可能消耗少量额度。无需先保存。"}</Text>
       </View>
-      <View style={{ ...rail, flexWrap: "wrap" }}>
+      <If when={confirmImage()}>
+        <View style={{ gap: 6, padding: 12, backgroundColor: t.creamSoft, borderRadius: 10 }}>
+          <Text style={{ ...ui.section, color: t.creamText }}>确认测试生图</Text>
+          <Text style={ui.text}>{"将使用 " + model().trim() + " 生成 1 张 1024 × 1024 测试图，可能收费。图片仅用于验证，不会保存。"}</Text>
+          <Text style={ui.text}>测试提示词为「白底蓝色圆形，无文字。」</Text>
+          <Text style={ui.caption}>{endpoint()}</Text>
+          <View style={{ ...rail, flexWrap: "wrap" }}>
+            <Tool label="确认生成测试图" kind="brand" icon="image" onPress={() => void check("testImage")} />
+            <Tool label="取消测试" onPress={() => confirmImage.set(false)} />
+          </View>
+        </View>
+      </If>
+      <If when={!!passed()}>
+        <View style={{ ...rail, gap: 6 }}>
+          <Icon name="circle-check" size={16} color={t.emeraldText} />
+          <Text style={{ ...ui.caption, flex: 1, color: t.emeraldText, fontWeight: 600 }}>{passed()}</Text>
+        </View>
+      </If>
+      <View style={{ ...rail, flexWrap: "wrap", gap: 7 }}>
         <Tool icon="save" kind="brand" label={saving() ? "保存中…" : image() ? "保存讲解图配置" : "保存模型配置"}
-          disabled={disabled() || !endpoint() || ((image() || protocol() === "gemini") && !model().trim())} onPress={() => void save()} />
+          disabled={disabled() || !!checking() || !endpoint() || ((image() || protocol() === "gemini") && !model().trim())}
+          onPress={() => void save()} />
+        <If when={checking() === "test" || checking() === "testImage"} else={
+          <Tool icon="cloud-check" label="测试连接" kind="subtle"
+            disabled={disabled() || !!checking() || confirmImage() || !endpoint() || !model().trim()}
+            onPress={() => void check("test")} />
+        }>
+          <Text style={ui.caption}>{image() ? "正在测试生图…" : "正在测试连接…"}</Text>
+          <Tool icon="x" label="取消测试" onPress={() => resetCheck(false)} />
+        </If>
         <If when={current()?.key_source === "credential"}>
-          <Tool icon="x" label="清除已存密钥" disabled={disabled()} onPress={() => void save(true)} />
+          <Tool icon="x" label="清除已存密钥" disabled={disabled() || !!checking()} onPress={() => void save(true)} />
         </If>
       </View>
       <If when={!!notice() || !!error()}>

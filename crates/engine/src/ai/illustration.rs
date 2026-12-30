@@ -54,12 +54,15 @@ impl Illustration {
             .image(&config.model, &self.prompt)
             .await
             .map_err(|_| "image generation failed")?;
-        let png = STANDARD.decode(&data).map_err(|_| "invalid image data")?;
-        if !valid_png(&png) {
+        if !valid_image(&data) {
             return Err("expected a bounded PNG image".into());
         }
         Ok(json!({"image":format!("data:image/png;base64,{data}")}))
     }
+}
+
+pub(super) fn valid_image(data: &str) -> bool {
+    STANDARD.decode(data).is_ok_and(|png| valid_png(&png))
 }
 
 // Check the declared dimensions before giving bytes to the native decoder.

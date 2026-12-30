@@ -82,6 +82,17 @@ impl Vendor {
 
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
+pub(super) fn gemini_id(model: &str) -> Option<&str> {
+    let id = model.strip_prefix("models/").unwrap_or(model);
+    (!id.is_empty()
+        && id.len() <= 180
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c)))
+    .then_some(id)
+}
+
 impl Protocol {
     pub fn for_endpoint(endpoint: &str) -> Self {
         let endpoint = endpoint.trim_end_matches('/');
@@ -105,16 +116,7 @@ impl Protocol {
             Self::Anthropic => "/messages".into(),
             Self::Images => "/images/generations".into(),
             Self::Gemini => {
-                let id = model.strip_prefix("models/").unwrap_or(model);
-                if id.is_empty()
-                    || id.len() > 180
-                    || matches!(id, "." | "..")
-                    || !id
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
-                {
-                    return Err(ChatError::InvalidChat);
-                }
+                let id = gemini_id(model).ok_or(ChatError::InvalidChat)?;
                 format!("/models/{id}:generateContent")
             }
         })

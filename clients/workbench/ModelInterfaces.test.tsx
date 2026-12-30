@@ -8,6 +8,8 @@ const imageBase = "https://api.openai.com/v1/images/generations";
 
 async function launch(imagesReady = true, profiles?: ModelProfile[]) {
   const diagrams: string[] = [], saved: string[] = [], asks: string[] = [];
+  const checks: string[] = [];
+  const probe = { delay: 0, error: "", models: ["first", "second", "third", "fourth", "fifth", "vision-image", "route/last"] };
   const app = await open("./App.tsx", {
     width: 1360, height: 880, clock: {},
     network: {
@@ -24,6 +26,11 @@ async function launch(imagesReady = true, profiles?: ModelProfile[]) {
       },
       ["POST " + endpoint + "ai-config"]: ({ body }) => {
         const req = JSON.parse(body!);
+        if (["models", "test", "test-image"].includes(req.op)) {
+          checks.push(body!);
+          return { delay: probe.delay, body: probe.error ? { error: probe.error } : req.op === "models" ?
+            { models: probe.models, truncated: false } : { ok: true, elapsed_ms: 142 } };
+        }
         if (req.op === "save") saved.push(body!);
         const image = req.op === "image-get" || req.provider === "images";
         const provider = req.provider ?? (image ? "images" : "openai");
@@ -46,8 +53,111 @@ async function launch(imagesReady = true, profiles?: ModelProfile[]) {
     },
   });
   await app.waitFor("光学");
-  return { app, diagrams, saved, asks };
+  return { app, diagrams, saved, asks, checks, probe };
 }
+
+test("fetch, search and test a draft model using an unsaved key without sending workspace data", async () => {
+  const { app, checks, saved, diagrams, asks } = await launch();
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
+  await app.press("Responses");
+  await app.type("id:ai-baseurl-input", "https://gateway.example/v1");
+  await app.clear("id:ai-model-input");
+  await app.type("id:ai-key-input", "test-fixture");
+  const key = app.value("id:ai-key-input");
+  expect(checks).toHaveLength(0);
+  await app.press("获取模型");
+  await app.waitFor("已获取 7 个模型");
+  const params = { provider: "openai", protocol: "responses", api_key: "test-fixture", base_url: "https://gateway.example/v1" };
+  expect(JSON.parse(checks[0])).toEqual({ ...params, op: "models", model: "" });
+  expect(app.value("id:ai-model-input")).toBe("");
+  await app.press("label:下一页模型");
+  await app.waitFor("route/last");
+  await app.type("id:ai-model-search", "NONE");
+  await app.waitFor("没有匹配的模型，可在上方手动填写模型 ID。");
+  await app.clear("id:ai-model-search");
+  await app.type("id:ai-model-search", "LAST");
+  await app.press("label:选择模型 route/last");
+  expect(app.value("id:ai-model-input")).toBe("route/last");
+  expect(app.value("id:ai-key-input")).toBe(key);
+  expect(app.count("id:ai-model-search")).toBe(0);
+  await app.press("测试连接");
+  await app.waitFor("连接成功，模型已回复 · 142 ms");
+  expect(JSON.parse(checks[1])).toEqual({ ...params, op: "test", model: "route/last" });
+  expect(app.texts().join("").includes("test-fixture")).toBe(false);
+  expect(app.value("id:ai-key-input")).toBe(key);
+  await app.press("label:展开模型列表");
+  await app.press("label:选择模型 first");
+  expect(app.count("测试通过")).toBe(0);
+  expect(checks).toHaveLength(2);
+  expect(saved).toHaveLength(0);
+  expect(asks).toHaveLength(0);
+  expect(diagrams).toHaveLength(0);
+  await app.press("保存模型配置");
+  await app.waitFor("模型配置已保存，立即生效");
+  expect(JSON.parse(saved[0])).toEqual({ ...params, op: "save", model: "first", clear_key: false });
+  expect(app.value("id:ai-key-input")).toBe("");
+});
+
+test("model diagnostics report failures, discard stale results and allow manual entry", async () => {
+  const { app, checks, probe, saved } = await launch();
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
+  probe.error = "authentication";
+  await app.press("测试连接");
+  await app.waitFor("认证失败，请检查 API Key 和访问权限。");
+  expect(JSON.parse(checks[0]).api_key).toBe(undefined);
+  await app.type("id:ai-key-input", "draft");
+  expect(app.count("认证失败，请检查 API Key 和访问权限。")).toBe(0);
+  probe.error = "rejected";
+  await app.press("获取模型");
+  await app.waitFor("服务未提供模型列表，可手动填写模型 ID 后测试。");
+  probe.error = "";
+  probe.models = [];
+  await app.press("获取模型");
+  await app.waitFor("服务未返回可选模型，可手动填写模型 ID。");
+  expect(app.value("id:ai-model-input")).toBe("tutor");
+  await app.type("id:ai-baseurl-input", "https://new.example/v1");
+  expect(app.value("id:ai-key-input")).toBe("");
+  probe.delay = 1500;
+  probe.models = ["stale-model"];
+  await app.press("获取模型");
+  await app.waitFor("取消获取");
+  await app.press("Claude");
+  await app.clock!.runFor(2000);
+  expect(app.count("stale-model")).toBe(0);
+  expect(app.count("id:ai-model-search")).toBe(0);
+  await app.press("测试连接");
+  await app.waitFor("正在测试连接…");
+  await app.press("取消测试");
+  await app.clock!.runFor(2000);
+  expect(app.count("测试通过")).toBe(0);
+  expect(saved).toHaveLength(0);
+});
+
+test("image discovery is separate from a confirmed fixed-prompt image test", async () => {
+  const { app, checks, diagrams, saved } = await launch(false, []);
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
+  await app.press("讲解图模型");
+  await app.waitFor("OpenAI Images · 生图");
+  await app.type("id:ai-key-input", "image-fixture");
+  await app.press("获取模型");
+  await app.waitFor("已获取 7 个模型");
+  await app.press("label:选择模型 vision-image");
+  await app.press("测试连接");
+  await app.waitFor("确认生成测试图");
+  await app.press("取消测试");
+  expect(checks).toHaveLength(1);
+  expect(JSON.parse(checks[0]).provider).toBe("images");
+  await app.press("测试连接");
+  await app.press("确认生成测试图");
+  await app.waitFor("连接成功，已收到测试图片 · 142 ms");
+  expect(JSON.parse(checks[1])).toEqual({ op: "test-image", provider: "images", protocol: "images",
+    model: "vision-image", base_url: "", api_key: "image-fixture", allow_cloud: true });
+  expect(saved).toHaveLength(0);
+  expect(diagrams).toHaveLength(0);
+});
 
 test("empty settings prefill all eight providers, compatible protocols and images without saving", async () => {
   const { app, saved, asks, diagrams } = await launch(false, []);

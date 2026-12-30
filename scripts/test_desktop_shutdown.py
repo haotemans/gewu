@@ -1,4 +1,4 @@
-"""Linux CI: close a stand-in UI during silent chat, image and Agent requests."""
+"""Linux CI: close a stand-in UI during silent chat, image, model checks and Agent requests."""
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +19,9 @@ class SilentModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
+        self.do_GET()
+
+    def do_GET(self):
         self.server.received.put(self.path)
         self.server.release.wait(20)
 
@@ -34,7 +37,7 @@ def verify(binary, root, server):
     db = root / "example.sqlite"
     base = f"http://{HOST}:{server.server_port}/v1"
     with subprocess.Popen([host, db, "--desktop"], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, text=True) as child, ThreadPoolExecutor(3) as pool:
+                          stdout=subprocess.PIPE, text=True) as child, ThreadPoolExecutor(5) as pool:
         try:
             ready = pool.submit(child.stdout.readline)
             assert ready.result(15).strip() == READY
@@ -57,6 +60,11 @@ def verify(binary, root, server):
             image = expect("illustration", dict(op="preview", prompt="原理图"), h)
             pool.submit(request, "illustration", dict(op="generate", request=image["request"], allow_cloud=True), h)
             assert server.received.get(timeout=5) == "/v1/images/generations"
+            for op, route in [("models", "/v1/models"), ("test", "/v1/chat/completions")]:
+                pool.submit(request, "ai-config", dict(op=op, provider="openai", model="test", base_url=base), h)
+                assert server.received.get(timeout=5) == route
+            # Slow network checks must not hold the settings lock or delay shutdown.
+            assert expect("ai-config", dict(op="get"), h)["model"] == "test"
             pool.submit(request, "changes", dict(after="999999999"), h)
             closed.touch()
             assert child.wait(timeout=4) == 0
@@ -82,4 +90,4 @@ if __name__ == "__main__":
         finally:
             mock.shutdown()
             thread.join(timeout=5)
-    print("PASS: closing desktop stops a silent chat, background Agent, image and change poll")
+    print("PASS: closing desktop stops a silent chat, background Agent, image, model checks and change poll")

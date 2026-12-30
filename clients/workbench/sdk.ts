@@ -62,6 +62,10 @@ export type Config = {
 export type Provider = "openai" | "claude" | "gemini" | "grok" | "deepseek" | "qwen" | "kimi" | "glm" | "sensenova" | "images";
 export type Protocol = "chat" | "responses" | "anthropic" | "gemini" | "images";
 export type ModelProfile = { provider: Provider; protocol?: Protocol; model: string; base_url?: string };
+type ModelDraft = ModelProfile & { base_url: string; api_key?: string };
+type ModelProbeFailure = { error: string };
+type ModelTest = { ok: true; elapsed_ms: number } | ModelProbeFailure;
+export type ModelCatalog = { models: string[]; truncated: boolean };
 export type DiagramReview = { request: string; endpoint: string; request_bytes: number;
   payload: { model: string; prompt: string; n: number; size: string } };
 export type AiConfig = {
@@ -237,6 +241,8 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     body: file ? await file.arrayBuffer() : JSON.stringify(body),
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
+  if (op === "ai-config" && res.status === 429) throw new Error("正在检查其他模型，请稍后重试。");
+  if (op === "ai-config" && res.status === 413) throw new Error("配置内容过长，请核对接口地址和 API Key。");
   if (res.status === 429)
     throw Error(op === "illustration" ? "已有讲解图正在生成，请稍后重试。" : op === "agent-start" ? "已有两个 Agent 任务正在运行。请稍后重新预览，或从任务记录停止其中一个。" :
       "正在载入其他页面，请稍后重试。");
@@ -425,14 +431,13 @@ export const api = {
   aiConfig: {
     get: () => post<AiConfig>("ai-config", { op: "get" }),
     image: () => post<AiConfig>("ai-config", { op: "image-get" }),
-    save: (update: {
-      provider: AiConfig["provider"];
-      protocol?: Protocol;
-      model: string;
-      base_url: string;
-      api_key?: string;
-      clear_key?: boolean;
-    }) => post<AiConfig>("ai-config", { op: "save", ...update }),
+    models: (draft: ModelDraft, signal: AbortSignal) =>
+      post<ModelCatalog | ModelProbeFailure>("ai-config", { op: "models", ...draft }, undefined, signal),
+    test: (draft: ModelDraft, signal: AbortSignal) =>
+      post<ModelTest>("ai-config", { op: "test", ...draft }, undefined, signal),
+    testImage: (draft: ModelDraft, signal: AbortSignal) =>
+      post<ModelTest>("ai-config", { op: "test-image", ...draft, allow_cloud: true }, undefined, signal),
+    save: (update: ModelDraft & { clear_key?: boolean }) => post<AiConfig>("ai-config", { op: "save", ...update }),
   },
 };
 

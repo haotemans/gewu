@@ -231,13 +231,33 @@ fn official(vendor: Vendor, endpoint: &str) -> bool {
 }
 
 pub(super) async fn resolve_key(vendor: Vendor, endpoint: &str) -> Result<Option<String>> {
+    resolve_bound_key(vendor, endpoint, None).await
+}
+
+// A draft may change a model (including its Gemini URL segment) on the same
+// validated gateway. Queued work still requires the exact approved endpoint.
+pub(super) async fn resolve_bound_key(
+    vendor: Vendor,
+    endpoint: &str,
+    draft_base: Option<&str>,
+) -> Result<Option<String>> {
     let dir = config_dir();
     // Never reuse a credential for a different gateway, including a previously queued job.
     if let Some(saved) = read_settings(&dir, Some(vendor)) {
         let protocol = saved.protocol.unwrap_or_else(|| vendor.default_protocol());
         let stored = endpoint_for(vendor, protocol, saved.base_url.as_deref(), &saved.model)
             .map_err(format_endpoint_error)?;
-        if stored != endpoint && !(official(vendor, endpoint) && official(vendor, &stored)) {
+        let same_base =
+            draft_base
+                .zip(saved.base_url.as_deref())
+                .is_some_and(|(draft, previous)| {
+                    !draft.is_empty()
+                        && draft.trim_end_matches('/') == previous.trim_end_matches('/')
+                });
+        if !same_base
+            && stored != endpoint
+            && !(official(vendor, endpoint) && official(vendor, &stored))
+        {
             return Err("gateway changed since preview".into());
         }
     } else if !official(vendor, endpoint) {

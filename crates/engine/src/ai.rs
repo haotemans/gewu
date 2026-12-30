@@ -3,6 +3,8 @@ use super::*;
 use futures_util::StreamExt;
 use gewu_chat::{Chat, ChatClient, ChatEvent, Message, Role, Vendor};
 mod config;
+mod diagnostics;
+pub use diagnostics::ModelProbe;
 mod illustration;
 pub use illustration::Illustration;
 mod outbound;

@@ -1,7 +1,7 @@
 //! Native provider requests never expose authentication or non-visible model output to the UI.
 use crate::{ChatClient, ChatError, CheckedRequest, Protocol, Vendor};
 use futures_util::StreamExt;
-use reqwest::{Response, header::HeaderValue};
+use reqwest::{RequestBuilder, Response, header::HeaderValue};
 use serde_json::{Value, json};
 
 impl ChatClient {
@@ -15,37 +15,12 @@ impl ChatClient {
             .get(&vendor)
             .ok_or(ChatError::NotConfigured)?;
         let key = self.resolve_key(vendor, provider).await?;
-        let post = self.http.post(provider.url.as_str());
-        let post = match Protocol::for_endpoint(&provider.url) {
-            Protocol::Anthropic | Protocol::Gemini => {
-                let mut value = HeaderValue::from_str(&key).map_err(|_| ChatError::InvalidKey)?;
-                value.set_sensitive(true);
-                if Protocol::for_endpoint(&provider.url) == Protocol::Anthropic {
-                    post.header("x-api-key", value)
-                        .header("anthropic-version", "2023-06-01")
-                } else {
-                    post.header("x-goog-api-key", value)
-                }
-            }
-            _ => post.bearer_auth(key),
-        };
-        let response = post
+        let post = self
+            .http
+            .post(provider.url.as_str())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request.bytes)
-            .send()
-            .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(match status.as_u16() {
-                401 | 403 => ChatError::Authentication,
-                402 => ChatError::Billing,
-                429 => ChatError::RateLimited,
-                400 | 404 | 422 => ChatError::Rejected,
-                _ => ChatError::Upstream,
-            });
-        }
-        Ok(response)
+            .body(request.bytes);
+        send_authenticated(post, Protocol::for_endpoint(&provider.url), &key).await
     }
 
     /// Only invoke with an approved image request. Never follow image URLs from an upstream response.
@@ -64,6 +39,41 @@ impl ChatClient {
         }
         Err(ChatError::Upstream)
     }
+}
+
+/// Both discovery and inference use the same credential, headers and error policy.
+/// Never include the upstream body or request URL in an error returned to the host.
+pub(super) async fn send_authenticated(
+    request: RequestBuilder,
+    protocol: Protocol,
+    key: &str,
+) -> Result<Response, ChatError> {
+    let request = match protocol {
+        Protocol::Anthropic | Protocol::Gemini => {
+            let mut value = HeaderValue::from_str(key).map_err(|_| ChatError::InvalidKey)?;
+            value.set_sensitive(true);
+            if protocol == Protocol::Anthropic {
+                request
+                    .header("x-api-key", value)
+                    .header("anthropic-version", "2023-06-01")
+            } else {
+                request.header("x-goog-api-key", value)
+            }
+        }
+        _ => request.bearer_auth(key),
+    };
+    let response = request.send().await.map_err(transport_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            401 | 403 => ChatError::Authentication,
+            402 => ChatError::Billing,
+            429 => ChatError::RateLimited,
+            400 | 404 | 405 | 422 => ChatError::Rejected,
+            _ => ChatError::Upstream,
+        });
+    }
+    Ok(response)
 }
 
 pub fn image_request(model: &str, prompt: &str) -> Result<CheckedRequest, ChatError> {
