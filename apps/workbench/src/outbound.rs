@@ -60,6 +60,16 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
         Some(Value::Bool(enabled)) if agent => *enabled,
         _ => return Err("study packs require a reader review".into()),
     };
+    // The schema is chosen by the engine. Clients can only enable the
+    // standard study format, never forward provider options verbatim.
+    if input.get("response_format").is_some() {
+        return Err("custom formats are not supported".into());
+    }
+    let structured = match input.get("structured") {
+        None => false,
+        Some(Value::Bool(enabled)) if study_pack => *enabled,
+        _ => return Err("expected a study format flag".into()),
+    };
     let slow_local = match input.get("slow_local") {
         None => false,
         Some(Value::Bool(enabled)) if study_pack => *enabled,
@@ -84,7 +94,7 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
         (
             source.id,
             source.rev,
-            json!({"role":"dialogue","context":ctx,"digest":preview["digest"],"review":true, "study_pack":study_pack}),
+            json!({"role":"dialogue","context":ctx,"digest":preview["digest"],"review":true, "study_pack":study_pack, "structured":structured}),
         )
     } else if input.get("guide").is_some() {
         if input["guide"] != true

@@ -161,7 +161,7 @@ export type StudyQuestion = {
 };
 export type StudyPack = {
   id: string; book: string; title: string; local: boolean; summary: string; revision: number;
-  prompt?: string; model?: string; elapsed_seconds?: number;
+  prompt?: string; model?: string; elapsed_seconds?: number; structured?: boolean;
   sources: (ReadingSource & { title: string })[];
   layout: "map" | "steps"; points: (StudyItem & { detail: string; parent: number })[];
   chart?: StudyChart | null; chart_omitted: boolean; metrics?: StudyMetric[];
@@ -185,6 +185,8 @@ export type ReadingGuide = {
 export type AgentPreview = Omit<OutboundPreview, "payload"> & {
   ready?: boolean;
   study_roles?: string[];
+  requested_choices?: number;
+  response_format?: { type: "json_schema"; json_schema: { name: string; strict: true; schema: unknown } };
   local_study_minutes?: 5 | 15;
   max_calls: number; max_tools: number; request_bytes: number;
   payload: { instruction: string; evidence: {
@@ -196,7 +198,7 @@ export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
   state: "running" | "done" | "interrupted" | "uncertain"; started: number; ended?: number };
 export type AgentSummary = { study_pack?: boolean; id: string; prompt: string; created: number;
   state: "queued" | "running" | "done" | "cancelled" | "failed" };
-export type AgentStatus = AgentSummary & { steps: AgentStep[]; expires?: number | null };
+export type AgentStatus = AgentSummary & { structured?: boolean; steps: AgentStep[]; expires?: number | null };
 export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
@@ -383,10 +385,10 @@ export const api = {
       }),
   },
   agent: {
-    preview: (book: string, sources: ReadingSource[], prompt: string, study = false, slowLocal = false) =>
+    preview: (book: string, sources: ReadingSource[], prompt: string, study = false, slowLocal = false, structured = false) =>
       post<AgentPreview>("agent-preview", {
         book, prompt, context: { sources, global: false },
-        study_pack: study || undefined, slow_local: slowLocal || undefined,
+        study_pack: study || undefined, slow_local: slowLocal || undefined, structured: structured || undefined,
       }),
     start: (request: string) => post<{ id: string; state: "queued" }>("agent-start", { request, allow_cloud: true }),
     status: (book: string, request: string) => post<AgentStatus>("agent-status", { book, request }),

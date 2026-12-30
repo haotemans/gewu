@@ -140,6 +140,37 @@ pub struct Chat {
     pub provider: Vendor,
     pub model: String,
     pub messages: Vec<Message>,
+    // Host-created only. The public chat bridge does not accept caller
+    // schemas, arbitrary provider parameters or a second request budget.
+    #[serde(skip)]
+    pub response_format: Option<ResponseFormat>,
+}
+
+#[derive(Serialize)]
+pub struct ResponseFormat {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    json_schema: JsonSchema,
+}
+
+#[derive(Serialize)]
+struct JsonSchema {
+    name: &'static str,
+    strict: bool,
+    schema: Value,
+}
+
+impl ResponseFormat {
+    pub fn strict(name: &'static str, schema: Value) -> Self {
+        Self {
+            kind: "json_schema",
+            json_schema: JsonSchema {
+                name,
+                strict: true,
+                schema,
+            },
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

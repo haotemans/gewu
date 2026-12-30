@@ -1,5 +1,5 @@
 import { token, cleanup, signal, Scroll, Text, View, type ScrollRef } from "nsh";
-import { Button, Input, Toolbar } from "nsh/base";
+import { Button, Checkbox, Input, Toolbar } from "nsh/base";
 import { Icon } from "./Art";
 import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReference } from "./agentBoard";
 import { GuideVisuals } from "./GuideVisuals";
@@ -8,7 +8,7 @@ import { elapsed, requestedColumn } from "./StudyInfo";
 import { StudyIntake, studyGoal } from "./StudyIntake";
 import { StudyPackView } from "./StudyPackView";
 import { ReadingText } from "./IndexedReader";
-import { Meter, Tool, toolFocus, rail } from "./ReaderControls";
+import { CheckMark, Meter, Tool, toolFocus, rail } from "./ReaderControls";
 import { ResearchPublication } from "./ResearchPublication";
 import { api, query, type AgentPreview, type AgentStatus, type AgentSummary, type Doc, type Draft, type ReadingSource, type ResearchReceipt, type StudyPack, type StudyItem } from "./sdk";
 import { officeOrder, tabLabel } from "./office";
@@ -114,6 +114,7 @@ export function ReaderAgent(p: {
   const answer = signal<Answer | undefined>(undefined), recent = signal<AgentSummary[] | undefined>(undefined);
   const pending = signal(false), publishing = signal(false), notice = signal(p.seed.warning ?? "");
   const interrupted = signal(false), expired = signal(false), writingIndex = signal(0);
+  const startedHere = signal(false);
   const locations = signal(new Map<string,string>());
   const selectedQuote = signal(""), completeText = signal(false), showGoal = signal(false);
   const taskText = () => {
@@ -154,6 +155,7 @@ export function ReaderAgent(p: {
   function reset() {
     stopPolling();
     run.set(undefined);
+    startedHere.set(false);
     pack.set(undefined);
     metric.set(undefined);
     showFormat.set(false);
@@ -262,10 +264,21 @@ export function ReaderAgent(p: {
     diagram.set(false);
     question.set(current.prompt ?? studyGoal);
   }
-  function inspect(slowLocal = false) {
+  const structured = () => !!preview()?.response_format;
+  const slow = () => preview()?.local_study_minutes === 15;
+  function inspect(slowLocal = slow(), constrain = structured()) {
     if (composing) return notice.set("请先确认正在输入的文字。");
     act(async () => {
-      const shown = await api.agent.preview(book, clips().map((c) => c.source), prompt(), study(), slowLocal);
+      // A format or deadline change obtains a new one-shot approval.
+      // On failure, do not leave a superseded confirmation actionable.
+      let shown: AgentPreview;
+      try {
+        shown = await api.agent.preview(book, clips().map((c) => c.source), prompt(), study(), slowLocal, constrain);
+        if (constrain !== !!shown.response_format) throw Error("当前工作台无法应用此格式，请更新后重试。");
+      } catch (e) {
+        if (!closed && preview()) reset();
+        throw e;
+      }
       if (closed) return;
       stopPolling();
       expired.set(false);
@@ -323,8 +336,9 @@ export function ReaderAgent(p: {
       notice.set(String(e));
     }
   }
-  function open(info: AgentSummary) {
+  function open(info: AgentSummary, fromEditor = false) {
     reset();
+    startedHere.set(fromEditor);
     run.set({ ...info, steps: [] });
     void watch(info.id, generation);
   }
@@ -334,7 +348,7 @@ export function ReaderAgent(p: {
     act(async () => {
       try {
         const queued = await api.agent.start(shown.request);
-        if (!closed) open({ ...queued, prompt: shown.payload.instruction, created: 0 });
+        if (!closed) open({ ...queued, prompt: shown.payload.instruction, created: 0 }, true);
       } finally {
         if (!closed && preview() === shown) {
           stopPolling();
@@ -495,7 +509,24 @@ export function ReaderAgent(p: {
                   <Text style={small()}>{"本机模型 · 本次授权 " + preview()?.local_study_minutes + " 分钟"}</Text>
                   <Tool icon="clock" kind="quiet" disabled={pending()}
                     label={preview()?.local_study_minutes === 15 ? "改回 5 分钟" : "慢速模型用 15 分钟"}
-                    onPress={() => inspect(preview()?.local_study_minutes !== 15)} />
+                    onPress={() => inspect(!slow())} />
+                </View>
+              </If>
+              <If when={study()}>
+                <View style={{ gap: 4 }}>
+                  <Checkbox
+                    checked={structured()} accessibilityLabel="约束输出格式" disabled={pending()}
+                    style={{ ...rail, gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 8 }}
+                    checkedStyle={{ backgroundColor: t.mistBlueSoft }}
+                    hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}
+                    onChange={(e) => inspect(slow(), e.checked)}
+                  >
+                    <CheckMark on={structured()} />
+                    <Text style={{ color: t.ink, fontSize: 14, fontWeight: 550 }}>约束输出格式</Text>
+                  </Checkbox>
+                  <Text style={small()}>{structured()
+                    ? "仅复核步骤发送 JSON Schema，要求每题 " + (preview()?.requested_choices ?? "2–5") + " 个选项。请自行核对答案。"
+                    : "可减少格式错误。仅在模型支持 JSON Schema 时开启，否则复核可能失败。"}</Text>
                 </View>
               </If>
               <Text style={small()}>规划后可以在选文内查找或计算多项式，最多使用 4 次本地工具。相同模型会收到选文、问题和前几步的结果。不会附加历史对话、图片或整份附件。</Text>
@@ -511,6 +542,9 @@ export function ReaderAgent(p: {
                 <View style={{ ...group(), gap: 6 }}>
                   <Text style={{ ...title(), fontSize: 14 }}>可对比的工作表指标</Text>
                   <Text style={small()}>以下列名和核算结果将一并发送。每列只比较选段中的前 8 项。</Text>
+                  <If when={structured()}>
+                    <Text style={{ ...small(), color: t.mistBlueText }}>已限制图表来源。模型只能选用下列指标，或不绘图。</Text>
+                  </If>
                   <Each of={preview()?.payload.evidence.columns ?? []} key={(c) => c.source + "/" + c.column}>
                     {(c) => (
                       <View style={{ gap: 2, paddingVertical: 3 }}>
@@ -526,7 +560,17 @@ export function ReaderAgent(p: {
                 </View>
               </If>
               <Tool icon="file-text" label={showFormat()?"收起格式说明":"核对附加的生成要求"} kind="quiet" onPress={() => showFormat.set(!showFormat())} />
-              <If when={showFormat()}><Text style={small()}>{preview()?.study_roles?.join("\n\n")}</Text></If>
+              <If when={showFormat()}>
+                <Text style={small()}>{preview()?.study_roles?.join("\n\n")}</Text>
+                <If when={structured()}>
+                  <Text style={title()}>复核请求中的 response_format</Text>
+                  <Scroll style={{ maxHeight: 230, backgroundColor: t.paperSubtle, borderRadius: 8 }}>
+                    <View selectable style={{ padding: 10 }}>
+                      <Text style={small()}>{JSON.stringify(preview()?.response_format, null, 2)}</Text>
+                    </View>
+                  </Scroll>
+                </If>
+              </If>
             </If>
             <Each of={previewRows()} key="index">
               {(s) => (
@@ -573,9 +617,11 @@ export function ReaderAgent(p: {
             </If>
             <If when={run()?.state === "failed"}>
               <Text style={small()}>{run()?.study_pack && run()?.steps.filter((s) => s.state==="done").length===4
-                ? "学习包未通过结构或原文校验，没有保存练习。可缩短选段或换模型后重新预览。"
+                ? "学习包未通过结构或原文校验，没有保存练习。可缩短选段或换模型后重新预览。" + (run()?.structured ? "" : "如模型支持 JSON Schema，可勾选「约束输出格式」。")
                 : run()?.study_pack && run()?.steps.filter((s) => s.state==="done").length===3
-                  ? "复核未完成。请检查模型和授权时限，缩短选文后重新预览。慢速本机模型可选 15 分钟。"
+                  ? (run()?.structured
+                    ? "复核未完成。请核对授权时限和模型是否支持 JSON Schema。如不支持，请用默认格式重新预览。"
+                    : "复核未完成。请检查模型和授权时限，缩短选文后重新预览。慢速本机模型可选 15 分钟。")
                   : "任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。"}</Text>
               <If when={!!p.configure}><Tool label="检查模型配置" icon="settings" kind="quiet" onPress={configure} /></If>
             </If>
@@ -655,7 +701,7 @@ export function ReaderAgent(p: {
               <View style={rail}>
                 <Text style={{ ...small(), color: t.creamText, flex: 1 }}>本次预览已过期。</Text>
                 <Tool label="重新预览" icon="rotate-ccw" kind="subtle" disabled={pending()}
-                  onPress={() => inspect(preview()?.local_study_minutes === 15)} />
+                  onPress={() => inspect()} />
               </View>
             </If>
             <View style={rail}>
@@ -687,7 +733,10 @@ export function ReaderAgent(p: {
             <View style={{ ...rail, flexWrap: "wrap" }}>
               <If when={interrupted()}><Tool icon="rotate-ccw" label="刷新状态" onPress={update} /></If>
               <If when={activeRun(run())} else={
-                <Tool icon="plus" label="新建任务" onPress={reset} />
+                <If when={startedHere() && run()?.study_pack && run()?.state === "failed"}
+                  else={<Tool icon="plus" label="新建任务" onPress={reset} />}>
+                  <Tool icon="square-pen" label="修改问题和选段" onPress={reset} disabled={pending()} />
+                </If>
               }>
                 <Tool label="停止任务" kind="danger" icon="x" onPress={cancel} disabled={pending()} grow />
               </If>

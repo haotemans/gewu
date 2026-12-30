@@ -71,7 +71,7 @@ export function ChoiceList(p: {
 }
 
 function MultipleChoice(p: {
-  choices: string[]; picks: number[]; disabled: boolean; setPicks: (next: number[]) => void;
+  choices: string[]; picks: number[]; disabled: boolean; setPicks: (next: number[]) => void; rich?: boolean;
 }) {
   return (
     <View style={{ gap: 5 }}>
@@ -87,7 +87,13 @@ function MultipleChoice(p: {
             focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}
             activeStyle={{ opacity: 0.75 }} checkedStyle={{ backgroundColor: t.selected }}>
             <CheckMark on={p.picks.includes(i())} />
-            <Text style={{ flex: 1, fontSize: 16, lineHeight: 25, color: t.ink }}>{choiceName(i()) + choice()}</Text>
+            <If when={p.rich} else={
+              <Text style={{ flex: 1, fontSize: 16, lineHeight: 25, color: t.ink }}>{choiceName(i()) + choice()}</Text>
+            }>
+              <View style={{ flex: 1 }}>
+                <StudyText text={choiceName(i()) + choice()} style={ui.text} />
+              </View>
+            </If>
           </Checkbox>
         )}
       </Each>
@@ -119,6 +125,7 @@ export function reviewDetails(value: unknown) {
     const choices = ex.choices;
     if (ex.answers.every((n) => Number.isInteger(n) && n>=0 && n<choices.length)) {
       return { kind: ex.answers.length > 1 ? "多选题" : "单选题", choices,
+        single: ex.answers.length === 1 ? ex.answers[0] : undefined,
         key: "答案  " + ex.answers.map((n) => String.fromCharCode(65+n)).join("、") };
     }
   }
@@ -139,6 +146,24 @@ export function DraftReview(p: {
 }) {
   const details = computed(() => reviewDetails(p.draft.activity.exercise));
   const expanded = signal(false), keepOriginal = signal(false);
+  // The reviewer can try every plausible choice before revealing the
+  // key. These marks never become a graded submission or an approval.
+  const trial = signal<number[] | undefined>(undefined);
+  const trying = () => trial() !== undefined;
+  const agrees = () => trial()?.length === 1 && trial()?.[0] === details()?.single;
+  function toggleTrial() {
+    trial.set(trying() ? undefined : []);
+    expanded.set(false);
+    keepOriginal.set(false);
+  }
+  const trialMessage = () => {
+    const n = trial()?.length ?? 0;
+    if (!n) return "勾选所有符合题意的选项。试答不计分，也不写入记录。";
+    if (n > 1) return "你选了 " + n + " 项。单选题应只有一个正确答案。若多项成立，请驳回这道题。";
+    if (!expanded()) return "已选 1 项。展开「审核答案与解析」与模型核对。";
+    return agrees() ? "你的选择和模型一致。请对照原文核实解析。"
+      : "你的选择与模型不同。若模型有误，请驳回。确认模型答案后可改选或退出试答。";
+  };
   const edit = signal<string | undefined>(undefined);
   const editing = () => edit() !== undefined;
   const missing = () => p.draft.unlisted_choices ?? [];
@@ -147,7 +172,7 @@ export function DraftReview(p: {
   const keepLabel = () => countMismatch() ? "我已核对，接受当前选项数量" : "我已核对，保留原解析";
   const revision = () => (edit() ?? "").trim();
   const count = () => Array.from(revision()).length;
-  const allowed = () => !p.busy && !!details() && (editing()
+  const allowed = () => !p.busy && !!details() && (!trying() || (expanded() && agrees())) && (editing()
     ? count() > 0 && count() <= 900 && revision() !== p.draft.activity.explanation.trim() && (!countMismatch() || keepOriginal())
     : !warning() || (expanded() && keepOriginal()));
   function toggleEditor() {
@@ -157,11 +182,24 @@ export function DraftReview(p: {
   return (
     <View style={{ padding: 13, gap: 11, borderRadius: 10, borderWidth: 1, borderColor: t.hairline, backgroundColor: t.paper }}>
       <Text role="header" style={ui.section}>{p.guide ? "随堂题 · 待审核" : p.draft.activity.topic}</Text>
-      <If when={!!details()}><Text style={ui.caption}>{details()?.kind}</Text></If>
+      <If when={!!details()}>
+        <View style={{ ...rail, gap: 9, flexWrap: "wrap" }}>
+          <Text style={ui.caption}>{details()?.kind}</Text>
+          <If when={details()?.single !== undefined && !editing()}>
+            <Tool icon={trying() ? "x" : "list-checks"} label={trying() ? "退出试答" : "逐项试答"}
+              kind="quiet" disabled={p.busy} onPress={toggleTrial} />
+          </If>
+        </View>
+      </If>
       <ReadingText compact text={p.draft.activity.prompt} />
-      <Each of={details()?.choices ?? []}>
-        {(choice,i) => <StudyText text={choiceName(i()) + choice()} style={ui.text} />}
-      </Each>
+      <If when={trying()} else={
+        <Each of={details()?.choices ?? []}>
+          {(choice,i) => <StudyText text={choiceName(i()) + choice()} style={ui.text} />}
+        </Each>
+      }>
+        <MultipleChoice rich choices={details()?.choices ?? []} picks={trial() ?? []} disabled={p.busy || editing()} setPicks={(v) => trial.set(v)} />
+        <Text style={{ ...ui.text, color: (trial()?.length ?? 0)>1 || (expanded() && !agrees()) ? t.creamText : t.secondary }}>{trialMessage()}</Text>
+      </If>
       <If when={warning()}>
         <View style={{ padding: 11, gap: 4, borderRadius: 8, backgroundColor: t.creamSoft }}>
           <Text style={{ ...ui.text, color: t.creamText, fontWeight: 650 }}>{countMismatch() ? "请核对选项数量" : "请核对解析中的选项"}</Text>
@@ -185,7 +223,7 @@ export function DraftReview(p: {
         <If when={expanded()}>
           <View style={{ ...rail, gap: 8, flexWrap: "wrap" }}>
             <Text style={{ ...ui.text, fontWeight: 600, color: t.selectionText, flexGrow: 1 }}>{details()?.key}</Text>
-            <If when={!!details()?.choices}>
+            <If when={!!details()?.choices && (!trying() || agrees())}>
               <Tool label={editing() ? "取消修订" : "修订解析"} icon={editing() ? "x" : "pencil-line"}
                 kind="subtle" disabled={p.busy} onPress={toggleEditor} />
             </If>

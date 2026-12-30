@@ -28,6 +28,11 @@ def model_server():
             role = wire["messages"][0]["content"].partition(":")[0].lower()
             payload = json.loads(wire["messages"][1]["content"])
             calls.append((role, payload))
+            if "response_format" in wire:
+                self.server.formats.append((role, wire["response_format"]))
+                if getattr(self.server, "reject_format", False):
+                    self.send_error(400, "Unsupported response format")
+                    return
             if role == "planner":
                 gate.wait(8)
                 content = "```json\n" + json.dumps(dict(steps=["compare"], tools=[dict(name="find", text="flag")])) + "\n```"
@@ -48,6 +53,7 @@ def model_server():
                 pass
 
     with ThreadingHTTPServer((HOST, 0), Handler) as server:
+        server.formats = []
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

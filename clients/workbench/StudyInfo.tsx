@@ -70,6 +70,9 @@ export function StudyInfo(p: EvidenceActions & { pack: StudyPack; groups: Return
             <Text style={caption()}>{"用时 " + elapsed(p.pack.elapsed_seconds!)}</Text>
           </If>
         </View>
+        <If when={!!p.pack.structured}>
+          <Text style={caption()}>复核时已请求约束输出格式 · 仍需核对答案</Text>
+        </If>
         <View selectable>
           <Text style={{ ...caption(), color: t.ink, fontSize: 14, lineHeight: 22 }}>{p.pack.prompt}</Text>
         </View>

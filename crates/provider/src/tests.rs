@@ -195,6 +195,7 @@ async fn desktop_isolates_providers_and_picks_up_key_changes() {
     desktop.deepseek.url = local.deepseek.url;
     desktop.gemini.url = local.gemini.url;
     let request = |vendor| Chat {
+        response_format: None,
         provider: vendor,
         model: "openai".into(),
         messages: vec![Message {
@@ -276,6 +277,7 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
         ),
     ] {
         let req = Chat {
+            response_format: None,
             provider: Vendor::Openai,
             model: model.into(),
             messages: vec![Message {
@@ -292,6 +294,7 @@ async fn refusals_and_post_finish_frames_cannot_commit_agent_actions() {
 async fn oversized_request_is_rejected_before_not_configured_or_network() {
     let client = ChatClient::new(None, None, None, None).unwrap();
     let request = Chat {
+        response_format: None,
         provider: Vendor::Openai,
         model: "model".into(),
         messages: vec![Message {

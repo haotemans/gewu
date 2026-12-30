@@ -14,7 +14,7 @@ mod review;
 mod sources;
 use chart::Chart;
 pub(crate) use notes::snapshot;
-pub(crate) use review::drafts;
+pub(crate) use review::{drafts, requested as requested_choices};
 pub use sources::StudyDocument;
 pub(crate) use sources::sources;
 
@@ -185,7 +185,7 @@ fn save(db: &Connection, origin: Origin<'_>, input: Generated) -> Result<Value> 
     let chart = input.chart.and_then(|v| Chart::checked(v, sources));
     let mut activities = vec![];
     let mut questions = vec![];
-    let choice_count = review::requested(&prompt);
+    let choice_count = requested_choices(&prompt);
     for q in input.questions {
         let point = at(&input.points, q.point)?;
         let clip = at(sources, point.source)?;
@@ -442,10 +442,11 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
     view["id"] = json!(id);
     view["book"] = json!(book);
     if !loaded.pack.local
-        && let Some((model, prompt, seconds)) = tx
+        && let Some((model, prompt, seconds, structured)) = tx
             .query_row(
                 "SELECT json_extract(j.body, '$.model'), json_extract(j.body, '$.prompt'),
-                   (SELECT MAX(s.ended) FROM agent_steps s WHERE s.job=j.id) - j.created
+                   (SELECT MAX(s.ended) FROM agent_steps s WHERE s.job=j.id) - j.created,
+                   json_extract(j.body, '$.task.structured')
                  FROM jobs j WHERE j.id=? AND j.state='done'",
                 [id.to_string()],
                 |r| {
@@ -453,6 +454,7 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, Option<bool>>(3)?,
                     ))
                 },
             )
@@ -461,6 +463,9 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
         // Do not expose endpoints, raw drafts or the rest of the job.
         view["model"] = json!(model);
         view["prompt"] = json!(prompt);
+        if structured == Some(true) {
+            view["structured"] = json!(true);
+        }
         // Checkpoints can be absent after a restore. Do not invent a duration.
         if let Some(seconds) = seconds.filter(|&v| v >= 0) {
             view["elapsed_seconds"] = json!(seconds);

@@ -67,6 +67,7 @@ async function launch(online = true, windows = false, missing = false, requested
     notes: string[] = [];
   const add = () => entries.push({ ...book, id: pack.id, kind: "chat", title: "学习包 · " + pack.title, study_pack: true });
   let lastNote = "";
+  let failReview = false;
   const app = await open("./App.tsx", {
     width: 1400,
     height: 910,
@@ -175,6 +176,10 @@ async function launch(online = true, windows = false, missing = false, requested
             expires: 4000000000,
             endpoint: "http://localhost:8080/v1/chat/completions",
             study_roles: ["复核输出格式"],
+            requested_choices: req.structured ? 3 : undefined,
+            response_format: req.structured
+              ? { type: "json_schema", json_schema: { name: "gewu_study", strict: true, schema: { type: "object" } } }
+              : undefined,
             local_study_minutes: req.slow_local ? 15 : 5,
             payload: {
               instruction: req.prompt,
@@ -194,12 +199,17 @@ async function launch(online = true, windows = false, missing = false, requested
       },
       ["POST " + endpoint + "agent-start"]: ({ body }) => {
         starts.push(body!);
-        add();
+        if (!failReview) add();
         return { body: { id: pack.id, state: "queued" } };
       },
-      ["POST " + endpoint + "agent-status"]: {
-        body: { id: pack.id, study_pack: true, prompt: "出题", created: 100, state: "done", steps: [] },
-      },
+      ["POST " + endpoint + "agent-status"]: () => ({
+        body: failReview
+          ? {
+              id: pack.id, study_pack: true, structured: true, prompt: "三选一", created: 100, state: "failed",
+              steps: ["planner", "researcher", "tutor"].map((step) => ({ step, state: "done" })),
+            }
+          : { id: pack.id, study_pack: true, prompt: "出题", created: 100, state: "done", steps: [] },
+      }),
       ["POST " + endpoint + "run"]: ({ body }) => {
         commands.push(body!);
         const { command: c } = JSON.parse(body!);
@@ -233,7 +243,7 @@ async function launch(online = true, windows = false, missing = false, requested
     },
   });
   await app.waitFor("id:studio-generate");
-  return { app, pack, previews, starts, commands, requests, notes };
+  return { app, pack, previews, starts, commands, requests, notes, rejectReview: () => { failReview = true; } };
 }
 
 test("the Studio shelf starts a scoped model review and opens a live multi-source result", async () => {
@@ -304,6 +314,61 @@ test("a slow local study model can get a longer preview without dispatching a re
   expect(JSON.parse(previews[1])).toEqual({ ...JSON.parse(previews[0]), slow_local: true });
   expect(JSON.parse(previews[2])).toEqual(JSON.parse(previews[0]));
   expect(starts).toHaveLength(0);
+});
+
+test("only a new preview can enable structured study output and its deadline can change independently", async () => {
+  const { app, previews, starts, pack } = await launch();
+  await app.press("id:studio-generate");
+  await app.waitFor("预览 Agent 任务");
+  await app.clear("id:agent-question");
+  await app.type("id:agent-question", "三选一");
+  await app.press("预览 Agent 任务");
+  await app.waitFor("label:约束输出格式");
+  const standard = JSON.parse(previews[0]);
+  expect(standard.structured).toBe(undefined);
+  await app.press("label:约束输出格式");
+  await app.waitFor("仅复核步骤发送 JSON Schema，要求每题 3 个选项。请自行核对答案。");
+  expect(JSON.parse(previews[1])).toEqual({ ...standard, structured: true });
+  await app.press("核对附加的生成要求");
+  await app.waitFor("复核请求中的 response_format");
+  await app.press("慢速模型用 15 分钟");
+  await app.waitFor("本机模型 · 本次授权 15 分钟");
+  expect(JSON.parse(previews[2])).toEqual({ ...standard, structured: true, slow_local: true });
+  await app.clock!.fastForward(901000);
+  await app.waitFor("本次预览已过期。");
+  await app.press("重新预览");
+  await app.waitFor("label:约束输出格式");
+  expect(JSON.parse(previews[3])).toEqual(JSON.parse(previews[2]));
+  await app.press("label:约束输出格式");
+  await app.waitFor("可减少格式错误。仅在模型支持 JSON Schema 时开启，否则复核可能失败。");
+  expect(JSON.parse(previews[4])).toEqual({ ...standard, slow_local: true });
+  expect(app.count("复核请求中的 response_format")).toBe(0);
+  expect(starts).toHaveLength(0);
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:study-chart");
+  expect(JSON.parse(starts[0])).toEqual({ request: pack.id, allow_cloud: true });
+});
+
+test("a rejected review can return to its excerpts without retrying or silently falling back", async () => {
+  const { app, previews, starts, commands, rejectReview } = await launch();
+  rejectReview();
+  await app.press("id:studio-generate");
+  await app.waitFor("预览 Agent 任务");
+  await app.clear("id:agent-question");
+  await app.type("id:agent-question", "三选一");
+  await app.press("预览 Agent 任务");
+  await app.press("label:约束输出格式");
+  await app.press("确认调用 Agent");
+  await app.waitFor("复核未完成。请核对授权时限和模型是否支持 JSON Schema。如不支持，请用默认格式重新预览。");
+  await app.press("修改问题和选段");
+  await app.waitFor("id:agent-question");
+  expect(app.value("id:agent-question")).toBe("三选一");
+  expect(previews).toHaveLength(2);
+  await app.press("预览 Agent 任务");
+  await app.waitFor("确认调用 Agent");
+  expect(JSON.parse(previews[2])).toEqual(JSON.parse(previews[0]));
+  expect(starts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
 });
 
 test("checklist, draft approval, grading, save and reopen keep the original pack", async () => {
@@ -668,6 +733,42 @@ test("a question naming a column opens its local plot without another request an
   await app.waitFor("确认保存笔记");
   expect(JSON.parse(notes[0]).plan.pack.metric).toBe(undefined);
   expect(starts).toHaveLength(1);
+});
+
+test("try each plausible option without revealing the key or writing a scored attempt", async () => {
+  const { app, starts, commands } = await launch();
+  await app.press("根据资料生成");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-quiz");
+  await app.press("id:pack-quiz");
+  await app.press("逐项试答");
+  await app.waitFor("勾选所有符合题意的选项。试答不计分，也不写入记录。");
+  await app.press("label:B. 乙组");
+  expect(app.enabled("加入学习活动")).toBe(false);
+  expect(app.texts()).not.toContain("答案  B");
+  await app.press("label:A. 甲组");
+  await app.waitFor("你选了 2 项。单选题应只有一个正确答案。若多项成立，请驳回这道题。");
+  await app.press("审核答案与解析");
+  await app.waitFor("答案  B");
+  expect(app.enabled("加入学习活动")).toBe(false);
+  await app.press("label:B. 乙组");
+  await app.waitFor("你的选择与模型不同。若模型有误，请驳回。确认模型答案后可改选或退出试答。");
+  expect(app.enabled("加入学习活动")).toBe(false);
+  await app.press("退出试答");
+  expect(app.texts()).not.toContain("答案  B");
+  await app.press("逐项试答");
+  await app.waitFor("勾选所有符合题意的选项。试答不计分，也不写入记录。");
+  await app.press("label:B. 乙组");
+  await app.press("审核答案与解析");
+  await app.waitFor("你的选择和模型一致。请对照原文核实解析。");
+  expect(app.enabled("加入学习活动")).toBe(true);
+  expect(starts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+  await app.press("加入学习活动");
+  await app.waitFor("id:pack-choice-1");
+  expect(commands.map((s) => JSON.parse(s).command.op)).toEqual(["review_activity"]);
+  expect(app.enabled("提交答案")).toBe(false);
 });
 
 async function openFlaggedDraft() {

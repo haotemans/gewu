@@ -54,6 +54,8 @@ struct Body<'a> {
     model: &'a str,
     messages: &'a [Message],
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<&'a super::ResponseFormat>,
 }
 
 impl Chat {
@@ -62,6 +64,7 @@ impl Chat {
             model: &self.model,
             messages: &self.messages,
             stream: true,
+            response_format: self.response_format.as_ref(),
         }
     }
 
@@ -85,8 +88,7 @@ impl Chat {
             bytes: vec![],
             limit,
         };
-        // Body contains only strings, roles, a sequence and a bool, so the
-        // only fallible part of JSON serialization is our bounded writer.
+        // Include the optional format in the same bounded encoding.
         serde_json::to_writer(&mut request, &self.body_ref())
             .map_err(|_| ChatError::RequestTooLarge)?;
         Ok(request)
@@ -118,8 +120,9 @@ mod tests {
 
     #[test]
     fn json_bytes_include_escaping_and_allow_the_exact_boundary() {
-        let request = Chat {
+        let mut request = Chat {
             provider: Vendor::Deepseek,
+            response_format: None,
             model: "测试".into(),
             messages: vec![Message {
                 role: Role::User,
@@ -138,5 +141,30 @@ mod tests {
             request.encode(len - 1),
             Err(ChatError::RequestTooLarge)
         ));
+        assert!(expected.get("response_format").is_none());
+        request.response_format = Some(crate::ResponseFormat::strict(
+            "test",
+            serde_json::json!({"type":"object"}),
+        ));
+        assert!(matches!(
+            request.encode(len),
+            Err(ChatError::RequestTooLarge)
+        ));
+        let checked = request.encode(MAX_REQUEST_BYTES).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(checked.bytes()).unwrap();
+        assert_eq!(actual, request.body());
+        assert_eq!(actual["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(actual["response_format"]["type"], "json_schema");
+    }
+
+    #[test]
+    fn bridge_rejects_caller_supplied_formats() {
+        let mut input = serde_json::json!({
+            "provider":"openai","model":"test",
+            "messages":[{"role":"user","content":"test"}]
+        });
+        assert!(serde_json::from_value::<Chat>(input.clone()).is_ok());
+        input["response_format"] = serde_json::json!({"type":"json_schema"});
+        assert!(serde_json::from_value::<Chat>(input).is_err());
     }
 }

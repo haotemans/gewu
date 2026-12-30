@@ -82,6 +82,9 @@ def review(request):
         chart[0]["number"] = "7"
     elif goal == "bad source":
         pack["points"][0]["source"] = 999
+    elif goal == "unescaped":
+        return json.dumps(pack, ensure_ascii=False).replace(
+            pack["summary"], '原文"Some students may benefit"里的限定词')
     elif goal == "bad quote":
         pack["points"][0]["quote"] = "不存在的原文"
     elif goal == "bad quiz":
@@ -148,15 +151,42 @@ def verify(binary, root):
         regular = dict(body, context=dict(sources=sources[:1]), study_pack=False)
         expect("agent-preview", dict(regular, slow_local=True), h, 409)
         expect("agent-preview", dict(body, slow_local=900), h, 409)
+        expect("agent-preview", dict(regular, structured=True), h, 409)
+        expect("agent-preview", dict(body, structured=1), h, 409)
+        expect("agent-preview", dict(body, response_format={"type": "json_schema"}), h, 409)
         standard = expect("agent-preview", body, h)
-        assert standard["local_study_minutes"] == 5
+        assert standard["local_study_minutes"] == 5 and "response_format" not in standard
+        expect("agent-start", dict(request=standard["request"], structured=True, allow_cloud=True), h, 409)
         expect("agent-start", dict(request=standard["request"], slow_local=True, allow_cloud=True), h, 409)
 
         def generate(goal, state="done"):
             start = len(calls)
+            server.reject_format = goal == "reject schema"
+            structured = server.reject_format or goal in ["三选一", "unescaped", "bad quote", "sheet column"]
+            formats = len(server.formats)
             extended = goal == body["prompt"]
             before = int(time.time())
-            shown = expect("agent-preview", dict(body, prompt=goal, slow_local=extended), h)
+            shown = expect("agent-preview", dict(body, prompt=goal, slow_local=extended, structured=structured), h)
+            assert ("response_format" in shown) == structured
+            if structured:
+                fmt = shown["response_format"]
+                assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
+                assert all(uid not in str(fmt) for uid in ids)
+                schema = fmt["json_schema"]["schema"]
+                assert set(schema["properties"]) == set(schema["required"])
+                assert schema["additionalProperties"] is False
+                charts = schema["properties"]["chart"]["anyOf"]
+                assert len(charts) == 2 and charts[1] == {"type": "null"}
+                assert charts[0]["properties"]["source"]["enum"] == [35]
+                assert charts[0]["properties"]["column"]["enum"] == ["B", "C"]
+                fields = schema["properties"]["questions"]["items"]["properties"]
+                if goal == "三选一":
+                    assert shown["requested_choices"] == 3
+                    assert fields["choices"]["minItems"] == fields["choices"]["maxItems"] == 3
+                    assert fields["answer"]["maximum"] == 2
+                else:
+                    assert "requested_choices" not in shown
+                    assert fields["choices"]["minItems"] == 2 and fields["choices"]["maxItems"] == 5
             minutes = 15 if extended else 5
             assert shown["local_study_minutes"] == minutes
             assert before <= shown["expires"] - minutes * 60 <= int(time.time())
@@ -181,13 +211,15 @@ def verify(binary, root):
                 time.sleep(.05)
             assert status["state"] == state and status["study_pack"], status
             assert status["prompt"] == goal and status["expires"] == shown["expires"]
+            assert status.get("structured", False) is structured
+            assert server.formats[formats:] == ([("reviewer", shown["response_format"])] if structured else [])
             assert "endpoint" not in status and "approval" not in status
             assert len(calls) == start + 4 and calls[-1][1]["request"] == shown["payload"]
             assert "unsent" not in str(calls)
             assert all(uid not in str(calls[start:]) for uid in ids)
             return dict(op="study_pack", book=book, id=job)
 
-        for bad in ["bad quote", "bad source", "bad quiz"]:
+        for bad in ["bad quote", "bad source", "bad quiz", "unescaped", "reject schema"]:
             rejected = generate(bad, "failed")
             expect("query", rejected, h, 409)
             expect("query", dict(op="get", id=rejected["id"]), h, 409)
@@ -198,7 +230,7 @@ def verify(binary, root):
         expect("query", dict(result, book=fresh()), h, 409)
         pack = expect("query", result, h)
         assert pack["model"] == "fixture" and pack["prompt"] == body["prompt"]
-        assert pack["elapsed_seconds"] >= 0
+        assert pack["elapsed_seconds"] >= 0 and "structured" not in pack
         history = expect("agent-list", dict(book=book), h)
         assert next(r for r in history if r["id"] == uid)["prompt"] == body["prompt"][:80]
         assert "endpoint" not in pack and "api_key" not in pack
@@ -260,6 +292,7 @@ def verify(binary, root):
         # choice. Only a reviewed explanation can reach a graded note.
         flagged = generate("三选一")
         pending = expect("query", flagged, h)
+        assert pending["structured"] is True
         draft, stale = [q["id"] for q in pending["questions"]]
         assert all(q["state"] == "pending" and "explanation" not in q for q in pending["questions"])
         queue = {row["draft"]: row for row in expect("snapshot", dict(book=book), h)["drafts"]}

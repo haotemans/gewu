@@ -91,11 +91,13 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
         digest: expected,
         review: true,
         study_pack,
+        structured,
     } = &job.task
     else {
         return Err("expected a review".into());
     };
-    if context.global
+    if (*structured && !*study_pack)
+        || context.global
         || context.parent.is_some()
         || !context.memories.is_empty()
         || !(1..=if *study_pack { 64 } else { 16 }).contains(&context.sources.len())
@@ -115,7 +117,7 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
     let mut protocol = vec![];
     let mut preview = Value::Null;
     for (role, instruction) in orchestrator::protocol(*study_pack) {
-        let chat = chat_request(job.provider, &job.model, instruction, &payload);
+        let chat = chat_request(job, instruction, &payload);
         let request = preflight(db, job, book, &chat)?;
         protocol.push((role, fingerprint(job, book, expires, &request)?));
         if role == "planner" {
@@ -123,6 +125,12 @@ fn agent_scope(db: &Connection, job: &Job, book: Uuid, expires: u64) -> Result<(
                 "endpoint":job.effective_endpoint(),"model":job.model,"payload":payload,
                 "request_bytes":request.bytes().len(),"max_request_bytes":request.limit(),
                 "max_calls":4, "max_tools":4});
+        }
+        if let Some(format) = chat.response_format {
+            preview["response_format"] = json!(format);
+            if let Some(n) = study::requested_choices(&job.prompt) {
+                preview["requested_choices"] = json!(n);
+            }
         }
     }
     if *study_pack {
@@ -196,6 +204,7 @@ impl Engine {
                     digest,
                     review: false,
                     study_pack: false,
+                    structured: false,
                 },
                 Content::Note { .. } | Content::File { .. },
             ) if matches!(d.content, Content::Note { .. }) || job.file_question_source(&d) => {
@@ -211,7 +220,7 @@ impl Engine {
             ),
             _ => return Err("not a single-turn preview".into()),
         };
-        let chat = chat_request(job.provider, &job.model, instruction, &payload);
+        let chat = chat_request(job, instruction, &payload);
         let request = preflight(&self.db, job, d.book, &chat)?;
         let expires = now()? + 300;
         let digest = fingerprint(job, d.book, expires, &request)?;
@@ -268,7 +277,7 @@ where
             _ => {}
         }
     }
-    let chat = chat_request(job.provider, &job.model, instruction, payload);
+    let chat = chat_request(job, instruction, payload);
     let request = preflight(db, job, book, &chat)?;
     if job.is_reader_agent() {
         check_agent(db, job, book)?;
@@ -341,6 +350,7 @@ mod tests {
                 digest: preview["digest"].as_str().unwrap().into(),
                 review,
                 study_pack: false,
+                structured: false,
             },
         })
     }
@@ -573,6 +583,72 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_the_approved_study_reviewer_can_use_a_schema() -> Result<()> {
+        let (_temp, mut e, book, source) = fixture()?;
+        let mut job = dialogue(&e, book, source, true)?;
+        let context = Context {
+            sources: vec![Selection {
+                id: source,
+                rev: 1,
+                part: 0,
+                quote: Some("a=b".into()),
+            }],
+            ..Context::default()
+        };
+        let evidence = e.query(Query::Context {
+            book,
+            context: context.clone(),
+        })?;
+        job.prompt = "请出一道三选一".into();
+        job.task = Task::Dialogue {
+            context,
+            digest: evidence["digest"].as_str().unwrap().into(),
+            review: true,
+            study_pack: false,
+            structured: true,
+        };
+        assert!(e.preview_agent(&mut job).is_err());
+        if let Task::Dialogue { study_pack, .. } = &mut job.task {
+            *study_pack = true;
+        }
+        let shown = e.preview_agent(&mut job)?;
+        assert_eq!(shown["requested_choices"], 3);
+        let format = &shown["response_format"];
+        let props = &format["json_schema"]["schema"]["properties"];
+        assert_eq!(
+            props["questions"]["items"]["properties"]["answer"]["maximum"],
+            2
+        );
+        assert_eq!(
+            props["questions"]["items"]["properties"]["choices"]["minItems"],
+            3
+        );
+        assert_eq!(
+            props["points"]["items"]["properties"]["source"]["maximum"],
+            1
+        );
+        assert!(!format.to_string().contains("a=b"));
+        for (name, instruction) in orchestrator::protocol(true) {
+            let wire = chat_request(&job, instruction, &shown["payload"]).body();
+            if name == "reviewer" {
+                assert_eq!(&wire["response_format"], format);
+            } else {
+                assert!(wire.get("response_format").is_none());
+            }
+        }
+        job.allow_cloud = true;
+        if let Task::Dialogue { structured, .. } = &mut job.task {
+            *structured = false;
+        }
+        assert!(e.enqueue(&job).is_err());
+        if let Task::Dialogue { structured, .. } = &mut job.task {
+            *structured = true;
+        }
+        e.enqueue(&job)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn reader_review_binds_file_excerpts_and_publishes_only_after_an_explicit_preview()
     -> Result<()> {
@@ -614,6 +690,7 @@ mod tests {
             digest: evidence["digest"].as_str().unwrap().into(),
             review: true,
             study_pack: false,
+            structured: false,
         };
         assert!(engine.preview_outbound(&mut job).is_err());
         let plan = engine.preview_agent(&mut job)?;

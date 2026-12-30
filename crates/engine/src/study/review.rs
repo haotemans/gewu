@@ -3,7 +3,7 @@
 //! alternatives, reorder them or guess a replacement key.
 use super::*;
 
-pub(super) fn requested(prompt: &str) -> Option<usize> {
+pub(crate) fn requested(prompt: &str) -> Option<usize> {
     let compact: String = prompt.split_whitespace().collect();
     let mut candidates = [
         (2, ["二选一", "两选一", "两个选项"]),
