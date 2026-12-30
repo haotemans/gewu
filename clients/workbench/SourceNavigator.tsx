@@ -37,6 +37,7 @@ export function SourceNavigator(p: {
   byTitle: boolean; sort: () => void;
   setQuery: (text: string) => void; setChosen: (ids: string[]) => void; open: (d: Doc) => void;
   add: () => void; write: () => void; toggleArchive: () => void; hide: () => void;
+  settingsOpen: boolean; settings: () => void;
 }) {
   const category = signal("全部");
   const shown = computed(() => visibleSources(p.docs,p.query,category()));
@@ -171,6 +172,7 @@ export function SourceNavigator(p: {
       <View style={{ ...rail, justifyContent: "space-between", padding: 10, borderTopWidth: 1, borderColor: t.hairline }}>
         <Tool icon={p.archive ? "chevron-left" : "archive"} label={p.archive ? "返回列表" : "归档"} onPress={p.toggleArchive} />
         <If when={!!p.scope && !p.archive}><Tool icon="square-pen" label="写笔记" onPress={p.write} /></If>
+        <Tool icon="settings" name="工作空间设置" selected={p.settingsOpen} onPress={p.settings} />
       </View>
     </View>
   );

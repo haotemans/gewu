@@ -171,12 +171,46 @@ test("appearance follows system changes until explicitly set, without replacing 
   expect([...sent,...writes]).toHaveLength(0);
 });
 
+test("settings share the archive footer and stay reachable when the source panel is hidden", async () => {
+  const { app, sent, writes } = await launch();
+  const settings = "label:工作空间设置";
+  const checkFooter = (other: string) => {
+    expect(app.count(settings)).toBe(1);
+    const sidebar = app.layout("id:source-surface")!;
+    const gear = app.layout(settings)!;
+    const action = app.layout("label:" + other)!;
+    expect(gear.clipped).toBe(false);
+    expect(gear.x).toBeGreaterThanOrEqual(action.x + action.width);
+    expect(gear.x + gear.width).toBeLessThanOrEqual(sidebar.x + sidebar.width);
+    expect(Math.abs(gear.y - action.y)).toBeLessThan(2);
+    expect(sidebar.y + sidebar.height - gear.y - gear.height).toBeLessThan(16);
+  };
+  checkFooter("归档");
+  await app.drag("label:调整工作区分栏 >> nth=0", { x: -90, y: 0 });
+  checkFooter("写笔记");
+  await app.press("label:归档");
+  await app.waitFor("label:返回列表");
+  checkFooter("返回列表");
+  await app.press(settings);
+  await app.waitFor("label:关闭工作空间设置");
+  await app.press("label:关闭工作空间设置");
+  await app.press("label:收起资料栏");
+  expect(app.count(settings)).toBe(1);
+  expect(app.layout(settings)!.y).toBeLessThan(48);
+  await app.press(settings);
+  await app.waitFor("label:关闭工作空间设置");
+  expect([...sent, ...writes]).toHaveLength(0);
+});
+
 test("the local dark preference survives launch, and the narrow title bar has separate pointer targets", async () => {
   const { app } = await launch({appearance:"dark"});
   await app.waitFor("label:切换到浅色外观");
   for (const w of [320,390,480,730,945]) {
     await app.setViewport(w,700);
-    const targets = ["切换笔记本 · 温习","搜索资料或执行操作","切换左栏","切换右栏","工作空间设置"];
+    const targets = ["切换笔记本 · 温习","搜索资料或执行操作"];
+    if (!app.count("id:source-surface")) targets.push("工作空间设置");
+    targets.push("切换左栏","切换右栏");
+    expect(app.count("label:工作空间设置")).toBe(1);
     let end=0;
     for (const title of targets) {
       const rect = app.layout("label:"+title)!;

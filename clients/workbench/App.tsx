@@ -2620,7 +2620,9 @@ function App() {
     }
     if (scope()) actions.push({ id: "library", label: "全部笔记本", icon: "library", run: () => change() });
     actions.push({ id: "create", label: "新建笔记本", icon: "notebook-text", run: () => form("新建笔记本") });
-    actions.push({ id: "settings", label: "工作空间设置", icon: "settings", keywords: ["模型", "Gemini", "API", "商汤", "SenseNova"], run: () => configureModel() });
+    actions.push({ id: "settings", label: "工作空间设置", icon: "settings",
+      keywords: ["模型", "API", "DeepSeek", "通义千问", "Kimi", "智谱", "GLM", "OpenAI", "Claude", "Gemini", "Grok", "讲解图"],
+      run: () => configureModel() });
     return actions;
   }
   const documentHeading = () => mode() === "阅读" && !reviewingReader() && note()?.kind === "file" && !singlePage();
@@ -2801,6 +2803,9 @@ function App() {
             name={"待恢复 " + recovery().length} onPress={listRecovery} />
         </If>
         <View style={{ ...rail, gap: 3, paddingLeft: width() > 600 ? 9 : 3, borderLeftWidth: 1, borderColor: tokens.hairline }}>
+          <If when={!leftOn()}>
+            <Tool icon="settings" name="工作空间设置" selected={mode() === "工作空间设置"} onPress={() => configureModel()} />
+          </If>
           <If when={!practicing() && !paired()}>
             <PanelSwitch side="left" on={leftOn()} toggle={toggleSources}
               disabled={!!writing() || (busy() && !!(guide() || agent()))} />
@@ -2810,7 +2815,6 @@ function App() {
               disabled={!!writing() || (busy() && !!(guide() || agent()))} />
           </If>
           <If when={width() >= 940}><AppearanceSwitch preference={appearance} /></If>
-          <Tool icon="settings" name="工作空间设置" onPress={() => configureModel()} />
         </View>
       </View>
       <If when={!!connection()}>
@@ -2846,7 +2850,8 @@ function App() {
               scope={scope()} archive={archived()} chosen={chosen()} query={filter()}
               current={mode() === "阅读" ? note()?.id : undefined} setQuery={(q) => filter.set(q)}
               setChosen={(ids) => chosen.set(ids)} open={entry} add={createSource} write={writeHere}
-              toggleArchive={toggleArchive} hide={() => showL.set(false)} />
+              toggleArchive={toggleArchive} hide={() => showL.set(false)}
+              settingsOpen={mode() === "工作空间设置"} settings={() => configureModel()} />
           </If>
         </ResizablePanel>
         <ResizablePanel visible={paired() && !guideSolo() && (activeGuide() ? paperGuide() : !narrow())}
