@@ -2,6 +2,7 @@ import { Scroll, Text, View, signal, type ScrollRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Tool, toolFocus } from "./ReaderControls";
 import { Icon } from "./Art";
+import { documentName, filenameStyle } from "./LibraryControls";
 import { DraftReview, SingleChoice, SubmitAnswer } from "./StudyReview";
 import { GuideVisuals } from "./GuideVisuals";
 import { ReadingText } from "./IndexedReader";
@@ -203,8 +204,7 @@ export function GuidePanel(p: {
             <If when={!!guide()}>
               <Text style={{ ...small(), color: t.lavenderText }}>{guide()?.local ? "本地摘录" : "AI 生成"}</Text>
             </If>
-            <Icon name="book-open" color={t.mistBlueText} size={15} />
-            <Text style={{ ...small(), flex: 1, numberOfLines: 1, color: t.mistBlueText, fontWeight: 550 }}>{doc.title}</Text>
+            <Text style={{ ...small(), ...filenameStyle, flex: 1, color: t.mistBlueText, fontWeight: 550 }}>{documentName(doc)}</Text>
             <Text style={{ ...small(), ...tabularNums }}>{label + "  ·  版本 " + doc.rev}</Text>
           </View>
           <If when={sending()}>

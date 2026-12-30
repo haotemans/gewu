@@ -55,6 +55,14 @@ impl AiConfigStatus {
     pub fn is_image(&self) -> bool {
         self.provider == Vendor::Images
     }
+
+    /// The configured model can still be used manually after clearing the menu.
+    pub fn in_chat_menu(&self) -> bool {
+        !self.is_image()
+            && !self.model.is_empty()
+            && read_settings(&config_dir(), Some(self.provider))
+                .is_some_and(|profile| profile.checked_models.contains(&self.model))
+    }
 }
 
 #[derive(Clone, Deserialize)]

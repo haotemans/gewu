@@ -21,7 +21,7 @@ import { pdfView, PdfMode, PdfFontSize } from "./PdfText";
 import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { createVisualLab, StudioVisualLab, VisualDialog, defaultVisualExperiments } from "./StudioVisuals";
 import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePanelGroup, ResizablePanel } from "nsh/base";
-import { ActivityRow, documentName, filenameStyle, StudioTabs, StudioTool } from "./LibraryControls";
+import { ActivityRow, documentName, DocumentRow, filenameStyle, StudioTabs, StudioTool } from "./LibraryControls";
 import { Meter, Tool, hint, rail, toolFocus } from "./ReaderControls";
 import { ReaderAgent } from "./ReaderAgent";
 import { passages as agentPassages, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
@@ -2667,16 +2667,18 @@ function App() {
       "alt+r": () => { if (width() >= 760 && !activeGuide() && !paired()) focused.set(!focused()); },
     }, { when: "notEditing", repeat: false });
   });
-  function applyModel(status: AiConfig) {
+  function applyModel(status: AiConfig, switched = false) {
     if (status.provider === "images") return;
-    config.set({ ...config(), model: status.model.trim() || null });
+    const profile = status.profiles?.find((v) => v.provider === status.provider);
+    config.set({ ...config(), model: status.model.trim() || null,
+      model_in_menu: switched || !!profile?.checked_models?.includes(status.model) });
     cancelPreview();
   }
   async function switchModel(choice: ModelSelection) {
     if (busy() || aiSaving()) throw new Error("正在处理其他操作，请稍后重试。");
     busy.set(true);
     try {
-      applyModel(await api.aiConfig.switchModel(choice));
+      applyModel(await api.aiConfig.switchModel(choice), true);
     } finally {
       busy.set(false);
     }
@@ -2685,7 +2687,7 @@ function App() {
     return (
       <WorkspaceComposer side={p.side} value={question()} setValue={(value) => question.set(value)} busy={busy()}
         selected={selected()} send={(value) => send(value)} switchModel={switchModel}
-        model={cloud() || config().ai_config ? config().model : null}
+        model={cloud() || config().ai_config ? config().model : null} modelInMenu={config().model_in_menu}
         inBook={!!scope()} add={createSource} sources={showSources}
         remove={(id) => chosen.set(chosen().filter((item) => item !== id))}
         configure={config().ai_config ? () => configureModel() : undefined}
@@ -2882,7 +2884,7 @@ function App() {
             <View style={ui.pane}>
               <View style={ui.panelHeader}>
                 <Icon name="book-open" color={tokens.mistBlueText} size={21} />
-                <Text style={{ ...title(), flex: 1 }}>{pinned()?.title}</Text>
+                <Text style={{ ...title(), ...filenameStyle, flex: 1 }} tooltip={hint(documentName(pinned()))}>{documentName(pinned())}</Text>
                 <PdfZoomControls />
                 <If when={!reviewingReader()}>
                   <Button icon="x" label="结束分屏" action={unpin} />
@@ -3225,7 +3227,7 @@ function App() {
                         <Text style={title()}>选择一份资料开始阅读</Text>
                         <Text style={small()}>伴读只使用当前部分或你划选的文字。</Text>
                         <Each of={selected()} key={(d) => d.id}>
-                          {(d) => <Button icon="book-open" label={d().title} action={() => chooseGuide(d())} />}
+                          {(d) => <DocumentRow doc={d()} open={() => chooseGuide(d())} />}
                         </Each>
                       </If>
                       <If when={mode() === "对话历史"}>
@@ -3261,7 +3263,7 @@ function App() {
                       <If when={mode() === "切换笔记本"}>
                         <Button icon="library" label="全部笔记本" action={() => change()} />
                         <Each of={books()} key={(d) => d.id}>
-                          {(d) => <Button icon="book-open" label={d().title} action={() => change(d())} />}
+                          {(d) => <DocumentRow doc={d()} open={() => change(d())} />}
                         </Each>
                         <Button icon="plus" primary label="新建笔记本" action={() => form("新建笔记本")} />
                       </If>
@@ -3641,7 +3643,7 @@ function App() {
                           of={docs().filter((d) => d.kind === "note" && d.book === note()?.book)}
                           key={(d) => d.id}
                         >
-                          {(d) => <Button icon="plus" label={d().title} action={() => insertCitation(d())} />}
+                          {(d) => <DocumentRow doc={d()} open={() => insertCitation(d())} />}
                         </Each>
                       </If>
                     </If>
@@ -3651,7 +3653,7 @@ function App() {
                         of={docs().filter((d) => d.kind === "note" && d.book === note()?.book)}
                         key={(d) => d.id}
                       >
-                        {(d) => <Button icon="columns-2" label={d().title} action={() => pair(d())} />}
+                        {(d) => <DocumentRow doc={d()} open={() => pair(d())} />}
                       </Each>
                     </If>
                     <Text style={title()}>{singlePage() ? "引用此文的笔记" : "原文定位"}</Text>

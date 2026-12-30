@@ -256,7 +256,8 @@ def verify_catalog(binary, root, server):
 
     with workbench(binary, db, env) as session:
         h = credentials(session)
-        assert expect("status", {}, CLIENT)["model"] == "second"
+        status = expect("status", {}, CLIENT)
+        assert status["model"] == "second" and status["model_in_menu"]
         menu = expect("ai-config", dict(op="choices"), h)
         assert menu["model"] == "second" and menu["profiles"][0]["checked_models"] == ["first", "second"]
         expect("ai-config", dict(switch, model="unselected"), h, 409)
@@ -290,6 +291,7 @@ def verify_catalog(binary, root, server):
         expect("ai-config", dict(large, op="switch", model="4095"), h, 409)
         expect("ai-config", dict(large, op="save", checked_models=[]), h)
         assert [v["provider"] for v in expect("ai-config", dict(op="choices"), h)["profiles"]] == ["deepseek"]
+        assert not expect("status", {}, CLIENT)["model_in_menu"]
         assert len(server.calls) == 1
 
 

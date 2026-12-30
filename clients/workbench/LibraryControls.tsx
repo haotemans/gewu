@@ -13,6 +13,17 @@ export function documentName(doc?: Doc) {
 
 export const filenameStyle = { minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis-middle" } as const;
 
+export function DocumentRow(p: { doc: Doc; open: () => void; disabled?: boolean; detail?: string }) {
+  return (
+    <Button accessibilityLabel={p.doc.title} disabled={p.disabled} onPress={p.open}
+      tooltip={hint(documentName(p.doc) + (p.detail ? "\n" + p.detail : ""))}
+      style={{ ...rail, minHeight: 36, paddingHorizontal: 9, borderRadius: 7 }}
+      focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }} activeStyle={{ opacity: 0.7 }}>
+      <Text style={{ ...ui.text, ...filenameStyle, flex: 1, fontSize: 13.5 }}>{documentName(p.doc)}</Text>
+    </Button>
+  );
+}
+
 const formats = { docx: "Word", pptx: "PowerPoint", xlsx: "Excel", pdf: "PDF", md: "Markdown" } as const;
 
 // Keep full format names searchable without displaying a second label.

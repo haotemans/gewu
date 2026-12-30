@@ -18,7 +18,8 @@ async function launch(imagesReady = true, profiles: ModelProfile[] = [
   const app = await open("./App.tsx", {
     width: 1360, height: 880, clock: {},
     network: {
-      ["POST " + endpoint + "status"]: { body: { session: "ui", demo: false, model: "tutor", ai_config: true } },
+      ["POST " + endpoint + "status"]: { body: { session: "ui", demo: false, model: "tutor", ai_config: true,
+        model_in_menu: !!profiles.find((v) => v.provider === "openai")?.checked_models?.includes("tutor") } },
       ["POST " + endpoint + "changes"]: { open: true },
       ["POST " + endpoint + "checkpoint"]: { body: [] },
       ["POST " + endpoint + "layout"]: { body: { book: book.id, generation: 0, layout: null } },
@@ -215,6 +216,8 @@ test("legacy lists stay out of the menu until explicitly curated and can be clea
   const { app, checks, saved } = await launch(true, [
     { provider: "openai", model: "tutor", catalog: { models: ["tutor", "legacy", "hidden"], truncated: false } },
   ]);
+  await app.waitFor("对话模型");
+  expect(app.texts().includes("tutor")).toBe(false);
   await app.press("label:切换对话模型");
   await app.waitFor("在模型设置里勾选并保存常用模型。");
   expect(app.count("label:切换至 OpenAI / 兼容 · tutor")).toBe(0);
@@ -234,6 +237,8 @@ test("legacy lists stay out of the menu until explicitly curated and can be clea
   await app.waitFor("模型配置已保存，立即生效");
   expect(JSON.parse(saved[1]).checked_models).toEqual([]);
   await app.press("label:关闭工作空间设置");
+  await app.waitFor("对话模型");
+  expect(app.texts().includes("legacy")).toBe(false);
   await app.press("label:切换对话模型");
   await app.waitFor("在模型设置里勾选并保存常用模型。");
   expect(checks).toHaveLength(0);
@@ -445,6 +450,7 @@ test("the eight primary profiles fit the panel and images leave the chat model i
   }
   expect(app.count("商汤日日新")).toBe(0);
   await app.press("Responses");
+  await app.press("label:添加到对话模型菜单");
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
   expect(JSON.parse(saved[0]).protocol).toBe("responses");
@@ -462,7 +468,9 @@ test("the eight primary profiles fit the panel and images leave the chat model i
 });
 
 test("first image setup returns to the edited explanation without sending the prompt", async () => {
-  const { app, diagrams, saved } = await launch(false);
+  const { app, diagrams, saved } = await launch(false, [
+    { provider: "openai", model: "tutor", protocol: "chat", checked_models: ["tutor"] },
+  ]);
   await app.press("label:添加资料与工具");
   await app.press("生成讲解图");
   await app.waitFor("配置讲解图模型");

@@ -96,17 +96,7 @@
       "page-surround": "#F2F5FA",
       "sheet-heading": "#EDF2FC",
       "chart-rule": "#CBD5E1",
-      "chart-label": "#334155",
-      "word-text": "#295CAD",
-      "word-tile": "#E6EEFF",
-      "slide-text": "#AE4825",
-      "slide-tile": "#FFECE6",
-      "sheet-text": "#167456",
-      "sheet-tile": "#DCF5EB",
-      "pdf-text": "#B63941",
-      "pdf-tile": "#FFE8EB",
-      "note-text": "#6262AC",
-      "note-tile": "#EFEEFD"
+      "chart-label": "#334155"
     },
     "dark": {
       "background": "#10151D",
@@ -171,17 +161,7 @@
       "page-surround": "#0F1620",
       "sheet-heading": "#253653",
       "chart-rule": "#495973",
-      "chart-label": "#C8D7EC",
-      "word-text": "#AAC8FF",
-      "word-tile": "#263E65",
-      "slide-text": "#FFB69D",
-      "slide-tile": "#4D302A",
-      "sheet-text": "#80E3C2",
-      "sheet-tile": "#1B433B",
-      "pdf-text": "#FFABB6",
-      "pdf-tile": "#512D37",
-      "note-text": "#C4C1FF",
-      "note-tile": "#343057"
+      "chart-label": "#C8D7EC"
     }
   }
 }

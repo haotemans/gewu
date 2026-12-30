@@ -68,7 +68,8 @@ export function ModelSwitcher(p: {
           borderRadius: 8, opacity: p.busy ? 0.55 : 1, backgroundColor: open() ? t.track : "transparent" }}
         hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}>
         <Icon name="sparkles" size={15} color={t.lavenderText} />
-        <Text style={{ ...ui.caption, color: t.ink, fontSize: 13, fontWeight: 550, flexShrink: 1, numberOfLines: 1 }}>{p.model}</Text>
+        <Text style={{ ...ui.caption, color: t.ink, fontSize: 13, fontWeight: 550, flexShrink: 1, numberOfLines: 1,
+          textOverflow: "ellipsis-middle" }}>{p.model}</Text>
         <Icon name={open() ? "chevron-up" : "chevron-down"} size={13} color={t.secondary} />
       </View>}>
       <If when={options().length > perPage}>

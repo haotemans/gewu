@@ -94,18 +94,21 @@ struct App {
 }
 
 impl App {
-    fn active_model(&self) -> Option<String> {
+    fn active_model(&self) -> (Option<String>, bool) {
         #[cfg(feature = "ai")]
         {
-            self.ai_status
-                .read()
-                .ok()
-                .map(|s| s.model.trim().to_owned())
-                .filter(|s| !s.is_empty())
+            let Ok(status) = self.ai_status.read() else {
+                return (None, false);
+            };
+            let model = status.model.trim();
+            (
+                (!model.is_empty()).then(|| model.to_owned()),
+                status.in_chat_menu(),
+            )
         }
         #[cfg(not(feature = "ai"))]
         {
-            None
+            (None, false)
         }
     }
 }
@@ -133,9 +136,11 @@ fn authorize(app: &App, h: &HeaderMap) -> std::result::Result<(), StatusCode> {
 
 fn local(app: App, op: &str, body: Bytes) -> Result<Value> {
     if op == "status" {
+        let (model, model_in_menu) = app.active_model();
         return Ok(json!({
             "demo": app.demo,
-            "model": app.active_model(),
+            "model": model,
+            "model_in_menu": model_in_menu,
             "session": app.feed.session,
             "research_publication": app.research_publication,
             "learning_adjustment": true,

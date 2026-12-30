@@ -56,7 +56,7 @@ export type OutboundPreview = {
   };
 };
 export type Config = {
-  model: string | null; demo: boolean; session: string;
+  model: string | null; model_in_menu?: boolean; demo: boolean; session: string;
   research_publication?: boolean; learning_adjustment?: boolean; ai_config?: boolean;
 };
 export type Provider = "openai" | "claude" | "gemini" | "grok" | "deepseek" | "qwen" | "kimi" | "glm" | "sensenova" | "images";

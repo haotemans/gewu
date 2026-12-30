@@ -9,7 +9,7 @@ import { tokens as t, ui } from "./theme";
 
 // Both layouts edit the same draft. Only the active pane mounts an editor.
 export function WorkspaceComposer(p: {
-  side?: boolean; model?: string | null; value: string; setValue: (v: string) => void;
+  side?: boolean; model?: string | null; modelInMenu?: boolean; value: string; setValue: (v: string) => void;
   busy: boolean; selected: Doc[]; send: (q: string) => void;
   guide?: () => void; agent?: () => void; sources: () => void; remove: (id: string) => void;
   add: () => void; inBook: boolean; configure?: () => void; diagram?: () => void;
@@ -102,7 +102,7 @@ export function WorkspaceComposer(p: {
             <If when={!!p.configure}><Icon name="settings" size={13} color={t.secondary} /></If>
           </Button>
         }>
-          <ModelSwitcher model={p.model!} busy={p.busy} inBook={p.inBook} select={p.switchModel}
+          <ModelSwitcher model={p.modelInMenu === false ? "对话模型" : p.model!} busy={p.busy} inBook={p.inBook} select={p.switchModel}
             configure={p.configure!} maxWidth={Math.max(75, width() - (showTools() ? 308 : 105))} />
         </If>
         <View style={{ flex: 1, minWidth: 0 }} />

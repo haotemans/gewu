@@ -3,6 +3,7 @@ import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTri
 import { CheckMark, Tool, toolFocus } from "./ReaderControls";
 import type { AgentReference } from "./agentBoard";
 import { Icon } from "./Art";
+import { documentName, DocumentRow } from "./LibraryControls";
 import { NoteRevisions, incompleteRevision } from "./NoteRevisions";
 import { taskCountNotice } from "./StudyInfo";
 import { TaskRevisions, incompleteTask } from "./TaskRevisions";
@@ -212,7 +213,7 @@ export function ReadingNotes(p: {
   let editor: InputRef | undefined, selection: { start: number; end: number } | undefined;
   let composing = false;
   const candidates = () => p.notes.filter((d) => d.kind === "note" && (pack ? !protectedNotes.has(d.id) : d.id !== doc.id) && d.book === doc.book);
-  const targets = () => candidates().filter((d) => d.title.toLowerCase().includes(filter().trim().toLowerCase()));
+  const targets = () => candidates().filter((d) => documentName(d).toLowerCase().includes(filter().trim().toLowerCase()));
   const stale = () => !!target() && !candidates().some((d) => d.id === target()?.id && d.rev === target()?.rev);
   const canWrite = () => chosen().length <= 4 && !revisions().some(incompleteRevision) &&
     !taskRevisions().some(incompleteTask) && !!(pack || memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
@@ -330,12 +331,8 @@ export function ReadingNotes(p: {
                   <View style={{ gap: 4 }}>
                     <Each of={targets().slice(0, 60)} key={(d) => d.id}>
                       {(d) => (
-                        <BaseButton focusVisibleStyle={toolFocus()} disabled={p.busy} style={{ ...row, padding: 9, borderRadius: 8 }}
-                          hoverStyle={{ backgroundColor: t.mistBlueSoft }}
-                          onPress={() => { target.set(d()); choosing.set(false); }}>
-                          <Text style={{ ...small(), flex: 1, numberOfLines: 1, color: t.ink }}>{d().title}</Text>
-                          <Text style={small()}>{"版本 " + d().rev + " · " + d().id.slice(0, 6)}</Text>
-                        </BaseButton>
+                        <DocumentRow doc={d()} disabled={p.busy} detail={"版本 " + d().rev + " · " + d().id.slice(0, 6)}
+                          open={() => { target.set(d()); choosing.set(false); }} />
                       )}
                     </Each>
                   </View>
@@ -347,7 +344,7 @@ export function ReadingNotes(p: {
                 style={{ ...field(), minHeight: 42, fontSize: 16, fontWeight: 600 }} focusStyle={toolFocus()} value={name()} readonly={p.busy} placeholder="笔记标题"
                 onChange={(e) => name.set(e.value)} onCompositionChange={(e) => { composing = e.composing; }} />
             }>
-              <Text style={{ ...heading(), color: t.mistBlueText }}>{target()?.title + " · 版本 " + target()?.rev}</Text>
+              <Text style={{ ...heading(), color: t.mistBlueText }}>{documentName(target())}</Text>
             </If>
             <If when={!!pack}>
               <View style={{gap:7,padding:13,borderRadius:12,backgroundColor:t.mistBlueSoft}}>
