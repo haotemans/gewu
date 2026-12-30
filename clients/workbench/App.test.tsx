@@ -125,7 +125,7 @@ test("restore a local checkpoint to a new note without editing the source", asyn
   await app.press("恢复为副本");
   await app.waitFor("阅读");
   expect(action).toBe("publish,old,7,true,a");
-  expect(app.texts()).toContain("求导（恢复副本）");
+  expect(app.texts()).toContain("求导（恢复副本）.md");
 });
 
 test("pair a PDF and a note, then close only the PDF", async () => {
@@ -175,7 +175,7 @@ test("pair a PDF and a note, then close only the PDF", async () => {
   await app.waitFor("结束分屏");
   await app.press("结束分屏");
   await app.waitFor("引用 0");
-  expect(app.texts()).toContain("推导笔记");
+  expect(app.texts()).toContain("推导笔记.md");
 });
 
 test("practice replaces the dashboard and stays accessible with the sidebars hidden", async () => {
@@ -301,7 +301,7 @@ test("reload a saved split and don't overwrite a newer layout from another windo
   const app = await launch();
   await app.waitFor("结束分屏");
   await app.waitFor("2 / 3");
-  expect(app.texts()).toContain("已存笔记");
+  expect(app.texts()).toContain("已存笔记.md");
   expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
 
@@ -325,7 +325,7 @@ test("a saved PDF that cannot render leaves the note open without changing the p
   const { launch, requests, pages } = savedReaderFixture(true);
   const app = await launch();
   await app.waitFor("未能恢复 PDF，已打开笔记。");
-  expect(app.texts()).toContain("已存笔记");
+  expect(app.texts()).toContain("已存笔记.md");
   expect(app.texts().includes("结束分屏")).toBe(false);
   expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
   expect(requests).toEqual([{ op: "get", window: "main" }]);
@@ -775,7 +775,7 @@ test("restore saved tabs and keep the PDF page and dirty draft when switching", 
   await app.waitFor("label:切换：已存笔记");
   await app.waitFor("2 / 3");
   await app.press("label:切换：另一篇笔记");
-  await app.waitFor("另一篇笔记");
+  await app.waitFor("另一篇笔记.md");
   await app.waitFor("阅读位置已在另一窗口改变。重新打开笔记本后可继续记录。");
   expect(app.texts()).toContain("2 / 3");
   expect(pages).toEqual([{ id: "f", index: 1, restore: { book: "a", rev: 2 } }]);
@@ -787,6 +787,6 @@ test("restore saved tabs and keep the PDF page and dirty draft when switching", 
   await app.press("label:切换：已存笔记");
   await app.waitFor("请先保存或放弃编辑");
   expect(app.value("id:note-editor")).toBe("已保存正文保留草稿");
-  expect(app.texts()).toContain("另一篇笔记");
+  expect(app.texts()).toContain("另一篇笔记.md");
   expect(requests.length).toBe(2);
 });
