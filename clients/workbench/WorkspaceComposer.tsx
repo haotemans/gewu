@@ -1,62 +1,115 @@
 import { signal, Text, View } from "nsh";
-import { Button, Input, Toolbar } from "nsh/base";
+import { Button, Input, Popover } from "nsh/base";
 import { Icon } from "./Art";
+import { FileBadge } from "./LibraryControls";
 import { hint, rail, Tool, toolFocus } from "./ReaderControls";
-import { tabularNums, tokens as t, ui } from "./theme";
+import type { Doc } from "./sdk";
+import { tokens as t, ui } from "./theme";
 
-// The central composer and the one in the inspector share a draft. The
-// visible action says whether Enter searches locally or prepares a preview.
+// Both layouts edit the same draft. Only the active pane mounts an editor.
 export function WorkspaceComposer(p: {
   side?: boolean; model?: string | null; value: string; setValue: (v: string) => void;
-  busy: boolean; count: number; send: (q: string) => void;
-  guide?: () => void; agent?: () => void; sources?: () => void;
+  busy: boolean; selected: Doc[]; send: (q: string) => void;
+  guide?: () => void; agent?: () => void; sources: () => void; remove: (id: string) => void;
+  add: () => void; inBook: boolean; configure?: () => void; diagram?: () => void;
 }) {
-  const width = signal(p.side ? 285 : 680);
-  const focused = signal(false);
-  const enabled = () => !p.busy && !!p.count && !!p.value.trim();
+  const width = signal(p.side ? 300 : 620), height = signal(24);
+  const focused = signal(false), menu = signal(false), composing = signal(false);
+  const enabled = () => !p.busy && !composing() && !!p.selected.length && !!p.value.trim();
   const label = () => p.model ? "预览提问" : "本地检索";
-  const placeholder = () => !p.count ? "先勾选要使用的资料" : p.model ?
-    p.side ? "结合本笔记本资料提问…" : "基于已选资料提问…" :
-    p.side ? "搜索已选内容…" : "输入关键词，搜索已选内容…";
+  const placeholder = () => !p.selected.length ? (p.inBook ? "添加资料，或勾选左栏内容…" : "选择笔记本，搜索资料…")
+    : p.model ? "想了解什么？" : "搜索已选内容…";
+  const maxChips = () => width() > 490 ? 3 : width() > 310 ? 2 : 1;
+  const chipWidth = () => Math.floor((width() - 24 - (p.selected.length > maxChips() ? 50 : 0)) / maxChips()) - 5;
   function send(q: string) {
-    if (!p.busy && p.count && q.trim()) p.send(q);
+    if (!p.busy && !composing() && p.selected.length && q.trim()) p.send(q.trim());
+  }
+  function run(action?: () => void) {
+    menu.set(false);
+    action?.();
   }
   return (
-    <View style={{ marginHorizontal: p.side ? 0 : 16, marginBottom: p.side ? 0 : 15,
-      borderRadius: 12, backgroundColor: t.paper, borderWidth: 1, padding: 9, gap: 6,
-      borderColor: focused() ? t.mistBlueText : t.hairline, boxShadow: focused() ? t.focusHalo : t.lift }}
+    <View testID={p.side ? "side-composer" : "workspace-composer"}
+      style={{ flexShrink: 0, marginHorizontal: p.side ? 10 : 16, marginBottom: p.side ? 11 : 15,
+        borderRadius: 20, borderCurve: "continuous", backgroundColor: t.paper, borderWidth: 1,
+        paddingHorizontal: 9, paddingTop: 11, paddingBottom: 8, gap: 9,
+        borderColor: focused() ? t.mistBlueBorder : t.hairline, boxShadow: t.pageShadow }}
       onLayout={(e) => width.set(e.bounds.size.width)}>
+      <If when={p.selected.length > 0}>
+        <View style={{ ...rail, gap: 5, paddingHorizontal: 2 }}>
+          <Each of={p.selected.slice(0, maxChips())} key={(d) => d.id}>
+            {(doc) => (
+              <View style={{ ...rail, maxWidth: chipWidth(), minWidth: 0, flexShrink: 1, padding: 4,
+                gap: 2, borderRadius: 10, backgroundColor: t.paperSubtle }}>
+                <Button onPress={p.sources} accessibilityLabel={"查看资料 · " + doc().title}
+                  style={{ ...rail, minWidth: 0, flexShrink: 1, gap: 6, borderRadius: 6 }}
+                  tooltip={hint(doc().title)} focusVisibleStyle={toolFocus()}>
+                  <FileBadge doc={doc()} small />
+                  <Text style={{ ...ui.caption, color: t.ink, numberOfLines: 1, flexShrink: 1 }}>{doc().title}</Text>
+                </Button>
+                <Button onPress={() => p.remove(doc().id)} accessibilityLabel={"取消选用 " + doc().title}
+                  tooltip={hint("从本次提问移除")} disabled={p.busy}
+                  style={{ width: 21, height: 23, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
+                  hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}>
+                  <Icon name="x" size={13} color={t.secondary} />
+                </Button>
+              </View>
+            )}
+          </Each>
+          <If when={p.selected.length > maxChips()}>
+            <Tool compact label={"+" + (p.selected.length - maxChips())} name="查看已选资料"
+              tip={"已选 " + p.selected.length + " 项"} onPress={p.sources} />
+          </If>
+        </View>
+      </If>
       <Input testID={p.side ? "side-question" : "workspace-question"} accessibilityLabel={p.side ? "侧栏问题" : "问题或关键词"}
-        style={{ fontSize: p.side ? 13.5 : 15, minHeight: 33, color: t.ink, paddingHorizontal: 5 }}
-        placeholder={placeholder()} value={p.value}
+        multiline submitBehavior="submit" readonly={p.busy}
+        style={{ fontSize: p.side ? 14 : 15, lineHeight: 22, height: Math.min(132,Math.max(30,height()+4)),
+          color: t.ink, paddingHorizontal: 5, paddingVertical: 2 }}
+        placeholder={placeholder()} value={p.value} onContentSizeChange={(e) => height.set(Math.ceil(e.size.height))}
+        onCompositionChange={(e) => composing.set(e.composing)}
         onChange={(e) => p.setValue(e.value)} onSubmit={(e) => send(e.text)}
         onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} />
-      <View style={{ ...rail, flexWrap: "wrap", gap: 6 }}>
-        <If when={!!p.sources} else={
-          <Text style={{ ...ui.caption, ...tabularNums, paddingLeft: 4 }}>{"已选 " + p.count + " 项"}</Text>
-        }>
-          <Button accessibilityLabel="查看已选资料" onPress={() => p.sources?.()} tooltip={hint("在左栏调整选中的资料")}
-            style={{ ...rail, minHeight: 30, borderRadius: 6, paddingHorizontal: 5 }}
-            hoverStyle={{ backgroundColor: t.hover }} activeStyle={{ opacity: 0.72 }} focusVisibleStyle={toolFocus()}>
-            <Icon name="layers" size={14} color={t.mistBlueText} />
-            <Text style={{ ...ui.caption, color: t.mistBlueText, fontWeight: 600, ...tabularNums }}>
-              {"已选 " + p.count + " 项"}
-            </Text>
-          </Button>
-        </If>
-        <If when={!!p.model && !p.side && width() > 545}>
-          <Text style={{ ...ui.caption, numberOfLines: 1, maxWidth: Math.min(220,width()-425) }}>{p.model}</Text>
-        </If>
+      <View style={{ ...rail, gap: 3 }}>
+        <Popover open={menu()} onOpenChange={(e) => menu.set(e.open)} placement="top" align="start" margin={8} offset={8}
+          popupStyle={{ width: 194, padding: 6, gap: 3, backgroundColor: t.paper, borderWidth: 1,
+            borderColor: t.hairline, borderRadius: 13, boxShadow: t.raised }}
+          trigger={<View accessibilityLabel="添加资料与工具" tooltip={hint("添加资料与工具")}
+            style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 16 }}
+            hoverStyle={{ backgroundColor: t.hover }} focusVisibleStyle={toolFocus()}>
+            <Icon name="plus" size={21} color={t.ink} />
+          </View>}>
+          <Tool icon={p.inBook ? "folder-open" : "plus"} label={p.inBook ? "导入资料" : "新建笔记本"}
+            disabled={p.busy} onPress={() => run(p.add)} />
+          <Tool icon="layers" label={p.inBook ? "选择资料" : "选择笔记本"} onPress={() => run(p.sources)} />
+          <If when={!!p.diagram}>
+            <Tool icon="image" label="生成讲解图" disabled={p.busy} onPress={() => run(p.diagram)} />
+          </If>
+          <If when={!!p.guide}><Tool icon="sparkles" label="交互伴读" onPress={() => run(p.guide)} /></If>
+          <If when={!!p.agent}><Tool icon="network" label="Agent" onPress={() => run(p.agent)} /></If>
+        </Popover>
+        <Button accessibilityLabel={p.configure ? "配置对话模型" : label()} disabled={!p.configure || p.busy}
+          tooltip={hint(p.model ? p.model + " · 发送前核对选文" : p.inBook ? "本地检索 · 点击配置模型" : "在笔记本内可使用模型问答")}
+          onPress={() => p.configure?.()} focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}
+          style={{ ...rail, minWidth: 0, flexShrink: 1, paddingHorizontal: 6, height: 32, borderRadius: 8 }}>
+          <Icon name={p.model ? "sparkles" : "search"} size={15} color={p.model ? t.lavenderText : t.secondary} />
+          <Text style={{ ...ui.caption, color: t.ink, fontWeight: 550, fontSize: 13, flexShrink: 1, numberOfLines: 1 }}>
+            {p.model || "本地检索"}
+          </Text>
+          <If when={!!p.configure}><Icon name="settings" size={13} color={t.secondary} /></If>
+        </Button>
         <View style={{ flex: 1, minWidth: 0 }} />
-        <If when={!p.side && !!p.agent && !!p.guide}>
-          <Toolbar style={rail} accessibilityLabel="用已选资料学习">
-            <Tool icon="sparkles" label={width() > 365 ? "交互伴读" : undefined} name="交互伴读" onPress={() => p.guide?.()} />
-            <Tool icon="network" label={width() > 320 ? "Agent" : undefined} name="用已选资料启动 Agent"
-              kind="subtle" onPress={() => p.agent?.()} />
-          </Toolbar>
+        <If when={!p.side && width() > 520 && !!p.guide && !!p.agent}>
+          <Tool icon="sparkles" label="交互伴读" onPress={() => p.guide?.()} />
+          <Tool icon="network" label="Agent" name="用已选资料启动 Agent" onPress={() => p.agent?.()} />
         </If>
-        <Tool name={label()} icon={p.model ? "arrow-up" : "search"} label={width() > 430 || p.side ? label() : undefined}
-          compact kind="brand" disabled={!enabled()} onPress={() => send(p.value)} />
+        <Button testID="composer-send" accessibilityLabel={label()} disabled={!enabled()}
+          tooltip={hint(label() + " · Enter 提交，Shift+Enter 换行")} onPress={() => send(p.value)}
+          style={{ width: 33, height: 33, borderRadius: 17, alignItems: "center", justifyContent: "center",
+            backgroundColor: enabled() ? t.mistBlueText : t.track }}
+          focusVisibleStyle={toolFocus()} hoverStyle={{ opacity: 0.86 }} activeStyle={{ opacity: 0.7 }}>
+          <Icon name="arrow-up" size={20} color={enabled() ? t.paper : t.tertiary} />
+        </Button>
       </View>
     </View>
   );

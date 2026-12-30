@@ -47,6 +47,31 @@ async function launch(options: { single?: boolean; appearance?: string } = {}) {
   return { app, sent, lookups, writes };
 }
 
+test("one multiline composer follows the active pane and leaves its draft and selection intact", async () => {
+  const { app, sent } = await launch();
+  await app.type("id:workspace-question", "第一行");
+  await app.press("label:侧栏对话");
+  await app.waitFor("id:side-question");
+  expect(app.count("id:workspace-question")).toBe(0);
+  expect(app.value("id:side-question")).toBe("第一行");
+  await app.type("id:side-question", "\n第二行");
+  await app.press("label:取消选用 第 12 章");
+  expect(app.count("label:取消选用 第 12 章")).toBe(0);
+  for (const w of [1250, 980, 780]) {
+    if (w === 780) await app.press("label:切换左栏");
+    await app.setViewport(w,760);
+    const editor = app.layout("id:side-composer")!;
+    const send = app.layout("id:composer-send")!;
+    expect(editor.y + editor.height).toBeGreaterThan(725);
+    expect(send.x + send.width).toBeLessThanOrEqual(w);
+    expect(send.clipped).toBe(false);
+  }
+  await app.press("label:侧栏 Studio");
+  await app.waitFor("id:workspace-question");
+  expect(app.value("id:workspace-question")).toBe("第一行\n第二行");
+  expect(sent).toHaveLength(0);
+});
+
 test("display order is numeric, stable and separate from the selected source snapshot", () => {
   const first = docs[0];
   const list = [...docs, {...docs[1],id:"repeat"}];

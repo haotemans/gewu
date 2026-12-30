@@ -78,6 +78,7 @@ import { Logo, Icon } from "./Art";
 import { WorkspaceSearch, ProgressMenu, PanelSwitch, type WorkspaceAction } from "./WorkspaceChrome";
 import { appearancePreference, AppearanceSettings, AppearanceSwitch } from "./Appearance";
 import { WorkspaceComposer } from "./WorkspaceComposer";
+import { ChatTranscript, type ChatTurn, type Review } from "./ChatTranscript";
 import { ChoiceList, DraftReview, referenceAnswer, SubmitAnswer } from "./StudyReview";
 import { orderByTitle, SourceNavigator } from "./SourceNavigator";
 import { LibraryHome, ThreadRow } from "./LibraryHome";
@@ -238,9 +239,9 @@ function App() {
     body = signal(""),
     dirty = signal(false);
   const question = signal(""),
-    response = signal(""),
-    hits = signal<Doc[]>([]),
-    prompt = signal(""),
+    turns = signal<ChatTurn[]>([]),
+    preview = signal<Review | undefined>(undefined),
+    pendingQuestion = signal(""),
     busy = signal(false),
     error = signal("");
   const quiz = signal<Exercise | undefined>(undefined),
@@ -311,7 +312,7 @@ function App() {
     const active = all.find((b) => b.id === id);
     if (mode() !== "阅读" && studio() === "文档引用") studio.set("");
     if (id && !active) {
-      parent.set(undefined);
+      resetConversation();
       studio.set("");
       question.set("");
       if (!dirty()) mode.set("");
@@ -527,7 +528,7 @@ function App() {
         resetDraft();
         if (studio() === "文档引用") studio.set("");
         page.set(undefined);
-        parent.set(undefined);
+        if (conversationMode() || centerChat()) resetConversation();
         mode.set("");
         if (!preserveLayout) rememberReader();
       } finally {
@@ -685,7 +686,7 @@ function App() {
       filter.set("");
       archived.set(false);
       studio.set("");
-      parent.set(undefined);
+      resetConversation();
       question.set("");
       await refresh(true);
       await resumeReader(target.id, false);
@@ -738,7 +739,7 @@ function App() {
       studio.set("");
       filter.set("");
       archived.set(false);
-      parent.set(undefined);
+      resetConversation();
       question.set("");
       note.set(undefined);
       clearReader();
@@ -1589,7 +1590,7 @@ function App() {
         book.set({ id: v.id, book: v.id, rev: 1, kind: "book", title: t });
         mode.set("");
         studio.set("");
-        parent.set(undefined);
+        resetConversation();
         question.set("");
       }
       archived.set(false);
@@ -1617,7 +1618,42 @@ function App() {
       await refresh(true);
     });
   }
-  let preview: { request: string; selection: string; practice: boolean } | undefined;
+  function resetConversation() {
+    parent.set(undefined);
+    turns.set([]);
+    preview.set(undefined);
+    pendingQuestion.set("");
+  }
+  function newConversation() {
+    if (!leave()) return;
+    resetConversation();
+    question.set("");
+    if (sideChat()) {
+      if (conversationMode()) mode.set("");
+    } else form("新建对话");
+  }
+  const conversationMode = () => ["新建对话", "对话", "本地检索", "发送预览"].includes(mode());
+  const sideChat = () => rightOn() && rightTab() === "chat" && !practicing() && !studio() && !archived();
+  const centerChat = () => !sideChat() && !archived() &&
+    (conversationMode() || (!mode() && (!!turns().length || !!preview() || !!pendingQuestion())));
+  const showHome = () => !centerChat() && (!mode() || conversationMode());
+  const paneTitle = () => showHome() ? (book() ? "学习空间" : "工作台") :
+    centerChat() ? preview() ? "发送预览" : turns().at(-1)?.hits ? "本地检索" : "对话" : mode();
+  const canCompose = () => !archived() && !preview();
+  function showConversation(next: string) {
+    // Keep the document open when the inspector owns the conversation.
+    if (!sideChat()) {
+      revealContent();
+      mode.set(next);
+    } else if (conversationMode()) mode.set("");
+  }
+  function appendTurn(turn: ChatTurn) {
+    turns.set([...turns().slice(-11), turn]);
+  }
+  function cancelPreview() {
+    preview.set(undefined);
+    if (mode() === "发送预览") mode.set("新建对话");
+  }
   const selectionKey = () => JSON.stringify([scope(), parent(), selected().map((d) => [d.id, d.rev])]);
   async function showPreview(context: object, q: string, practiceTopic?: string) {
     const selection = selectionKey();
@@ -1635,14 +1671,15 @@ function App() {
         "\n笔记本 " + progress.book : "无历史练习记录",
       note,
     ];
-    preview = { request: v.request, selection, practice: !!topic };
-    prompt.set(instruction);
-    response.set([
-      v.provider + " · " + v.model + "\n" + v.endpoint,
-      "仅限本次发送 · " + new Date(v.expires * 1000).toLocaleTimeString() + " 前有效 · 费用未知",
-      ...detail,
-    ].join("\n\n"));
-    mode.set("发送预览");
+    preview.set({
+      request: v.request, selection, practice: !!topic, question: instruction, model: v.model,
+      text: [
+        v.provider + " · " + v.model + "\n" + v.endpoint,
+        "仅限本次发送 · " + new Date(v.expires * 1000).toLocaleTimeString() + " 前有效 · 费用未知",
+        ...detail,
+      ].join("\n\n"),
+    });
+    showConversation("发送预览");
   }
   function review(d: Draft, approve: boolean, explanation?: string) {
     safe(async () => {
@@ -1665,58 +1702,62 @@ function App() {
     });
   }
   function send(q = question(), localOnly = false) {
-    if (!q.trim() || !leave()) return;
-    revealContent();
+    const text = q.trim();
+    if (!text || !leave() || preview()) return;
     safe(async () => {
       const source = selected();
       if (!source.length) throw Error("请先勾选资料或笔记本");
-      prompt.set(q);
-      if (cloud() && !localOnly) {
-        const sources = [];
-        for (const d of source) {
-          if (d.kind === "file") {
-            const first = (await agentPassages(d)).find((v) => v.text.trim());
-            if (!first) throw Error("请先提取「" + d.title + "」的文字，或通过 Agent 指定其他可读段落。");
-            sources.push({ id: d.id, rev: d.rev, part: first.part });
-          } else sources.push({ id: d.id, rev: d.rev, part: 0 });
+      pendingQuestion.set(text);
+      try {
+        if (cloud() && !localOnly) {
+          const sources = [];
+          for (const d of source) {
+            if (d.kind === "file") {
+              const first = (await agentPassages(d)).find((v) => v.text.trim());
+              if (!first) throw Error("请先提取「" + d.title + "」的文字，或通过 Agent 指定其他可读段落。");
+              sources.push({ id: d.id, rev: d.rev, part: first.part });
+            } else sources.push({ id: d.id, rev: d.rev, part: 0 });
+          }
+          await showPreview({ sources, global: false, parent: parent() }, text);
+        } else {
+          const found = scope()
+            ? (await api.list(scope(), text)).filter((d) => source.some((s) => s.id === d.id))
+            : (await Promise.all(source.map((d) => api.list(d.id, text)))).flat();
+          const hits = found.filter((d) => d.kind === "note" || d.kind === "file");
+          appendTurn({ id: crypto.randomUUID(), question: text, answer: "", hits });
+          showConversation("本地检索");
+          if (!localOnly) question.set("");
         }
-        const context = {
-          sources,
-          global: false,
-          parent: parent(),
-        };
-        await showPreview(context, q);
-      } else {
-        const list = await api.list(scope(), q.trim());
-        const found = scope()
-          ? list.filter((d) => chosen().includes(d.id))
-          : (await Promise.all(source.map((d) => api.list(d.id, q.trim())))).flat();
-        hits.set(found.filter((d) => d.kind === "note" || d.kind === "file"));
-        mode.set("本地检索");
-        if (!localOnly) question.set("");
+      } finally {
+        pendingQuestion.set("");
       }
     });
   }
   function confirm() {
     safe(async () => {
-      if (!preview) throw Error("请重新预览后再确认");
-      const p = preview;
-      preview = undefined;
-      mode.set("新建对话");
+      const p = preview();
+      if (!p) throw Error("请重新预览后再确认");
+      cancelPreview();
       if (selectionKey() !== p.selection) throw Error("资料选择或版本已改变，请重新预览");
-      const v = await api.ask(p.request);
-      if (p.practice) {
-        await refresh();
-        mode.set("");
+      pendingQuestion.set(p.question);
+      try {
+        const v = await api.ask(p.request);
+        if (p.practice) {
+          await refresh();
+          mode.set("");
+          question.set("");
+          studio.set(v.draft ? "待审核练习" : "");
+          return;
+        }
+        const answer = (await api.get(v.id)).content.response;
+        appendTurn({ id: v.id, question: p.question, answer });
         question.set("");
-        studio.set(v.draft ? "待审核练习" : "");
-        return;
+        parent.set(v.id);
+        showConversation("对话");
+        await refresh();
+      } finally {
+        pendingQuestion.set("");
       }
-      response.set((await api.get(v.id)).content.response);
-      question.set("");
-      parent.set(v.id);
-      mode.set("对话");
-      await refresh();
     });
   }
   const learning = signal<LearningPath | undefined>(undefined);
@@ -2131,6 +2172,7 @@ function App() {
   }
   function toggleArchive() {
     if (!leave()) return;
+    resetConversation();
     archived.set(!archived());
     mode.set("");
     filter.set("");
@@ -2168,10 +2210,10 @@ function App() {
         await reopenGuide(v.id);
         return;
       }
+      resetConversation();
       parent.set(v.id);
-      prompt.set(v.content.prompt);
-      response.set(v.content.response);
-      mode.set("对话");
+      appendTurn({ id: v.id, question: v.content.prompt, answer: v.content.response });
+      showConversation("对话");
     });
   }
   function entry(d: Doc) {
@@ -2639,6 +2681,72 @@ function App() {
       "alt+r": () => { if (width() >= 760 && !activeGuide() && !paired()) focused.set(!focused()); },
     }, { when: "notEditing", repeat: false });
   });
+  function Composer(p: { side?: boolean }) {
+    return (
+      <WorkspaceComposer side={p.side} value={question()} setValue={(value) => question.set(value)} busy={busy()}
+        selected={selected()} send={(value) => send(value)} model={cloud() ? config().model : null}
+        inBook={!!scope()} add={createSource} sources={showSources}
+        remove={(id) => chosen.set(chosen().filter((item) => item !== id))}
+        configure={config().ai_config ? () => configureModel() : undefined}
+        guide={!!scope() && !!chosen().length ? () => chooseGuide() : undefined}
+        agent={!!scope() && !!chosen().length ? () => beginAgent(true) : undefined} />
+    );
+  }
+  let sideScroll: ScrollRef | undefined, mainScroll: ScrollRef | undefined;
+  function Transcript(p: { side?: boolean }) {
+    const empty = () => !turns().length && !preview() && !pendingQuestion();
+    return (
+      <View style={{ gap: 12, width: "100%", maxWidth: 760, alignSelf: "center" }}>
+        <If when={empty()}>
+          <If when={threads().length > 0} else={
+            <View style={{ alignItems: "center", paddingVertical: height() < 520 ? 6 : 36, gap: 9 }}>
+              <Icon name={cloud() ? "sparkles" : "message-circle"} color={tokens.mistBlueText} size={26} />
+              <Text style={{ ...ui.section, fontSize: 16 }}>{cloud() ? "想弄懂什么？" : "查找学习资料"}</Text>
+              <Text style={{ ...ui.text, textAlign: "center", color: tokens.secondary, maxWidth: 260 }}>
+                {!docs().length ? scope() ? "导入资料后，就可以在这里提问。" : "新建笔记本，开始整理学习资料。" :
+                 !selected().length ? "选择本次要用的资料。" : cloud() ? "提问后可以先核对引用的原文。" : "输入关键词，在选中的内容里查找。"}
+              </Text>
+              <If when={!docs().length} else={
+                <If when={!selected().length} else={
+                  <If when={!!scope() && !cloud() && !!config().ai_config}>
+                    <Tool label="配置模型" icon="settings" kind="subtle" onPress={() => configureModel()} />
+                  </If>
+                }>
+                  <Tool label={scope() ? "选择资料" : "选择笔记本"} icon="layers" kind="subtle" onPress={showSources} />
+                </If>
+              }>
+                <Tool label={scope() ? "导入资料" : "新建笔记本"} icon="plus" kind="subtle"
+                  name={scope() ? "对话中导入资料" : "对话中新建笔记本"} onPress={createSource} />
+              </If>
+            </View>
+          }>
+            <View style={{ gap: 3 }}>
+              <View style={{ ...row, justifyContent: "space-between" }}>
+                <Text style={ui.section}>最近对话</Text>
+                <Tool icon="clock" label={"历史对话 · " + threads().length} onPress={() => form("对话历史")} />
+              </View>
+              <Each of={threads().slice(0,6)} key={(d) => d.id}>
+                {(d) => <ThreadRow doc={d()} compact open={openThread} />}
+              </Each>
+            </View>
+          </If>
+          <If when={!!scope() && (availableReader() || !!selected().length)}>
+            <Tool icon="sparkles" label="随文生成要点和练习" kind="subtle"
+              onPress={() => availableReader() ? beginGuide(false, question().trim()) : chooseGuide()} />
+          </If>
+        </If>
+        <ChatTranscript turns={turns()} review={preview()} busy={busy()} side={p.side}
+          open={entry} confirm={confirm} cancel={cancelPreview}
+          reveal={(y) => (p.side ? sideScroll : mainScroll)?.scrollTo({ y, animated: false })} />
+        <If when={!!pendingQuestion()}>
+          <View style={{ gap: 6 }}>
+            <Text style={{ ...ui.text, numberOfLines: 3, alignSelf: "flex-end" }}>{pendingQuestion()}</Text>
+            <Text style={ui.caption}>{cloud() ? "正在处理提问…" : "正在检索…"}</Text>
+          </View>
+        </If>
+      </View>
+    );
+  }
   function activityList(list: () => Activity[]) {
     return (
       <View style={{ gap: 2 }}>
@@ -2668,14 +2776,10 @@ function App() {
         }}>
         <BaseButton testID="library-home" accessibilityLabel="格物，返回全部笔记本"
           tooltip={tip("格物 · 返回全部笔记本")} onPress={() => change()}
-          style={{ ...rail, height: 34, paddingHorizontal: chromeWidth() < 245 ? 1 : width() < 560 ? 4 : 7, borderRadius: 8, gap: 8 }}
+          style={{ ...rail, width: chromeWidth() < 245 ? 27 : 34, height: 34, justifyContent: "center", borderRadius: 9 }}
           focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: tokens.hover }} activeStyle={{ opacity: 0.7 }}>
-          <Logo size={25} />
-          <If when={width() >= 560}>
-            <Text style={{ fontSize: 15, fontWeight: 700, color: tokens.ink }}>格物</Text>
-          </If>
+          <Logo size={chromeWidth() < 245 ? 24 : 27} />
         </BaseButton>
-        <If when={width() >= 560}><Icon name="chevron-right" size={13} color={tokens.tertiary} /></If>
         <BaseButton onPress={() => form("切换笔记本")} accessibilityLabel={"切换笔记本 · " + heading()}
           tooltip={hint(heading())} focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }}
           style={{ ...rail, minWidth: 21, flexShrink: 1, height: 32, paddingHorizontal: chromeWidth() < 245 ? 3 : 6, gap: 4, borderRadius: 7 }}
@@ -3010,14 +3114,14 @@ function App() {
             <View style={{ ...ui.pane, flex: 1, minWidth: 0 }}>
               <View style={{ ...ui.panelHeader, paddingHorizontal: width() < 530 ? 10 : 15, gap: width() < 530 ? 3 : 8 }}>
                 <If when={mode() === "阅读" && !!note() && !reviewingReader()} else={
-                  <Icon name={!mode() ? "library" : mode() === "工作空间设置" ? "settings" : "message-square"}
+                  <Icon name={showHome() ? "library" : mode() === "工作空间设置" ? "settings" : "message-square"}
                     color={tokens.mistBlueText} size={19} />
                 }>
                   <FileBadge doc={note()!} small />
                 </If>
                 <If when={documentHeading()} else={
                   <Text role="header" style={{ ...title(), flex: 1, numberOfLines: 1 }}>
-                    {reviewingReader() ? "审阅稿" : paired() ? "笔记" : mode() || (book() ? "学习空间" : "工作台")}
+                    {reviewingReader() ? "审阅稿" : paired() ? "笔记" : paneTitle()}
                   </Text>
                 }>
                   <Text role="header" tooltip={hint(note()?.title ?? "")}
@@ -3061,17 +3165,12 @@ function App() {
                   <Button icon="file-text" label="审阅稿" action={openResearchReview} />
                 </If>
                 <If
-                  when={!!mode()}
+                  when={!showHome()}
                   else={
                     <Button
                       icon="plus"
                       label="新建对话"
-                      action={() => {
-                        parent.set(undefined);
-                        question.set("");
-                        chosen.set(docs().map((d) => d.id));
-                        form("新建对话");
-                      }}
+                      action={newConversation}
                     />
                   }
                 >
@@ -3086,10 +3185,10 @@ function App() {
               <If
                 when={mode() === "阅读" && !reviewingReader()}
                 else={
-                  <Scroll style={{ flex: 1 }}>
+                  <Scroll ref={mainScroll} style={{ flex: 1 }}>
                     <View style={{ width: "100%", maxWidth: mode() === "工作空间设置" ? 812 : undefined, alignSelf: "center",
                       paddingHorizontal: width() < 510 ? 14 : 22, paddingTop: 14, paddingBottom: 18, gap: 16 }}>
-                      <If when={!mode()}>
+                      <If when={showHome()}>
                         <LibraryHome book={book()} docs={displayDocs()} threads={threads()} activities={activities()}
                           archive={archived()} pending={busy()} open={entry} reopen={openThread}
                           create={createSource} write={writeHere} restore={toggleArchive}
@@ -3427,32 +3526,8 @@ function App() {
                           />
                         </If>
                       </If>
-                      <If when={mode() === "新建对话"}>
-                        <Text style={title()}>
-                          {cloud() ? "选好资料后，在下方输入问题。" : "在下方输入关键词，检索已选资料。"}
-                        </Text>
-                      </If>
-                      <If when={mode() === "本地检索"}>
-                        <Text style={title()}>{"“" + prompt() + "”  ·  " + hits().length + " 条结果"}</Text>
-                        <Each of={hits()} key={(d) => d.id}>
-                          {(d) => <Button icon="file-text" label={d().title} action={() => open(d())} />}
-                        </Each>
-                      </If>
-                      <If when={mode() === "对话" || mode() === "发送预览"}>
-                        <Text style={title()}>{prompt()}</Text>
-                        <If when={mode() === "对话"} else={
-                          <View selectable><Text style={{ fontSize: 16, lineHeight: 26, color: tokens.ink }}>{response()}</Text></View>
-                        }>
-                          <ReadingText text={response()} />
-                        </If>
-                        <If when={mode() === "发送预览"}>
-                          <Button
-                            primary
-                            icon="arrow-up"
-                            label={"确认发送至 " + config().model}
-                            action={confirm}
-                          />
-                        </If>
+                      <If when={centerChat()}>
+                        <Transcript />
                       </If>
                     </View>
                   </Scroll>
@@ -3627,12 +3702,8 @@ function App() {
                   </If>
                 </View>
               </If>
-              <If when={!archived() && ["", "新建对话", "本地检索", "对话"].includes(mode())}>
-                <WorkspaceComposer value={question()} setValue={(value) => question.set(value)} busy={busy()}
-                  count={chosen().length} send={(value) => send(value)} model={cloud() ? config().model : null}
-                  sources={leftOn() ? undefined : showSources}
-                  guide={!!scope() && !!chosen().length ? () => chooseGuide() : undefined}
-                  agent={!!scope() && !!chosen().length ? () => beginAgent(true) : undefined} />
+              <If when={canCompose() && !sideChat() && (!mode() || conversationMode())}>
+                <Composer />
               </If>
             </View>
           </If>
@@ -3697,7 +3768,18 @@ function App() {
                   <Tool icon="panel-right" name="收起右栏" onPress={() => showR.set(false)} />
                 </If>
               </View>
-              <Scroll style={{ flex: 1 }}>
+              <If when={sideChat() && (!!turns().length || !!preview() || !!pendingQuestion())}>
+                <View style={{ ...rail, paddingHorizontal: 14, paddingTop: 6 }}>
+                  <Text style={{ ...ui.section, flex: 1, numberOfLines: 1 }}>
+                    {turns()[0]?.question || preview()?.question || pendingQuestion()}
+                  </Text>
+                  <If when={threads().length > 0}>
+                    <Tool icon="clock" name="查看对话历史" onPress={() => form("对话历史")} />
+                  </If>
+                  <Tool icon="square-pen" name="开始新对话" disabled={busy()} onPress={newConversation} />
+                </View>
+              </If>
+              <Scroll ref={sideScroll} style={{ flex: 1 }} testID="inspector-scroll">
                 <View style={{ paddingHorizontal: 14, paddingTop: 12, gap: 9, paddingBottom: 14 }}>
                   <If when={studio() === "文档引用" && mode() === "阅读"}>
                     <If when={singlePage()}>
@@ -3792,49 +3874,11 @@ function App() {
                     </Each>
                   </If>
                   <If when={practicing()}>{activityList(activities)}</If>
-                  <If when={!practicing() && !studio() && rightTab() === "chat"}>
-                    <View style={{ gap: 12 }}>
-                      <View style={{ ...rail, justifyContent: "space-between" }}>
-                        <Text style={ui.section}>{cloud() ? "资料问答" : "本地检索"}</Text>
-                        <If when={!!config().ai_config && !cloud()}>
-                          <Tool icon="settings" label="配置模型" onPress={() => configureModel()} />
-                        </If>
-                      </View>
-                      <Text style={{ ...ui.text, color: tokens.secondary }}>
-                        {cloud()
-                          ? "使用 " + config().model + "。提问后先核对选文，确认后发送。"
-                          : "当前为本地优先模式，输入关键词即可在已选资料中快速检索；配置模型后可开启流式问答。"}
-                      </Text>
-                      <If when={!archived()}>
-                        <WorkspaceComposer side value={question()} setValue={(value) => question.set(value)}
-                          busy={busy()} count={chosen().length} send={(value) => send(value)}
-                          model={cloud() ? config().model : null} sources={leftOn() ? undefined : showSources} />
-                      </If>
-                      <If when={!!prompt() && !!response() && mode() === "对话"}>
-                        <View style={{ alignItems: "flex-end" }}>
-                          <View style={{ maxWidth: "88%", paddingHorizontal: 12, paddingVertical: 9,
-                            borderRadius: 11, backgroundColor: tokens.mistBlueSoft }}>
-                            <Text style={ui.text}>{prompt()}</Text>
-                          </View>
-                        </View>
-                        <ReadingText text={response()} compact />
-                      </If>
-                      <If when={!!scope() && !archived() && (availableReader() || !!selected().length)}>
-                        <Tool icon="sparkles" label="随文生成要点和练习" kind="subtle"
-                          onPress={() => availableReader() ? beginGuide(false, question().trim()) : chooseGuide()} />
-                      </If>
-                      <If when={threads().length > 0 && !archived()}>
-                        <View style={{ gap: 2, borderTopWidth: 1, borderColor: tokens.hairline, paddingTop: 8, marginTop: 3 }}>
-                          <View style={row}>
-                            <Text style={{ ...ui.section, flex: 1 }}>伴读与对话</Text>
-                            <Tool icon="clock" label={"历史对话 · " + threads().length} onPress={() => form("对话历史")} />
-                          </View>
-                          <Each of={threads().slice(0,6)} key={(d) => d.id}>
-                            {(d) => <ThreadRow doc={d()} compact open={openThread} />}
-                          </Each>
-                        </View>
-                      </If>
-                    </View>
+                  <If when={sideChat()}>
+                    <Transcript side />
+                  </If>
+                  <If when={archived() && !studio() && rightTab() === "chat"}>
+                    <Text style={ui.caption}>恢复资料后即可继续对话。</Text>
                   </If>
                   <If when={!practicing() && !studio() && rightTab() === "studio"}>
                     <View style={{ ...row, paddingVertical: 2 }}>
@@ -3961,6 +4005,9 @@ function App() {
                   </If>
                 </View>
               </Scroll>
+              <If when={sideChat() && canCompose()}>
+                <Composer side />
+              </If>
               <If when={!studio() && (practicing() || rightTab() === "studio")}>
                 <View style={{ paddingHorizontal: 18, paddingVertical: 13, gap: 8, borderTopWidth: 1, borderColor: tokens.hairline }}>
                   <View style={rail}>

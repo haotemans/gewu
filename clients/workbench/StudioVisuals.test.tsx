@@ -32,7 +32,8 @@ function launchWorkbench() {
 test("top progress capsule popover and Studio interactive visual lab work with lightbox", async () => {
   const app = await launchWorkbench();
   await app.waitFor("Transformer 与注意力机制");
-  expect(app.texts()).toContain("格物");
+  expect(app.texts()).not.toContain("格物");
+  expect(app.count("label:格物，返回全部笔记本")).toBe(1);
   expect(app.texts()).toContain("探究万物，知其所以然");
 
   // Toggle progress capsule popover
@@ -75,7 +76,9 @@ test("top progress capsule popover and Studio interactive visual lab work with l
 
   // Switch right panel between 对话 and Studio
   await app.press("label:侧栏对话");
-  await app.waitFor("当前为本地优先模式，输入关键词即可在已选资料中快速检索；配置模型后可开启流式问答。");
+  await app.waitFor("id:side-question");
+  expect(app.count("id:workspace-question")).toBe(0);
+  expect(app.layout("id:side-composer")!.y).toBeGreaterThan(630);
   await app.press("Studio");
   await app.waitFor("交互式学习 Studio");
 
