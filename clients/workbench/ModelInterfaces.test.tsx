@@ -6,7 +6,10 @@ const note = { ...book, id: "n", kind: "note", title: "光学" };
 const sample = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const imageBase = "https://api.openai.com/v1/images/generations";
 
-async function launch(imagesReady = true, profiles?: ModelProfile[]) {
+async function launch(imagesReady = true, profiles: ModelProfile[] = [
+  { provider: "openai", model: "tutor", protocol: "chat" },
+  { provider: "images", model: "diagram", protocol: "images" },
+]) {
   const diagrams: string[] = [], saved: string[] = [], asks: string[] = [];
   const checks: string[] = [], switches: string[] = [];
   let current: Provider = "openai";
@@ -40,21 +43,21 @@ async function launch(imagesReady = true, profiles?: ModelProfile[]) {
         }
         const image = req.op === "image-get" || req.provider === "images";
         const provider = req.provider ?? (image ? "images" : current);
-        const prior = profiles?.find((v) => v.provider === provider);
+        const prior = profiles.find((v) => v.provider === provider);
         if (req.op === "save" || req.op === "switch") {
           if (!image) current = provider;
-          profiles = [...(profiles ?? []).filter((v) => v.provider !== provider), {
+          profiles = [...profiles.filter((v) => v.provider !== provider), {
             provider, model: req.model, base_url: req.base_url, protocol: req.protocol ?? "chat",
             catalog: req.catalog_id ? { models: probe.models, truncated: false } : prior?.catalog,
           }];
         }
-        return { body: { provider, profiles, model: req.model ?? prior?.model ?? (profiles ? "" : image ? "diagram" : "tutor"),
+        return { body: { provider, profiles, model: req.model ?? prior?.model ?? "",
           protocol: req.protocol ?? prior?.protocol ?? (image ? "images" : "chat"), base_url: req.base_url ?? prior?.base_url ?? "",
           has_key: !image || imagesReady || req.op === "save", key_source: !image || imagesReady || req.op === "save" ? "credential" : "none",
           endpoint: image ? imageBase : (prior?.base_url || "https://api.openai.com/v1") + "/chat/completions" } };
       },
       ["POST " + endpoint + "preview"]: ({ body }) => ({ body: { provider: current,
-        model: profiles?.find((v) => v.provider === current)?.model ?? "tutor", request: "chat-id",
+        model: profiles.find((v) => v.provider === current)?.model ?? "tutor", request: "chat-id",
         endpoint: "https://api.openai.com/v1/chat/completions", expires: 1900000000,
         payload: { instruction: JSON.parse(body!).prompt, evidence: { sources: [], memory: [], turns: [] } } } }),
       ["POST " + endpoint + "ask"]: ({ body }) => { asks.push(body!); return { body: { id: "answer" } }; },
@@ -206,6 +209,30 @@ test("a failed refresh keeps the saved picker and editing the gateway drops the 
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
   expect(JSON.parse(saved[0]).catalog_id).toBe(undefined);
+});
+
+test("a long gateway ID leaves room for send and model switching in the narrow sidebar", async () => {
+  const long = "router/" + "long-model-name-".repeat(12);
+  const { app, switches } = await launch(true, [
+    { provider: "openai", model: "tutor", protocol: "chat", catalog: { models: ["tutor", long], truncated: false } },
+  ]);
+  await app.press("label:侧栏对话");
+  await app.waitFor("id:side-question");
+  await app.press("label:切换左栏");
+  await app.setViewport(780, 760);
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 OpenAI / 兼容 · " + long);
+  await app.press("label:切换至 OpenAI / 兼容 · " + long);
+  expect(JSON.parse(switches[0]).model).toBe(long);
+  const trigger = app.layout("id:composer-model")!, send = app.layout("id:composer-send")!;
+  expect(trigger.x + trigger.width).toBeLessThanOrEqual(send.x);
+  expect(send.x + send.width).toBeLessThanOrEqual(780);
+  expect(send.clipped).toBe(false);
+  await app.press("label:切换对话模型");
+  await app.waitFor("label:切换至 OpenAI / 兼容 · tutor");
+  await app.press("label:切换至 OpenAI / 兼容 · tutor");
+  await app.waitFor("tutor");
+  expect(switches).toHaveLength(2);
 });
 
 test("model diagnostics report failures, discard stale results and allow manual entry", async () => {
