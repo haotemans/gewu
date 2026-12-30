@@ -1,7 +1,7 @@
-import { signal, Scroll, Text, View } from "nsh";
+import { computed, signal, Scroll, Text, View } from "nsh";
 import { Checkbox, Input } from "nsh/base";
 import { FileBadge } from "./LibraryControls";
-import { CheckMark, Tool, rail, toolFocus } from "./ReaderControls";
+import { CheckMark, Modes, Tool, rail, toolFocus } from "./ReaderControls";
 import type { Doc, StudySelection } from "./sdk";
 import type { Clip } from "./AgentSources";
 import { tabularNums, tokens as t } from "./theme";
@@ -21,13 +21,28 @@ export function StudyIntake(p: {
   apply: (items: Doc[], done: () => void) => void;
 }) {
   const open = signal(false),
+    arranging = signal(false),
     picked = signal<string[]>([]),
     filter = signal(""),
     expanded = signal(false);
-  const docs = () => p.docs.filter((d) => d.book === p.current.book && (d.kind === "file" || d.kind === "note"));
-  const chosen = () => docs().filter((d) => picked().includes(d.id));
+  const docs = computed(() => p.docs.filter((d) => d.book === p.current.book && (d.kind === "file" || d.kind === "note")));
+  const byId = computed(() => new Map(docs().map((d) => [d.id, d])));
+  // picked is a draft. Preserve its order even if the library is re-sorted
+  // or filtered. Only Apply replaces the excerpts and their ordinals.
+  const resolve = (ids: string[]) => ids.map((id) => byId().get(id)).filter((d): d is Doc => !!d);
+  const chosen = computed(() => resolve(picked()));
+  const room = () => 16 - picked().length;
+  const position = (id: string) => String(picked().indexOf(id) + 1).padStart(2, "0");
+  function move(id: string, delta: number) {
+    const ids = [...picked()];
+    const i = ids.indexOf(id), j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    picked.set(ids);
+  }
   const active = () => p.selection?.coverage.map((d) => d.id) ?? [...new Set(p.clips.map((c) => c.doc.id))];
-  const shown = () => docs().filter((d) => d.title.toLocaleLowerCase().includes(filter().trim().toLocaleLowerCase()));
+  const shown = computed(() => docs().filter((d) => d.title.toLocaleLowerCase().includes(filter().trim().toLocaleLowerCase())));
+  const remaining = computed(() => shown().filter((d) => !picked().includes(d.id)));
   const coverage = () => p.selection?.coverage ?? [];
   function toggle(value: boolean) {
     open.set(value);
@@ -35,7 +50,8 @@ export function StudyIntake(p: {
   }
   function choose() {
     const initial = active();
-    picked.set((initial.length ? initial : [p.current.id]).slice(0, 16));
+    picked.set(resolve(initial.length ? initial : [p.current.id]).slice(0, 16).map((d) => d.id));
+    arranging.set(false);
     filter.set("");
     toggle(true);
   }
@@ -63,52 +79,78 @@ export function StudyIntake(p: {
         />
       </View>
       <If when={open()}>
-        <Input
-          placeholder="按名称筛选资料"
-          value={filter()}
-          onChange={(e) => filter.set(e.value)}
-          readonly={p.disabled}
-          style={{ backgroundColor: t.paperSubtle, padding: 10, borderRadius: 8, color: t.ink, fontSize: 14 }}
-        />
-        <View style={{ ...rail, flexWrap: "wrap" }}>
-          <Tool label="只选当前" disabled={p.disabled} onPress={() => picked.set([p.current.id])} />
-          <Tool
-            label={shown().length > 16 ? "选择前 16 份" : "全选可见"}
-            disabled={p.disabled}
-            onPress={() =>
-              picked.set(
-                shown()
-                  .slice(0, 16)
-                  .map((d) => d.id)
-              )
-            }
+        <If when={chosen().length > 1 || arranging()}>
+          <Modes options={["勾选范围", "调整顺序"]} active={arranging() ? "调整顺序" : "勾选范围"}
+            disabled={p.disabled} onChange={(v) => arranging.set(v === "调整顺序")} />
+        </If>
+        <If when={!arranging()}>
+          <Input
+            testID="study-file-filter" placeholder="按名称筛选资料"
+            value={filter()}
+            onChange={(e) => filter.set(e.value)}
+            readonly={p.disabled}
+            style={{ backgroundColor: t.paperSubtle, padding: 10, borderRadius: 8, color: t.ink, fontSize: 14 }}
           />
-          <Tool label="清空" disabled={p.disabled} onPress={() => picked.set([])} />
-        </View>
-        <Scroll style={{ maxHeight: 246 }}>
-          <Each of={shown()} key={(d) => d.id}>
-            {(d) => (
-              <Checkbox
-                checked={picked().includes(d().id)}
-                accessibilityLabel={"整份选择 " + d().title}
-                style={{ ...rail, minHeight: 42, gap: 9, borderRadius: 8, padding: 7 }}
-                focusVisibleStyle={toolFocus()}
-                hoverStyle={{ backgroundColor: t.hover }}
-                checkedStyle={{ backgroundColor: t.mistBlueSoft }}
-                disabled={p.disabled || (picked().length >= 16 && !picked().includes(d().id))}
-                onChange={(e) => picked.set(e.checked ? [...picked(), d().id] : picked().filter((id) => id !== d().id))}
-              >
-                <CheckMark on={picked().includes(d().id)} />
-                <FileBadge doc={d()} small />
-                <Text style={{ color: t.ink, fontSize: 14, flex: 1, numberOfLines: 2 }}>{d().title}</Text>
-              </Checkbox>
-            )}
-          </Each>
-          <If when={!shown().length}>
-            <Text style={small()}>没有匹配的资料</Text>
-          </If>
-        </Scroll>
-        <Text style={small()}>在本机按问题筛选原文，替换下方选段。长文按字数和段数上限取样，发送前还可以调整。</Text>
+          <View style={{ ...rail, flexWrap: "wrap" }}>
+            <Tool label="只选当前" disabled={p.disabled} onPress={() => picked.set([p.current.id])} />
+            <Tool
+              label={!room() ? "已选满 16 份" : remaining().length > room() ? "再选前 " + room() + " 份" : "全选可见"}
+              disabled={p.disabled || !room() || !remaining().length}
+              onPress={() => picked.set([...picked(), ...remaining().slice(0, room()).map((d) => d.id)])}
+            />
+            <Tool label="清空" disabled={p.disabled} onPress={() => picked.set([])} />
+          </View>
+          <Scroll style={{ maxHeight: 246 }}>
+            <Each of={shown()} key={(d) => d.id}>
+              {(d) => (
+                <Checkbox
+                  checked={picked().includes(d().id)}
+                  accessibilityLabel={"整份选择 " + d().title}
+                  style={{ ...rail, minHeight: 42, gap: 9, borderRadius: 8, padding: 7 }}
+                  focusVisibleStyle={toolFocus()}
+                  hoverStyle={{ backgroundColor: t.hover }}
+                  checkedStyle={{ backgroundColor: t.mistBlueSoft }}
+                  disabled={p.disabled || (picked().length >= 16 && !picked().includes(d().id))}
+                  onChange={(e) => picked.set(e.checked ? [...picked(), d().id] : picked().filter((id) => id !== d().id))}
+                >
+                  <CheckMark on={picked().includes(d().id)} />
+                  <FileBadge doc={d()} small />
+                  <Text style={{ color: t.ink, fontSize: 14, flex: 1, numberOfLines: 2 }}>{d().title}</Text>
+                  <If when={picked().includes(d().id)}>
+                    <Text style={{ ...small(), ...tabularNums, color: t.mistBlueText }}>{position(d().id)}</Text>
+                  </If>
+                </Checkbox>
+              )}
+            </Each>
+            <If when={!shown().length}>
+              <Text style={small()}>没有匹配的资料</Text>
+            </If>
+          </Scroll>
+        </If>
+        <If when={arranging()}>
+          <Scroll style={{ maxHeight: 246 }}>
+            <Each of={chosen()} key={(d) => d.id}>
+              {(d, i) => (
+                <View style={{ ...rail, gap: 6, minHeight: 46, paddingHorizontal: 4, borderBottomWidth: 1, borderColor: t.hairline }}>
+                  <Text style={{ ...small(), ...tabularNums, color: t.mistBlueText }}>{position(d().id)}</Text>
+                  <FileBadge doc={d()} small />
+                  <Text style={{ flex: 1, fontSize: 14, color: t.ink, numberOfLines: 2 }}>{d().title}</Text>
+                  <Tool name={"上移 " + d().title} icon="chevron-up" disabled={p.disabled || i() === 0}
+                    onPress={() => move(d().id, -1)} />
+                  <Tool name={"下移 " + d().title} icon="chevron-down" disabled={p.disabled || i() === chosen().length - 1}
+                    onPress={() => move(d().id, 1)} />
+                </View>
+              )}
+            </Each>
+          </Scroll>
+          <Tool label="恢复资料栏顺序" kind="quiet" compact disabled={p.disabled}
+            onPress={() => picked.set(docs().filter((d) => picked().includes(d.id)).map((d) => d.id))} />
+        </If>
+        <Text style={small()}>
+          {arranging()
+            ? "用上下箭头调整阅读顺序。重新选取原文后，选段会按此顺序编号。"
+            : "新勾选的资料排在末尾。按问题选取原文会在本机替换下方选段，长文会取样。"}
+        </Text>
         <Tool label="按问题选取原文" icon="search" kind="brand" disabled={!chosen().length || p.disabled} onPress={apply} />
       </If>
       <If when={!open()}>
@@ -116,7 +158,7 @@ export function StudyIntake(p: {
           {(c) => (
             <View style={rail}>
               <Text style={{ ...small(), color: t.ink, flex: 1, numberOfLines: 1 }}>
-                {docs().find((d) => d.id === c().id)?.title}
+                {byId().get(c().id)?.title}
               </Text>
               <Text style={{ ...small(), ...tabularNums, color: !c().used ? t.creamText : t.secondary }}>
                 {c().used
@@ -153,7 +195,7 @@ export function StudyIntake(p: {
             disabled={p.disabled}
             onPress={() =>
               p.apply(
-                docs().filter((d) => active().includes(d.id)),
+                resolve(active()),
                 () => expanded.set(false)
               )
             }

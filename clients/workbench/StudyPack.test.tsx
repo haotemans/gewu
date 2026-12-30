@@ -5,7 +5,7 @@ import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
 
 const book = { id: "book", book: "book", rev: 1, title: "考研资料", kind: "book" };
-const note = { ...book, id: "chapter", title: "考纲", kind: "note" };
+const note = { ...book, id: "chapter", title: "01 考纲", kind: "note" };
 const file = { ...book, id: "handout", title: "第二讲.docx", kind: "file" };
 const outline = "抽样误差随样本量变化。";
 const quote = "实验甲组 37 人，乙组 61 人。";
@@ -56,7 +56,8 @@ function sample(): StudyPack {
 async function launch(online = true, windows = false, missing = false, requested?: number) {
   let correction: string | undefined;
   const pack = sample();
-  const entries: Doc[] = [note, file];
+  // A storage snapshot is ordered by id, independently of the visible titles.
+  const entries: Doc[] = [file, note];
   const saved = { ...note, id: "saved", title: "复习笔记" };
   const link = "12000000-4111-4444-8888-1234567890ab";
   const requests: string[] = [],
@@ -106,7 +107,7 @@ async function launch(online = true, windows = false, missing = false, requested
         requests.push(body!);
         switch (req.op) {
           case "study_sources": {
-            const rows = sources.filter((s) => req.documents.some((d: Doc) => d.id === s.id));
+            const rows = req.documents.flatMap((d: Doc) => sources.filter((s) => d.id === s.id)) as typeof sources;
             return {
               body: {
                 sources: rows,
@@ -755,4 +756,64 @@ test("a different number of options requires a decision even if only the explana
   await app.press("驳回");
   await app.waitFor("这道题已驳回，不计入练习，也不会保存到笔记。");
   expect(JSON.parse(commands[0]).command).toEqual({ op: "review_activity", draft: "q1", approve: false });
+});
+
+test("whole-file order follows the library at launch and manual moves survive re-selection without sending", async () => {
+  const { app, requests, previews, starts, commands } = await launch();
+  const order = () =>
+    requests.map((s) => JSON.parse(s)).filter((q) => q.op === "study_sources")
+      .map((q) => q.documents.map((d: Doc) => d.id));
+  await app.press("id:studio-generate");
+  await app.waitFor("引用原文  2 / 64");
+  expect(order()).toEqual([[note.id, file.id]]);
+  await app.press("选择整份资料");
+  await app.press("label:调整顺序");
+  expect(app.enabled("label:上移 01 考纲")).toBe(false);
+  expect(app.enabled("label:下移 第二讲.docx")).toBe(false);
+  await app.press("label:上移 第二讲.docx");
+  expect(app.enabled("label:上移 第二讲.docx")).toBe(false);
+  await app.press("恢复资料栏顺序");
+  expect(app.enabled("label:上移 01 考纲")).toBe(false);
+  await app.press("label:下移 01 考纲");
+  await app.press("按问题选取原文");
+  await app.waitFor("按新问题重选");
+  await app.press("按新问题重选");
+  await app.waitFor("预览 Agent 任务");
+  expect(order()).toEqual([[note.id, file.id], [file.id, note.id], [file.id, note.id]]);
+  await app.press("预览 Agent 任务");
+  await app.waitFor("确认调用 Agent");
+  expect(JSON.parse(previews[0]).context.sources).toEqual([sources[1], sources[0]]);
+  expect([...starts, ...commands]).toHaveLength(0);
+});
+
+test("filtering adds visible documents without losing earlier picks, cancel discards pending moves", async () => {
+  const { app, requests, previews, starts } = await launch();
+  await app.press("id:studio-generate");
+  await app.press("选择整份资料");
+  await app.press("清空");
+  await app.press("label:整份选择 第二讲.docx");
+  await app.type("id:study-file-filter", "考纲");
+  await app.press("全选可见");
+  await app.waitFor("选择资料  2 / 16");
+  await app.press("label:调整顺序");
+  expect(app.enabled("label:上移 第二讲.docx")).toBe(false);
+  await app.press("label:取消");
+  await app.waitFor("预览 Agent 任务");
+  await app.press("预览 Agent 任务");
+  expect(JSON.parse(previews[0]).context.sources).toEqual(sources);
+  expect(requests.filter((req) => JSON.parse(req).op === "study_sources")).toHaveLength(1);
+  expect(starts).toHaveLength(0);
+});
+
+test("a new task respects the explicit library order even after resampling", async () => {
+  const { app, requests, previews, starts } = await launch();
+  await app.press("label:按标题排序");
+  await app.press("id:studio-generate");
+  await app.waitFor("引用原文  2 / 64");
+  await app.press("按新问题重选");
+  await app.waitFor("预览 Agent 任务");
+  const docs = [{ id: file.id, rev: 1 }, { id: note.id, rev: 1 }];
+  const orders = requests.map((r) => JSON.parse(r)).filter((q) => q.op === "study_sources");
+  expect(orders.map((r) => r.documents)).toEqual([docs, docs]);
+  expect([...previews, ...starts]).toHaveLength(0);
 });

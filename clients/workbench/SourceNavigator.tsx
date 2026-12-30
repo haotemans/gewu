@@ -18,7 +18,7 @@ export function visibleSources(docs: Doc[], query: string, category: string) {
 }
 
 // Keep numbered chapters together even in runtimes without Intl.Collator.
-// The display order is independent of the source snapshot used for sending.
+// A new reading task captures this order. Existing snapshots stay independent.
 export function orderByTitle(docs: Doc[]) {
   const key = (d: Doc) => d.title.toLowerCase().replace(/\d+/g, (n) => n.padStart(16,"0"));
   return docs.map((doc) => ({ doc, name: key(doc) }))
@@ -70,7 +70,7 @@ export function SourceNavigator(p: {
         <View style={{ flex: 1 }} />
         <If when={p.docs.length > 1}>
           <Toggle pressed={p.byTitle} onChange={p.sort} accessibilityLabel="按标题排序"
-            tooltip={hint((p.byTitle ? "恢复资料库顺序" : "按标题排序") + " · 仅调整显示顺序")}
+            tooltip={hint((p.byTitle ? "恢复资料库顺序" : "按标题排序") + " · 已打开的任务保持原顺序")}
             style={{ width: 29, height: 29, borderRadius: 7, alignItems: "center", justifyContent: "center" }}
             hoverStyle={{ backgroundColor: t.hover }} pressedStyle={{ backgroundColor: t.mistBlueSoft }}
             focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }}>

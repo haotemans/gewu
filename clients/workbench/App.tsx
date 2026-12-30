@@ -2330,8 +2330,12 @@ function App() {
     }
     const book = scope();
     const current = fromPaper ? pinned() : note();
-    const available = docs().filter((d) => d.book===book && (d.kind==="file" || d.kind==="note"));
-    const items = fromComposer ? (selected().length ? selected() : study ? available.slice(0,1) : []) : current ? [current] : [];
+    // Snapshot the library order only when starting a new task. A later
+    // sort must never renumber an open preview or an existing citation.
+    const available = displayDocs().filter((d) => d.book===book && (d.kind==="file" || d.kind==="note"));
+    const ids = new Set(chosen());
+    const picked = available.filter((d) => ids.has(d.id));
+    const items = fromComposer ? (picked.length ? picked : study ? available.slice(0,1) : []) : current ? [current] : [];
     if (!book || !items.length || archived()) return;
     const goal=fromComposer ? question().trim().slice(0,2000) : "";
     void safe(async () => {
@@ -2341,7 +2345,7 @@ function App() {
       if (fromComposer) {
         // A document is a collection of addressable parts. Pick a bounded,
         // reviewable set across all the selected files, including later pages.
-        if (selected().length>0 && items.length<=16) {
+        if (picked.length>0 && items.length<=16) {
           selection=await api.study.select(book,items,goal,study?64:16);
           clips=await sourceClips(items,selection.sources);
           if (!study && selection.coverage.some((s) => s.used<s.chars || !s.used))
@@ -3598,7 +3602,7 @@ function App() {
             {(a) => (
               <View style={{ ...ui.pane, display: writing() || guidePaused() ? "none" : "flex",
                 minWidth: 0 }}>
-                <ReaderAgent seed={a()} docs={docs()} model={config().model} close={closeGuide} refresh={refresh}
+                <ReaderAgent seed={a()} docs={displayDocs()} model={config().model} close={closeGuide} refresh={refresh}
                   visible={!writing() && !guidePaused() && !palette() && !visualLab.expanded()}
                   returnToReader={guideSolo() && !paired() ? () => guidePaused.set(true) : undefined}
                   configure={config().ai_config ? configureModel : undefined} offline={() => beginGuide()}
