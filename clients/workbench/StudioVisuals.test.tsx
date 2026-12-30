@@ -146,6 +146,8 @@ test("graphical AI settings save provider, custom base URL and API key without e
   await app.press("label:工作空间设置");
   await app.waitFor("模型与 API 配置");
   await app.press("OpenAI / 兼容");
+  expect(app.value("id:ai-model-input")).toBe("gpt-5.4-mini");
+  await app.clear("id:ai-model-input");
   await app.type("id:ai-model-input", "gpt-4o-mini");
   await app.type("id:ai-baseurl-input", "https://proxy.example.com/v1");
   await app.type("id:ai-key-input", "sk-super-secret-value");

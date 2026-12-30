@@ -144,6 +144,8 @@ test("setting up Gemini preserves the review draft and never carries over a diff
   await app.press("Gemini");
   await app.waitFor("Google Gemini · 原生接口");
   expect(app.count("id:ai-baseurl-input")).toBe(0);
+  expect(app.value("id:ai-model-input")).toBe("gemini-helium");
+  await app.clear("id:ai-model-input");
   await app.type("id:ai-model-input","fixture-gemini");
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");

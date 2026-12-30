@@ -12,6 +12,20 @@ const providers: Record<Provider, string> = {
 };
 const domestic: Provider[] = ["deepseek", "qwen", "kimi", "glm"];
 const global: Provider[] = ["openai", "claude", "gemini", "grok"];
+// Suggestions are local to the form. Opening settings must not enable a model.
+const defaults: Record<Exclude<Provider, "sensenova">, string> = {
+  deepseek: "deepseek-flash", qwen: "qwen-plus", kimi: "kimi-k3.2-flash", glm: "glm-4.7-flash",
+  openai: "gpt-5.4-mini", claude: "claude-haiku-5-5", gemini: "gemini-helium", grok: "grok-4.7",
+  images: "gpt-image-2.6-flare",
+};
+
+function defaultModel(id: Provider, protocol: Protocol) {
+  if (id === "sensenova") return "";
+  if (id === "openai" && protocol === "anthropic") return defaults.claude;
+  if (id === "openai" && protocol === "gemini") return defaults.gemini;
+  return defaults[id];
+}
+
 const protocols: Record<Protocol, string> = {
   chat: "Chat Completions", responses: "Responses", anthropic: "Anthropic Messages",
   gemini: "Gemini 原生", images: "OpenAI Images · 生图",
@@ -74,26 +88,25 @@ export function ModelSettings(p: {
   const provider = signal<Provider>(p.imageOnly ? "images" : "openai"), protocol = signal<Protocol>("chat");
   const model = signal(""), base = signal(""), secret = signal(""), notice = signal(""), error = signal("");
   const active = signal<AiConfig | undefined>(undefined), saving = signal(false), loading = signal(true);
-  const legacy = signal(false);
   const image = () => provider() === "images";
   const disabled = () => saving() || loading();
+  const suggested = () => defaultModel(provider(), protocol());
   const current = () => active()?.provider === provider() ? active() : undefined;
   const endpoint = () => destination(provider(), protocol(), model(), base());
-  const unchanged = () => !!current() && current()?.model === model().trim() && current()?.base_url === base().trim()
-    && initial(provider(), current()) === protocol();
+  const unchanged = () => !!current()?.endpoint && current()?.endpoint === endpoint();
   const custom = () => ["deepseek", "openai", "images"].includes(provider());
   const choices = (): Protocol[] => provider() === "openai" ? ["chat", "responses", "anthropic", "gemini"]
     : provider() === "gemini" ? ["gemini", "chat"] : [protocol()];
   let disposed = false;
   cleanup(() => { disposed = true; secret.set(""); });
   function select(id: Provider, saved?: ModelProfile) {
+    const mode = initial(id, saved);
     batch(() => {
       secret.set(""); notice.set(""); error.set("");
       provider.set(id);
-      protocol.set(initial(id, saved));
+      protocol.set(mode);
       base.set(saved?.base_url || "");
-      model.set(saved?.model || (id === "sensenova" ? "sensenova-6.8-flash-lite" : id === "images" ? "gpt-image-1.5" : ""));
-      if (id === "sensenova") legacy.set(true);
+      model.set(saved?.model?.trim() || defaultModel(id, mode));
     });
   }
   function choose(name: string) {
@@ -105,6 +118,7 @@ export function ModelSettings(p: {
     const next = choices().find((v) => protocols[v] === name);
     if (disabled() || !next || next === protocol()) return;
     batch(() => {
+      if (!model().trim() || model().trim() === suggested()) model.set(defaultModel(provider(), next));
       protocol.set(next); notice.set(""); error.set(""); secret.set("");
       if (base().trim()) base.set(base().trim().replace(/\/(chat\/completions|responses|messages|models\/[^/]+:generateContent)\/?$/, ""));
     });
@@ -173,17 +187,10 @@ export function ModelSettings(p: {
         <Text style={ui.caption}>用一张图解释原理、步骤或对比。图片模型、地址和密钥单独保存，每次生成前均可核对内容。</Text>
       }>
         <View style={{ gap: 6 }}>
-          <View style={{ ...rail, justifyContent: "space-between" }}>
-            <Text style={caption()}>国内</Text>
-            <Tool label={legacy() ? "收起兼容配置" : "旧版兼容配置"} compact disabled={disabled()}
-              onPress={() => legacy.set(!legacy())} />
-          </View>
+          <Text style={caption()}>国内</Text>
           <Options label="国内供应商" values={domestic.map((v) => providers[v])} active={providers[provider()]} disabled={disabled()} choose={choose} />
           <Text style={caption()}>国外</Text>
           <Options label="国外供应商" values={global.map((v) => providers[v])} active={providers[provider()]} disabled={disabled()} choose={choose} />
-          <If when={legacy() || provider() === "sensenova"}>
-            <Tool label="商汤日日新" selected={provider() === "sensenova"} disabled={disabled()} onPress={() => choose("商汤日日新")} />
-          </If>
         </View>
       </If>
       <View style={{ gap: 5 }}>
@@ -191,11 +198,17 @@ export function ModelSettings(p: {
         <If when={choices().length > 1} else={<Text style={ui.text}>{protocols[protocol()]}</Text>}>
           <Options label="接口类型" values={choices().map((v) => protocols[v])} active={protocols[protocol()]} disabled={disabled()} choose={chooseProtocol} />
         </If>
-        <If when={provider() === "sensenova"}><Text style={ui.caption}>SenseNova · 中国区 Token Plan</Text></If>
+        <If when={provider() === "sensenova"}><Text style={ui.caption}>当前使用商汤日日新</Text></If>
         <If when={provider() === "gemini"}><Text style={ui.caption}>{protocol() === "gemini" ? "Google Gemini · 原生接口" : "Google Gemini · 官方兼容接口"}</Text></If>
       </View>
       <View style={{ gap: 5 }}>
-        <Text style={caption()}>模型名称</Text>
+        <View style={{ ...rail, justifyContent: "space-between", minHeight: 32 }}>
+          <Text style={caption()}>模型名称</Text>
+          <If when={!!suggested() && model() !== suggested()}>
+            <Tool label="恢复默认" compact disabled={disabled()} tip={"使用 " + suggested()}
+              onPress={() => { model.set(suggested()); notice.set(""); error.set(""); }} />
+          </If>
+        </View>
         <Input testID="ai-model-input" style={field()} value={model()} readonly={disabled()} focusStyle={toolFocus()}
           onChange={(e) => { model.set(e.value); notice.set(""); }}
           placeholder={image() ? "填写图片模型 ID" : "填写 " + providers[provider()] + " 的模型 ID"} />

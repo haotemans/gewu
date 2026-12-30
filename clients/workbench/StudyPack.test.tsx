@@ -165,8 +165,8 @@ async function launch(online = true, windows = false, missing = false, requested
             key_source: "none",
             base_url: request.base_url ?? "http://localhost:8000/v1",
             endpoint:
-              request.provider === "sensenova"
-                ? "https://token.sensenova.cn/v1/chat/completions"
+              request.provider === "glm"
+                ? "https://open.bigmodel.cn/api/paas/v4/chat/completions"
                 : "http://localhost:8000/v1/chat/completions",
           },
         };
@@ -572,23 +572,22 @@ test("choosing whole files locally replaces only confirmed selections and never 
   expect(starts).toHaveLength(0);
 });
 
-test("the SenseNova profile has an isolated endpoint and returns to the study draft", async () => {
+test("the GLM preset has an isolated endpoint and returns to the study draft", async () => {
   const { app, commands, previews } = await launch(false);
   await app.press("id:studio-generate");
   await app.press("设置模型");
   await app.waitFor("id:ai-key-input");
   await app.type("id:ai-key-input", "unused-fixture");
-  await app.press("旧版兼容配置");
-  await app.press("商汤日日新");
-  await app.waitFor("SenseNova · 中国区 Token Plan");
-  expect(app.value("id:ai-model-input")).toBe("sensenova-6.8-flash-lite");
+  await app.press("智谱 GLM");
+  await app.waitFor("请求地址：https://open.bigmodel.cn/api/paas/v4/chat/completions");
+  expect(app.value("id:ai-model-input")).toBe("glm-4.7-flash");
   expect(app.count("id:ai-baseurl-input")).toBe(0);
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
   expect(JSON.parse(commands[0])).toEqual({
     op: "save",
-    provider: "sensenova",
-    model: "sensenova-6.8-flash-lite",
+    provider: "glm",
+    model: "glm-4.7-flash",
     base_url: "",
     clear_key: false,
   });

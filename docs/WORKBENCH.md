@@ -122,26 +122,27 @@ Web 入口启动后，保持终端打开，用浏览器访问 http://127.0.0.1:8
 
 ## 可选模型
 
-点齿轮打开「工作空间设置 → 模型与 API 配置」，也可以点输入框底部的模型名。选择供应商和接口，填写账号可用的模型 ID 和对应密钥，点「保存模型配置」。在 Agent 中点「配置模型」时，保存后点「返回 Agent」继续核对选文。
+点齿轮打开「工作空间设置 → 模型与 API 配置」，也可以点输入框底部的模型名。选择供应商和接口，确认预填的模型名称、填写对应密钥，点「保存模型配置」。如果账号无权使用预填模型，可直接改成其他可用的模型 ID。在 Agent 中点「配置模型」时，保存后点「返回 Agent」继续核对选文。
 
-| 供应商 | 接口 | 启动时可选的密钥环境变量 |
-| --- | --- | --- |
-| DeepSeek | [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion) | `DEEPSEEK_API_KEY` |
-| 通义千问 | [百炼北京地域的兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/) | `DASHSCOPE_API_KEY` |
-| Kimi | [Moonshot 国内接口](https://platform.moonshot.cn/docs/api/chat) | `MOONSHOT_API_KEY` |
-| 智谱 GLM | [智谱开放平台](https://docs.bigmodel.cn/cn/guide/start/quick-start) | `ZHIPUAI_API_KEY` |
-| OpenAI / 兼容 | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 或 [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | `OPENAI_API_KEY` |
-| Claude | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `ANTHROPIC_API_KEY` |
-| Gemini | 新选服务默认使用 [generateContent](https://ai.google.dev/api/generate-content)，旧配置保留 [Chat Completions](https://ai.google.dev/gemini-api/docs/openai) | `GEMINI_API_KEY` |
-| Grok | [xAI Chat Completions](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions) | `XAI_API_KEY` |
+| 供应商 | 预填模型 | 接口 | 启动时可选的密钥环境变量 |
+| --- | --- | --- | --- |
+| DeepSeek | [`deepseek-flash`](https://api-docs.deepseek.com/quick_start/pricing/) | [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion) | `DEEPSEEK_API_KEY` |
+| 通义千问 | [`qwen-plus`](https://help.aliyun.com/zh/model-studio/qwen-plus) | [百炼北京地域的兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/) | `DASHSCOPE_API_KEY` |
+| Kimi | [`kimi-k3.2-flash`](https://platform.kimi.com/docs/api/chat) | [Moonshot 国内接口](https://platform.moonshot.cn/docs/api/chat) | `MOONSHOT_API_KEY` |
+| 智谱 GLM | [`glm-4.7-flash`](https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash) | [智谱开放平台](https://docs.bigmodel.cn/cn/guide/start/quick-start) | `ZHIPUAI_API_KEY` |
+| OpenAI / 兼容 | [`gpt-5.4-mini`](https://developers.openai.com/api/docs/models/gpt-5.4-mini) | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 或 [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | `OPENAI_API_KEY` |
+| Claude | [`claude-haiku-5-5`](https://platform.claude.com/docs/en/models/overview) | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `ANTHROPIC_API_KEY` |
+| Gemini | [`gemini-helium`](https://aistudio.google.com/docs/models/gemini-helium) | 新选服务默认使用 [generateContent](https://ai.google.dev/api/generate-content)，旧配置保留 [Chat Completions](https://ai.google.dev/gemini-api/docs/openai) | `GEMINI_API_KEY` |
+| Grok | [`grok-4.7`](https://docs.grok.com/developers/models) | [Chat Completions](https://docs.grok.com/developers/model-capabilities/legacy/chat-completions) | `XAI_API_KEY` |
 
-- 自定义地址支持 HTTPS，本机回环可用 HTTP，如 `http://127.0.0.1:11434/v1`。要通过自定义网关使用 Anthropic Messages 或 Gemini 原生接口，选「OpenAI / 兼容」和对应接口，填网关 Base URL。只使用官方服务时直接选对应供应商。旧版商汤日日新的中国区 Token Plan 设置在「旧版兼容配置」中。
+- 设置页优先显示已保存的模型。点「恢复默认」只改当前模型名称，地址和密钥不变。预填和恢复都要点保存才会生效，打开设置不会启用云端问答。
+- 自定义地址支持 HTTPS，本机回环可用 HTTP，如 `http://127.0.0.1:11434/v1`。要通过自定义网关使用 Anthropic Messages 或 Gemini 原生接口，选「OpenAI / 兼容」和对应接口，填网关 Base URL。只使用官方服务时直接选对应供应商。
 - 供应商各自保存模型和地址。切换供应商、接口或关闭设置会清空尚未保存的密钥。切换地址时需重新输入或清除已存密钥。Windows 使用系统凭据管理器，其他系统使用本机配置目录的私有文件。已保存的密钥不会返回界面或写入笔记库。
 - 也可在启动前设置 `GEWU_PROVIDER`（`deepseek`、`qwen`、`kimi`、`glm`、`openai`、`claude`、`gemini`、`grok` 或 `sensenova`）、`GEWU_MODEL` 和对应的密钥。本机配置优先，环境变量中的模型密钥只用于官方地址。宿主会从桌面界面、文档和媒体子进程环境中移除模型密钥。保存设置不会向服务商发送测试问题或验证额度。
 
 ### 生成讲解图
 
-1. 在「讲解图模型」中设置 [OpenAI Images](https://developers.openai.com/api/reference/resources/images/methods/generate) 或兼容服务，填写支持返回 PNG 的图片模型 ID 和独立密钥。也可在启动前设置 `GEWU_IMAGE_MODEL` 和 `OPENAI_IMAGE_API_KEY`。图片配置与对话配置分开保存。
+1. 在「讲解图模型」中设置 [OpenAI Images](https://developers.openai.com/api/reference/resources/images/methods/generate) 或兼容服务。默认预填 [`gpt-image-2.6-flare`](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare)，可改用支持返回 PNG 的模型。填写独立密钥，或在启动前设置 `GEWU_IMAGE_MODEL` 和 `OPENAI_IMAGE_API_KEY`。图片配置与对话配置分开保存。
 2. 点回答下方的「生成讲解图」，草稿会带入当前问题和回答。也可以点输入框「＋ → 生成讲解图」，使用输入框中的问题和已勾选资料的摘录。优先使用当前勾选资料里的选中文字，否则最多摘录前三份资料的开头。可以直接修改或清空内容。
 3. 选择原理图、流程图或对比图。点「预览生图请求」核对完整说明、模型和地址，再点「确认生成讲解图」。一次请求生成一张 1024 × 1024 的图，服务商可能收费。预览五分钟内有效，只可确认一次。修改内容或图片配置后需要重新预览。
 4. 点击图片可放大、复制，或调整说明后再生成。讲解图只保留在本轮窗口中的近期消息里，需长期留存时请复制到支持粘贴图片的应用。文字标注和关系请对照原文核实。

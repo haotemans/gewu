@@ -1,12 +1,12 @@
 import { expect, open, test } from "nsh/test";
-import { endpoint } from "./sdk";
+import { endpoint, type ModelProfile } from "./sdk";
 
 const book = { id: "b", book: "b", kind: "book", title: "物理", rev: 1 };
 const note = { ...book, id: "n", kind: "note", title: "光学" };
 const sample = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const imageBase = "https://api.openai.com/v1/images/generations";
 
-async function launch(imagesReady = true) {
+async function launch(imagesReady = true, profiles?: ModelProfile[]) {
   const diagrams: string[] = [], saved: string[] = [], asks: string[] = [];
   const app = await open("./App.tsx", {
     width: 1360, height: 880, clock: {},
@@ -26,10 +26,12 @@ async function launch(imagesReady = true) {
         const req = JSON.parse(body!);
         if (req.op === "save") saved.push(body!);
         const image = req.op === "image-get" || req.provider === "images";
-        return { body: { provider: req.provider ?? (image ? "images" : "openai"), model: req.model ?? (image ? "diagram" : "tutor"),
-          protocol: req.protocol ?? (image ? "images" : "chat"), base_url: "",
+        const provider = req.provider ?? (image ? "images" : "openai");
+        const prior = profiles?.find((v) => v.provider === provider);
+        return { body: { provider, profiles, model: req.model ?? prior?.model ?? (profiles ? "" : image ? "diagram" : "tutor"),
+          protocol: req.protocol ?? prior?.protocol ?? (image ? "images" : "chat"), base_url: req.base_url ?? prior?.base_url ?? "",
           has_key: !image || imagesReady || req.op === "save", key_source: !image || imagesReady || req.op === "save" ? "credential" : "none",
-          endpoint: image ? imageBase : "https://api.openai.com/v1/chat/completions" } };
+          endpoint: image ? imageBase : (prior?.base_url || "https://api.openai.com/v1") + "/chat/completions" } };
       },
       ["POST " + endpoint + "preview"]: ({ body }) => ({ body: { provider: "openai", model: "tutor", request: "chat-id",
         endpoint: "https://api.openai.com/v1/chat/completions", expires: 1900000000,
@@ -46,6 +48,62 @@ async function launch(imagesReady = true) {
   await app.waitFor("光学");
   return { app, diagrams, saved, asks };
 }
+
+test("empty settings prefill all eight providers, compatible protocols and images without saving", async () => {
+  const { app, saved, asks, diagrams } = await launch(false, []);
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://api.openai.com/v1/chat/completions");
+  expect(app.count("旧版兼容配置")).toBe(0);
+  expect(app.count("商汤日日新")).toBe(0);
+  expect(app.value("id:ai-model-input")).toBe("gpt-5.4-mini");
+  for (const [name, model] of [
+    ["Responses", "gpt-5.4-mini"], ["Anthropic Messages", "claude-haiku-5-5"], ["Gemini 原生", "gemini-helium"],
+    ["Chat Completions", "gpt-5.4-mini"], ["DeepSeek", "deepseek-flash"], ["通义千问", "qwen-plus"],
+    ["Kimi", "kimi-k3.2-flash"], ["智谱 GLM", "glm-4.7-flash"], ["Claude", "claude-haiku-5-5"],
+    ["Grok", "grok-4.7"], ["Gemini", "gemini-helium"],
+  ] as const) {
+    await app.press(name);
+    expect(app.value("id:ai-model-input")).toBe(model);
+    expect(app.value("id:ai-key-input")).toBe("");
+  }
+  await app.waitFor("请求地址：https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent");
+  await app.press("讲解图模型");
+  await app.waitFor("OpenAI Images · 生图");
+  expect(app.value("id:ai-model-input")).toBe("gpt-image-2.6-flare");
+  expect(saved).toHaveLength(0);
+  expect(asks).toHaveLength(0);
+  expect(diagrams).toHaveLength(0);
+});
+
+test("saved model IDs win and restoring a default only edits the current model field", async () => {
+  const { app, saved } = await launch(true, [
+    { provider: "openai", model: "my-router", base_url: "https://gateway.example/v1" },
+    { provider: "glm", model: "my-glm" },
+    { provider: "images", model: "my-png" },
+  ]);
+  await app.press("label:工作空间设置");
+  await app.waitFor("当前实际请求地址：https://gateway.example/v1/chat/completions");
+  expect(app.value("id:ai-model-input")).toBe("my-router");
+  await app.press("Anthropic Messages");
+  expect(app.value("id:ai-model-input")).toBe("my-router");
+  await app.type("id:ai-key-input", "example");
+  const keyField = app.value("id:ai-key-input");
+  await app.press("恢复默认");
+  expect(app.value("id:ai-model-input")).toBe("claude-haiku-5-5");
+  expect(app.value("id:ai-baseurl-input")).toBe("https://gateway.example/v1");
+  expect(app.value("id:ai-key-input")).toBe(keyField);
+  await app.press("智谱 GLM");
+  expect(app.value("id:ai-model-input")).toBe("my-glm");
+  expect(app.value("id:ai-key-input")).toBe("");
+  await app.press("OpenAI / 兼容");
+  expect(app.value("id:ai-model-input")).toBe("my-router");
+  await app.press("讲解图模型");
+  await app.waitFor("OpenAI Images · 生图");
+  expect(app.value("id:ai-model-input")).toBe("my-png");
+  await app.press("恢复默认");
+  expect(app.value("id:ai-model-input")).toBe("gpt-image-2.6-flare");
+  expect(saved).toHaveLength(0);
+});
 
 test("the eight primary profiles fit the panel and images leave the chat model intact", async () => {
   const { app, saved } = await launch();
