@@ -48,8 +48,37 @@ pub struct ServeOptions {
     pub web_dir: Option<PathBuf>,
 }
 
+// The UI may disappear while a remote model is silent. Cancel those futures
+// explicitly, including jobs run on blocking workers that outlive their HTTP client.
+#[derive(Clone)]
+struct DesktopLifetime(tokio::sync::watch::Sender<bool>);
+
+impl DesktopLifetime {
+    fn new() -> Self {
+        Self(tokio::sync::watch::channel(false).0)
+    }
+
+    fn close(&self) {
+        self.0.send_replace(true);
+    }
+
+    async fn closed(&self) {
+        let mut rx = self.0.subscribe();
+        let _ = rx.wait_for(|closed| *closed).await;
+    }
+
+    async fn until_closed<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = self.closed() => None,
+            value = work => Some(value),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct App {
+    lifetime: DesktopLifetime,
     feed: changes::Feed,
     path: PathBuf,
     demo: bool,
@@ -251,7 +280,11 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
         }
     }
     if op == "changes" {
-        return app.feed.wait(body).await;
+        return app
+            .lifetime
+            .until_closed(app.feed.wait(body))
+            .await
+            .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
     }
     static PAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let pdf_op = matches!(op.as_str(), "page" | "cite");
@@ -278,7 +311,9 @@ async fn api(State(app): State<App>, Path(op): Path<String>, h: HeaderMap, body:
         #[cfg(feature = "ai")]
         if op == "ask" {
             let job = app.previews.confirm(body, false)?;
-            return tokio::runtime::Handle::current().block_on(Engine::open(app.path)?.ask(job));
+            let mut engine = Engine::open(app.path)?;
+            engine.enqueue(&job)?;
+            return outbound::run_queued(engine, job.request, app.lifetime);
         }
         local(app, &op, body)
     })
@@ -401,8 +436,10 @@ async fn illustration(State(app): State<App>, h: HeaderMap, body: Bytes) -> Repl
                 .previews
                 .confirm_illustration(input)
                 .map_err(|_| StatusCode::CONFLICT)?;
-            job.generate()
+            app.lifetime
+                .until_closed(job.generate())
                 .await
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
                 .map(Json)
                 .map_err(|_| StatusCode::BAD_GATEWAY)
         }
@@ -455,7 +492,9 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
             post(research_publication::route),
         );
     }
+    let lifetime = DesktopLifetime::new();
     let mut router = router.with_state(App {
+        lifetime: lifetime.clone(),
         path,
         demo,
         research_publication,
@@ -477,11 +516,20 @@ pub async fn serve_workbench(options: ServeOptions) -> Result<()> {
     println!("GEWU http://{HOST}");
     if let Some(ui_exe) = desktop_ui {
         let mut child = desktop_command(&ui_exe).spawn()?;
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                let _ = child.wait().await;
-            })
-            .await?;
+        let signal = lifetime.clone();
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = child.wait().await;
+            signal.close();
+        });
+        // An idle or half-written HTTP connection must not keep the single-instance
+        // lock alive. Blocking database operations still finish on runtime shutdown.
+        tokio::select! {
+            result = server => result?,
+            () = async {
+                lifetime.closed().await;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            } => {}
+        }
     } else {
         axum::serve(listener, router).await?;
     }
@@ -542,6 +590,7 @@ mod tests {
     fn sample_books_notes_and_progress() -> Result<()> {
         let path = env::temp_dir().join(format!("gewu-{}.sqlite", Uuid::new_v4()));
         let app = App {
+            lifetime: DesktopLifetime::new(),
             feed: changes::Feed::start(Engine::open(&path)?)?,
             path: path.clone(),
             demo: true,
@@ -609,6 +658,7 @@ mod tests {
     async fn ai_config_requires_session_and_never_returns_secrets() -> Result<()> {
         let path = env::temp_dir().join(format!("gewu-ai-{}.sqlite", Uuid::new_v4()));
         let app = App {
+            lifetime: DesktopLifetime::new(),
             feed: changes::Feed::start(Engine::open(&path)?)?,
             path: path.clone(),
             demo: false,

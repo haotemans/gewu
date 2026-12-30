@@ -198,6 +198,25 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
     Ok(result)
 }
 
+// Both ordinary questions and background reviews hold a blocking worker while
+// waiting for the provider. Dropping only the browser request cannot stop it.
+pub(super) fn run_queued(
+    mut engine: Engine,
+    request: Uuid,
+    lifetime: DesktopLifetime,
+) -> Result<Value> {
+    let result = tokio::runtime::Handle::current()
+        .block_on(lifetime.until_closed(engine.work(Some(request))));
+    match result {
+        Some(value) => value,
+        None => {
+            // Retire this one-shot approval. An upstream charge cannot be recalled.
+            let _ = engine.cancel_job(request);
+            Err("desktop closed during model request".into())
+        }
+    }
+}
+
 // Return once the approved request is durably enqueued. Reading, switching
 // pages and stopping the job must work while a provider is still streaming.
 pub(super) fn agent(app: &App, op: &str, body: Bytes) -> Result<Value> {
@@ -209,10 +228,11 @@ pub(super) fn agent(app: &App, op: &str, body: Bytes) -> Result<Value> {
         let permit = REVIEWS.try_acquire()?;
         let job = app.previews.confirm(body, true)?;
         let queued = engine.enqueue(&job)?;
+        let lifetime = app.lifetime.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             // work records a terminal state on error. Never log model content.
-            let _ = tokio::runtime::Handle::current().block_on(engine.work(Some(job.request)));
+            let _ = run_queued(engine, job.request, lifetime);
         });
         return Ok(queued);
     }

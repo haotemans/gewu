@@ -25,7 +25,7 @@ Web 入口启动后，保持终端打开，用浏览器访问 http://127.0.0.1:8
 
 1. 在示例库打开「导数与微分」，右侧选择「导数基础自测」，填写 4 并提交。核对解析和进度，点击左上角的书本图标回到全部笔记本。悬停可查看名称和用途。
 2. 在个人库新建笔记本，添加 Markdown，或点击「写笔记」。正文以 Markdown 源码编辑，点击「保存」写入新版本。旧版本保存冲突时保留当前编辑内容。所有数据由本地 SQLite 管理，尚未实现 Obsidian 目录双向同步。
-3. 通过两侧标题栏按钮收起资料或 Studio，拖动栏间空隙调整宽度。窄窗在顶栏切换侧栏。左侧可以筛选资料，中间输入框按模型配置显示「本地检索」或「预览提问」。选中笔记后可制作学习卡片。进度条显示已有练习记录的活动占比，同主题活动共享学习记录，累计得分另计。
+3. 通过两侧标题栏按钮收起资料或 Studio，拖动栏间空隙调整宽度。窄窗在顶栏切换侧栏。左侧可以筛选资料，输入框固定在当前对话区底部，右侧切到「对话」后草稿会一起移过去。按 `Shift+Enter` 换行，按 `Enter` 或点向上箭头检索或预览提问。点资料标签上的 × 可取消本次选用，原文件仍会保留。选中笔记后可制作学习卡片。进度条显示已有练习记录的活动占比，同主题活动共享学习记录，累计得分另计。
 4. 单个文件最多 32 MiB。Markdown 会导入为笔记，其他支持格式保留原件并尝试提取文字。Word、Excel 和 PowerPoint 的内置排版在本机运行，无需安装 Office。查看 PDF 原页需 Poppler，Office 打印预览还需 LibreOffice，均未随 Windows 包分发。
 
 练习测试与学习卡片在工作台主区打开。作答时左栏自动收起，右栏显示学习活动和进度。窗口宽度小于 930 时自动隐藏右栏。演算草稿仅供本次作答使用，不发送给评分服务。切换练习、重练或退出会清空草稿。
@@ -122,16 +122,31 @@ Web 入口启动后，保持终端打开，用浏览器访问 http://127.0.0.1:8
 
 ## 可选模型
 
-点击齿轮打开「工作空间设置 → 模型与 API 配置」，选服务，填入账号可用的模型 ID 和对应密钥，再保存。也可以直接在 Agent 中点「配置模型」或齿轮，保存后点「返回 Agent」。切换服务时会清空尚未保存的密钥和自定义地址。Windows 使用系统凭据管理器，非 Windows 开发环境使用本机配置目录的私有文件，前端只获取配置状态。
+点齿轮打开「工作空间设置 → 模型与 API 配置」，也可以点输入框底部的模型名。选择供应商和接口，填写账号可用的模型 ID 和对应密钥，点「保存模型配置」。在 Agent 中点「配置模型」时，保存后点「返回 Agent」继续核对选文。
 
-| 供应商 | 接口与配置 |
-| --- | --- |
-| Gemini | 使用 [Google 官方 Chat Completions 兼容接口](https://github.com/google-gemini/cookbook/blob/main/quickstarts/Get_started_OpenAI_Compatibility.ipynb)。用 Google AI Studio 的模型 ID 和 Gemini API Key，无需填写地址。 |
-| DeepSeek | 使用相应的模型名和密钥，留空地址可使用官方接口。 |
-| 商汤日日新 | 使用[控制台](https://platform.sensenova.cn/console)的中国区 Token Plan 密钥和套餐授权的模型，预填 `sensenova-6.8-flash-lite`，可修改。地址固定为 `https://token.sensenova.cn/v1/chat/completions`。 |
-| OpenAI / 兼容 | 支持官方服务和自定义 Base URL。远程地址使用 HTTPS，本机 HTTP 仅限回环地址。例如本机服务可填 `http://127.0.0.1:11434/v1`。 |
+| 供应商 | 接口 | 启动时可选的密钥环境变量 |
+| --- | --- | --- |
+| DeepSeek | [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion) | `DEEPSEEK_API_KEY` |
+| 通义千问 | [百炼北京地域的兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope/) | `DASHSCOPE_API_KEY` |
+| Kimi | [Moonshot 国内接口](https://platform.moonshot.cn/docs/api/chat) | `MOONSHOT_API_KEY` |
+| 智谱 GLM | [智谱开放平台](https://docs.bigmodel.cn/cn/guide/start/quick-start) | `ZHIPUAI_API_KEY` |
+| OpenAI / 兼容 | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 或 [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | `OPENAI_API_KEY` |
+| Claude | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `ANTHROPIC_API_KEY` |
+| Gemini | 新选服务默认使用 [generateContent](https://ai.google.dev/api/generate-content)，旧配置保留 [Chat Completions](https://ai.google.dev/gemini-api/docs/openai) | `GEMINI_API_KEY` |
+| Grok | [xAI Chat Completions](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions) | `XAI_API_KEY` |
 
-含 `ai` 特性的宿主也可在启动前设置 `GEWU_PROVIDER`（`gemini`、`openai`、`deepseek` 或 `sensenova`）、`GEWU_MODEL` 和对应的 `GEMINI_API_KEY`、`OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 或 `SENSENOVA_API_KEY`。本机设置优先。宿主启动桌面界面、文档处理和媒体工具时会移除上述模型密钥。该入口只通过所选模型接口收发文本，不连接 NotebookLM 账号。保存配置不发测试问题，也不验证模型额度。
+- 自定义地址支持 HTTPS，本机回环可用 HTTP，如 `http://127.0.0.1:11434/v1`。要通过自定义网关使用 Anthropic Messages 或 Gemini 原生接口，选「OpenAI / 兼容」和对应接口，填网关 Base URL。只使用官方服务时直接选对应供应商。旧版商汤日日新的中国区 Token Plan 设置在「旧版兼容配置」中。
+- 供应商各自保存模型和地址。切换供应商、接口或关闭设置会清空尚未保存的密钥。切换地址时需重新输入或清除已存密钥。Windows 使用系统凭据管理器，其他系统使用本机配置目录的私有文件。已保存的密钥不会返回界面或写入笔记库。
+- 也可在启动前设置 `GEWU_PROVIDER`（`deepseek`、`qwen`、`kimi`、`glm`、`openai`、`claude`、`gemini`、`grok` 或 `sensenova`）、`GEWU_MODEL` 和对应的密钥。本机配置优先，环境变量中的模型密钥只用于官方地址。宿主会从桌面界面、文档和媒体子进程环境中移除模型密钥。保存设置不会向服务商发送测试问题或验证额度。
+
+### 生成讲解图
+
+1. 在「讲解图模型」中设置 [OpenAI Images](https://developers.openai.com/api/reference/resources/images/methods/generate) 或兼容服务，填写支持返回 PNG 的图片模型 ID 和独立密钥。也可在启动前设置 `GEWU_IMAGE_MODEL` 和 `OPENAI_IMAGE_API_KEY`。图片配置与对话配置分开保存。
+2. 点回答下方的「生成讲解图」，草稿会带入当前问题和回答。也可以点输入框「＋ → 生成讲解图」，使用输入框中的问题和已勾选资料的摘录。优先使用当前勾选资料里的选中文字，否则最多摘录前三份资料的开头。可以直接修改或清空内容。
+3. 选择原理图、流程图或对比图。点「预览生图请求」核对完整说明、模型和地址，再点「确认生成讲解图」。一次请求生成一张 1024 × 1024 的图，服务商可能收费。预览五分钟内有效，只可确认一次。修改内容或图片配置后需要重新预览。
+4. 点击图片可放大、复制，或调整说明后再生成。讲解图只保留在本轮窗口中的近期消息里，需长期留存时请复制到支持粘贴图片的应用。文字标注和关系请对照原文核实。
+
+### 对话与练习
 
 - 普通对话支持仅选文件。文件默认用第一段可读索引，笔记用正文，续聊预览包含相应历史。全局搜索仍在本地进行。
 - 要围绕一处选文出图、出题，用「交互伴读」。Studio 出题按钮取首篇勾选的笔记，发送正文、问题、主题及当前进度。默认先审核再答题。

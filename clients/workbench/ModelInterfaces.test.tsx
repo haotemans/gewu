@@ -6,7 +6,7 @@ const note = { ...book, id: "n", kind: "note", title: "光学" };
 const sample = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const imageBase = "https://api.openai.com/v1/images/generations";
 
-async function launch() {
+async function launch(imagesReady = true) {
   const diagrams: string[] = [], saved: string[] = [], asks: string[] = [];
   const app = await open("./App.tsx", {
     width: 1360, height: 880, clock: {},
@@ -27,7 +27,8 @@ async function launch() {
         if (req.op === "save") saved.push(body!);
         const image = req.op === "image-get" || req.provider === "images";
         return { body: { provider: req.provider ?? (image ? "images" : "openai"), model: req.model ?? (image ? "diagram" : "tutor"),
-          protocol: req.protocol ?? (image ? "images" : "chat"), base_url: "", has_key: true, key_source: "credential",
+          protocol: req.protocol ?? (image ? "images" : "chat"), base_url: "",
+          has_key: !image || imagesReady || req.op === "save", key_source: !image || imagesReady || req.op === "save" ? "credential" : "none",
           endpoint: image ? imageBase : "https://api.openai.com/v1/chat/completions" } };
       },
       ["POST " + endpoint + "preview"]: ({ body }) => ({ body: { provider: "openai", model: "tutor", request: "chat-id",
@@ -68,6 +69,25 @@ test("the eight primary profiles fit the panel and images leave the chat model i
   await app.waitFor("讲解图配置已保存");
   expect(JSON.parse(saved[1])).toEqual({op:"save", provider:"images",protocol:"images",model:"diagram",base_url:"",clear_key:false});
   await app.press("label:关闭工作空间设置");
+  await app.waitFor("tutor");
+});
+
+test("first image setup returns to the edited explanation without sending the prompt", async () => {
+  const { app, diagrams, saved } = await launch(false);
+  await app.press("label:添加资料与工具");
+  await app.press("生成讲解图");
+  await app.waitFor("配置讲解图模型");
+  await app.clear("id:diagram-text");
+  await app.type("id:diagram-text", "我想看折射角的变化");
+  await app.press("配置讲解图模型");
+  await app.waitFor("OpenAI Images · 生图");
+  await app.type("id:ai-key-input", "fixture");
+  await app.press("保存讲解图配置");
+  await app.waitFor("diagram");
+  expect(app.value("id:diagram-text")).toBe("我想看折射角的变化");
+  expect(saved).toHaveLength(1);
+  expect(diagrams).toHaveLength(0);
+  await app.press("label:关闭讲解图");
   await app.waitFor("tutor");
 });
 
