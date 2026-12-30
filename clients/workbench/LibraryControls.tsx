@@ -68,15 +68,11 @@ export function StudioTool(p: { index: number; icon: string; name: string; actio
   const create = () => p.index >= 4;
   return (
     <Button onPress={p.action} accessibilityLabel={p.name} tooltip={hint(toolTips[p.index])}
-      style={{ ...rail, flex: 1, gap: 8, height: 42, paddingHorizontal: 9, borderWidth: 1, borderColor: t.hairline,
-        borderRadius: ui.radius, backgroundColor: t.paper }}
-      hoverStyle={{ borderColor: t.mistBlueBorder, boxShadow: t.lift }}
+      style={{ ...rail, flex: 1, gap: 9, height: 36, paddingHorizontal: 9, borderRadius: ui.radius }}
+      hoverStyle={{ backgroundColor: t.hover }}
       focusVisibleStyle={toolFocus()} activeStyle={{ backgroundColor: t.mistBlueSoft }}>
-      <View style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 6,
-        backgroundColor: create() ? t.lavenderSoft : t.mistBlueSoft }}>
-        <Icon name={p.icon} color={create() ? t.lavenderText : t.mistBlueText} size={15} />
-      </View>
-      <Text style={{ fontSize: 13.5, fontWeight: 550, color: t.ink, flex: 1, numberOfLines: 1 }}>{p.name}</Text>
+      <Icon name={p.icon} color={create() ? t.lavenderText : t.mistBlueText} size={16} />
+      <Text style={{ fontSize: 13.5, fontWeight: 500, color: t.ink, flex: 1, numberOfLines: 1 }}>{p.name}</Text>
     </Button>
   );
 }

@@ -2815,18 +2815,18 @@ function App() {
           focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: tokens.hover }} activeStyle={{ opacity: 0.7 }}>
           <Logo size={chromeWidth() < 245 ? 24 : 27} />
         </BaseButton>
-        <BaseButton onPress={() => form("切换笔记本")} accessibilityLabel={"切换笔记本 · " + heading()}
-          tooltip={hint(heading())} focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }}
-          style={{ ...rail, minWidth: 21, flexShrink: 1, height: 32, paddingHorizontal: chromeWidth() < 245 ? 3 : 6, gap: 4, borderRadius: 7 }}
-          hoverStyle={{ backgroundColor: tokens.hover }}>
-          <If when={bookRoom() > 32}>
+        <If when={bookRoom() > 32}>
+          <BaseButton onPress={() => form("切换笔记本")} accessibilityLabel={"切换笔记本 · " + heading()}
+            tooltip={hint(heading())} focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.7 }}
+            style={{ ...rail, minWidth: 21, flexShrink: 1, height: 32, paddingHorizontal: 6, gap: 4, borderRadius: 7 }}
+            hoverStyle={{ backgroundColor: tokens.hover }}>
             <Text style={{ numberOfLines: 1, fontSize: 13.5, fontWeight: 550, flexShrink: 1,
               maxWidth: Math.min(210,bookRoom()), color: tokens.ink }}>
               {heading()}
             </Text>
-          </If>
-          <Icon name="chevron-down" size={14} color={tokens.secondary} />
-        </BaseButton>
+            <Icon name="chevron-down" size={14} color={tokens.secondary} />
+          </BaseButton>
+        </If>
         <WorkspaceModes preference={workspace} room={chromeWidth()} locked={modeLock()} />
         <If when={canSearch()} else={<View style={{ flex: 1 }} />}>
           <WorkspaceSearch width={width()} height={height()} open={!!palette()} setOpen={(v) => palette.set(v ? "all" : undefined)}
@@ -2846,14 +2846,14 @@ function App() {
         <If when={studyMode() && chromeWidth() >= 500}>
           <ProgressMenu inBook={!!scope()} count={docs().length} done={doneActivities()} total={activities().length}
             stats={progress()} understood={visualDoneCount()} diagrams={defaultVisualExperiments.length}
-            compact percent={completionPct()} />
+            percent={completionPct()} />
         </If>
         <If when={recovery().length > 0 && chromeWidth() >= 250}>
           <Tool icon="clock" label={width() > 600 ? "待恢复 " + recovery().length : undefined}
             name={"待恢复 " + recovery().length} onPress={listRecovery} />
         </If>
         <View style={{ ...rail, gap: 3, paddingLeft: width() > 600 ? 9 : 3, borderLeftWidth: 1, borderColor: tokens.hairline }}>
-          <If when={!leftOn()}>
+          <If when={!leftOn() && chromeWidth() >= 215}>
             <Tool icon="settings" name="工作空间设置" selected={mode() === "工作空间设置"} onPress={() => configureModel()} />
           </If>
           <If when={!practicing() && !paired()}>
@@ -2900,7 +2900,8 @@ function App() {
             <SourceNavigator docs={displayDocs()} byTitle={byTitle()} sort={() => byTitle.set(!byTitle())}
               scope={scope()} archive={archived()} chosen={chosen()} query={filter()}
               current={mode() === "阅读" ? note()?.id : undefined} setQuery={(q) => filter.set(q)}
-              setChosen={(ids) => chosen.set(ids)} open={entry} add={createSource} write={writeHere}
+              setChosen={(ids) => chosen.set(ids)} open={entry} add={createSource}
+              write={workMode() && showHome() && !solo() ? undefined : writeHere}
               toggleArchive={toggleArchive} hide={() => showL.set(false)}
               settingsOpen={mode() === "工作空间设置"} settings={() => configureModel()} />
           </If>
@@ -2984,8 +2985,8 @@ function App() {
                         action={appendSelection}
                       />
                       <Button icon="sparkles" label="问 AI" action={askFromSelection} />
-                      <If when={!activeGuide()}>
-                        <Tool icon="network" label={paperWidth() > 570 ? "Agent" : undefined} name="用 PDF 选文启动 Agent"
+                      <If when={!activeGuide() && !workMode()}>
+                        <Tool icon="network" label={paperWidth() > 570 ? researchMode() ? "研读" : "Agent" : undefined} name="用 PDF 选文启动 Agent"
                           onPress={() => beginAgent(false,true)} kind="subtle" />
                       </If>
                     </View>
@@ -3757,15 +3758,12 @@ function App() {
                     <Text style={ui.caption}>恢复资料后即可继续对话。</Text>
                   </If>
                   <If when={!practicing() && !inspectorPage() && !chatTab()}>
-                    <View style={{ ...row, paddingVertical: 2 }}>
-                      <Text role="header" style={{ ...ui.section, flex: 1 }}>交互式学习 Studio</Text>
-                    </View>
                     <If when={!!scope() && !archived() && (studioFilter()==="all" || studioFilter()==="visual")}>
                       <StudyShelf items={packs()} count={selected().length} busy={busy()} available={!!docs().length}
                         all={studioFilter()==="visual"} open={openThread} start={() => beginAgent(true,false,true)} upload={createSource}/>
                     </If>
                     <If when={studioFilter() !== "visual"}>
-                      <View style={{ gap: 7 }}>
+                      <View style={{ gap: 2 }}>
                         {[0, 2, 4].map((n) => (
                           <View style={row}>
                             {[n, n + 1].map((i) => (
@@ -3851,6 +3849,7 @@ function App() {
                       {"来源  ·  " + (selected().find((d) => d.kind === "note")?.title || "请先选择笔记")}
                     </Text>
                     <Input
+                      accessibilityLabel="卡片正面"
                       style={{
                         height: 54,
                         backgroundColor: tokens.glassStrong,
@@ -3864,6 +3863,7 @@ function App() {
                       placeholder="卡片正面"
                     />
                     <Input
+                      accessibilityLabel="卡片背面"
                       style={{
                         height: 84,
                         backgroundColor: tokens.glassStrong,
@@ -3884,7 +3884,7 @@ function App() {
               <If when={sideChat() && canCompose()}>
                 <Composer side />
               </If>
-              <If when={!inspectorPage() && (practicing() || !chatTab())}>
+              <If when={!inspectorPage() && (practicing() || (!chatTab() && activities().length > 0))}>
                 <View style={{ paddingHorizontal: 18, paddingVertical: 13, gap: 8, borderTopWidth: 1, borderColor: tokens.hairline }}>
                   <View style={rail}>
                     <Text style={{ ...ui.text, flex: 1, fontWeight: 600 }}>{scope() ? "学习进度" : "全局进度"}</Text>

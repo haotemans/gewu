@@ -72,6 +72,8 @@ test("workspace layouts prioritize different tools without reloading or sending 
   await app.waitFor("id:workspace-question");
   expect(app.count("id:inspector-scroll")).toBe(0);
   expect(app.count("审阅稿")).toBe(0);
+  expect(app.count("写笔记")).toBe(0);
+  expect(app.count("新建笔记")).toBe(1);
   expect(app.count("label:查看学习进度")).toBe(0);
   expect(top("第 1 章")).toBeLessThan(top("文献.pdf"));
   expect(app.value("id:workspace-question")).toBe("未发送的思路");
@@ -121,6 +123,35 @@ test("the compact switcher preserves the visible pane and the saved mode across 
   await app.waitFor("label:侧栏 Studio");
   expect(app.storage()["gewu.workspace-mode"]).toBe("study");
   expect([...sent,...writes]).toHaveLength(0);
+});
+
+test("switching layouts parks a Studio card draft without publishing or clearing it", async () => {
+  const { app, sent, writes } = await launch();
+  await app.press("制作卡片");
+  await app.type("label:卡片正面", "定义");
+  await app.type("label:卡片背面", "草稿");
+  await app.press("label:科研模式");
+  expect(app.count("label:卡片正面")).toBe(0);
+  expect(app.count("id:side-composer")).toBe(1);
+  await app.press("label:工作模式");
+  expect(app.count("label:卡片背面")).toBe(0);
+  await app.press("label:学习模式");
+  expect(app.value("label:卡片正面")).toBe("定义");
+  expect(app.value("label:卡片背面")).toBe("草稿");
+  expect([...sent,...writes]).toHaveLength(0);
+});
+
+test("the smallest title bar leaves room for native window buttons without an orphan chevron", async () => {
+  const { app } = await launch();
+  for (const width of [182,220,252,288]) {
+    await app.setViewport(width,720);
+    expect(app.count("label:切换笔记本 · 温习")).toBe(0);
+    const mode = app.layout("id:mode-trigger")!;
+    const search = app.layout("label:搜索资料或执行操作")!;
+    const end = app.layout("label:切换右栏")!;
+    expect(mode.x + mode.width).toBeLessThanOrEqual(search.x);
+    expect(end.x + end.width).toBeLessThanOrEqual(width);
+  }
 });
 
 test("compact source names retain searchable extensions without changing titles or duplicating suffixes", async () => {

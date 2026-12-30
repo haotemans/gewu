@@ -80,11 +80,11 @@ test("top progress capsule popover and Studio interactive visual lab work with l
   expect(app.count("id:workspace-question")).toBe(0);
   expect(app.layout("id:side-composer")!.y).toBeGreaterThan(630);
   await app.press("Studio");
-  await app.waitFor("交互式学习 Studio");
+  await app.waitFor("id:studio-shelf");
 
   // Verify all three columns remain visible inside a 1280px window without pushing Studio off-screen
   await app.setViewport(1280, 800);
-  const studioBox = app.layout("交互式学习 Studio")!;
+  const studioBox = app.layout("id:studio-shelf")!;
   expect(studioBox.clipped).toBe(false);
   expect(studioBox.x + studioBox.width).toBeLessThanOrEqual(1280);
 });

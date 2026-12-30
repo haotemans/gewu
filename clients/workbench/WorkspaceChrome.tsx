@@ -22,7 +22,7 @@ export function PanelSwitch(p: { side: "left" | "right"; on: boolean; disabled?:
 
 export function ProgressMenu(p: {
   inBook: boolean; count: number; done: number; total: number; stats: Progress;
-  understood: number; diagrams: number; percent: number; compact: boolean;
+  understood: number; diagrams: number; percent: number;
 }) {
   const open = signal(false);
   return (
@@ -36,11 +36,6 @@ export function ProgressMenu(p: {
             backgroundColor: open() ? t.track : "transparent" }}
           focusVisibleStyle={toolFocus()} hoverStyle={{ backgroundColor: t.hover }}>
           <Icon name="chart-no-axes-column" color={t.mistBlueText} size={16} />
-          <If when={!p.compact}>
-            <Text style={{ ...ui.caption, fontWeight: 600, color: t.ink, ...tabularNums }}>
-              学习进度
-            </Text>
-          </If>
         </View>
       }>
       <View style={{ ...rail, justifyContent: "space-between" }}>
