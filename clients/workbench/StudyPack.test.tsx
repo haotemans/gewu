@@ -457,9 +457,26 @@ test("literal task matches require a distinct unambiguous quotation", () => {
   expect(taskMatch(pack, row)).toBe(undefined);
 });
 
+test("a paraphrased ending keeps the exact shared clause in both the task and the cited slide", () => {
+  const pack = sample();
+  pack.points[1].quote = "上午\n项目经理核实交接名单，登记缺席情况。\n下午\n负责人确认设备到货，更新库存。";
+  for (const [task, text] of [
+    ["周一上午，项目经理核实交接名单并登记缺席情况", "项目经理核实交接名单"],
+    ["下午请负责人确认设备到货并汇总", "负责人确认设备到货"],
+  ]) {
+    expect(taskMatch(pack, { task, point: 1 })).toEqual({ point: 2, text });
+    expect(taskMatch(pack, { task, point: 2 })).toBe(undefined);
+  }
+  pack.points[1].quote = "核实  🧪 现场记录";
+  expect(taskMatch(pack, { task: "核实  🧪 现场记录", point: 1 })).toBe(undefined);
+  pack.points[1].quote = "核实  🧪 现场记录表";
+  expect(taskMatch(pack, { task: "核实  🧪 现场记录表并签字", point: 1 })?.text).toBe("核实  🧪 现场记录表");
+  expect(taskMatch(pack, { task: "核实🧪现场记录表", point: 1 })).toBe(undefined);
+});
+
 test("a checklist overlap opens the other passage and changes only the note after an explicit edit", async () => {
   const { app, pack, notes, starts, commands } = await launch(true, false, false, undefined, "saved");
-  const text = "核实人数，" + quote;
+  const text = "核实人数，本次实验甲组 37 人并登记。";
   pack.checklist[0] = { task: text, point: 1 };
   const before = JSON.stringify(pack.checklist);
   await app.press("复习笔记");
@@ -467,6 +484,7 @@ test("a checklist overlap opens the other passage and changes only the note afte
   await app.press("打开学习包");
   await app.waitFor("id:pack-list");
   await app.press("id:pack-list");
+  await app.waitFor("“本次实验甲组 37 人”");
   await app.press("label:核对清单第 1 项相同文字");
   await app.waitFor("label:选择第 2 段");
   await app.waitFor("0 / 2 已完成");

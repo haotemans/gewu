@@ -19,12 +19,30 @@ export function taskCountNotice(pack: StudyPack) {
 // Skip short fragments, ambiguous evidence and already matching citations.
 export function taskMatch(pack: StudyPack, item: StudyPack["checklist"][number]) {
   if (pack.local) return;
+  // A model may join two clauses or expand the end of a task. Search
+  // *within* clauses without normalizing either the source or the task.
   const phrases = item.task.split(/[，。；：！？、“”‘’（）【】,;:!?()"\n]/)
-    .map((s) => s.trim()).filter((s) => Array.from(s.replace(/\s/g, "")).length >= 8)
-    .sort((a, b) => b.length - a.length);
+    .map((s) => ({ s, chars: Array.from(s.matchAll(/\S/gu)) }));
+  function overlap(quote: string) {
+    let best = "", need = 8;
+    for (const { s, chars } of phrases) {
+      // Each hit increases the minimum for all remaining starts in this
+      // point. Use Unicode character boundaries and keep internal spaces.
+      for (let start = 0; start + need <= chars.length; start++) {
+        while (start + need <= chars.length) {
+          const end = chars[start + need - 1];
+          const part = s.slice(chars[start].index, end.index + end[0].length);
+          if (!quote.includes(part)) break;
+          best = part;
+          need++;
+        }
+      }
+    }
+    return best;
+  }
   let match: { point: number; text: string } | undefined;
   for (const [index, point] of pack.points.entries()) {
-    const text = phrases.find((s) => point.quote.includes(s));
+    const text = overlap(point.quote);
     if (!text) continue;
     if (index + 1 === item.point || match) return;
     match = { point: index + 1, text };
