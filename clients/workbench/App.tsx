@@ -3739,8 +3739,8 @@ function App() {
                     <If when={cloud() && !archived() && selected().some((d) => d.kind === "note")}>
                       <View style={{ gap: 4 }}>
                         <Tool kind="subtle" icon="sparkles" label="基于首篇已选笔记出题" onPress={practice} />
-                        <Text style={{ ...ui.caption, numberOfLines: 1, textAlign: "center" }}>
-                          {"出题来源 · " + selected().find((d) => d.kind === "note")?.title}
+                        <Text style={{ ...ui.caption, ...filenameStyle, textAlign: "center" }}>
+                          {documentName(selected().find((d) => d.kind === "note"))}
                         </Text>
                       </View>
                     </If>

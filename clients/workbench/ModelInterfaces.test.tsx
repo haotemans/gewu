@@ -470,6 +470,7 @@ test("the eight primary profiles fit the panel and images leave the chat model i
 test("first image setup returns to the edited explanation without sending the prompt", async () => {
   const { app, diagrams, saved } = await launch(false, [
     { provider: "openai", model: "tutor", protocol: "chat", checked_models: ["tutor"] },
+    { provider: "images", model: "diagram", protocol: "images" },
   ]);
   await app.press("label:添加资料与工具");
   await app.press("生成讲解图");
