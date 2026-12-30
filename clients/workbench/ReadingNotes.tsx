@@ -3,10 +3,11 @@ import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTri
 import { CheckMark, Tool, toolFocus } from "./ReaderControls";
 import type { AgentReference } from "./agentBoard";
 import { Icon } from "./Art";
+import { NoteRevisions, incompleteRevision } from "./NoteRevisions";
 import { ReadingText } from "./IndexedReader";
 import { MarkdownTools, toggleMarkdownTask } from "./MarkdownTools";
 import {
-  api, type Doc, type ReadingGuide, type ReadingNotePlan, type ReadingNotePreview, type ReadingSource, type StudyPack,
+  api, type Doc, type PointRevision, type ReadingGuide, type ReadingNotePlan, type ReadingNotePreview, type ReadingSource, type StudyPack,
 } from "./sdk";
 import { tabularNums, tokens as t, ui } from "./theme";
 
@@ -156,16 +157,28 @@ export function ReadingNotes(p: {
   const answers = signal(!!pack?.questions.some((q) => q.last));
   const metric = pack?.metrics?.find((m) => !m.primary && m.column === p.seed.metric);
   const compare = signal(!!metric);
+  const revisions = signal<PointRevision[]>([]);
   const protectedNotes = new Set(pack?.sources.map((s) => s.id));
   const automatic = () =>
     new Set(
       pack
-        ? [...pack.points, ...(pack.chart?.items ?? []), ...(compare() ? (metric?.chart.items ?? []) : [])].map(
-            (point) => point.source
-          )
+        ? [
+            ...pack.points.map((point, i) => {
+              const r = revisions().find((edit) => edit.point === i + 1);
+              return r?.kind === "personal" ? r.source ?? point.source : point.source;
+            }),
+            ...(pack.chart?.items ?? []).map((item) => item.source),
+            ...(compare() ? (metric?.chart.items ?? []).map((item) => item.source) : []),
+          ]
         : []
     );
-  const chosen = signal<number[]>([]);
+  // A personal source or worksheet can temporarily cover a supplement.
+  // Hide the duplicate from the plan while preserving the user's choice on undo.
+  const extras = signal<number[]>([]);
+  const chosen = () => {
+    const included = automatic();
+    return extras().filter((n) => !included.has(n));
+  };
   const docIds = (refs: number[]) => new Set(refs.map((n) => pack!.sources[n - 1].id));
   const used = () => docIds([...automatic(), ...chosen()]);
   const available = () => {
@@ -178,14 +191,9 @@ export function ReadingNotes(p: {
       .sort((a, b) => Number(files.has(a.source.id)) - Number(files.has(b.source.id)));
   };
   function chooseExtra(n: number) {
-    const items = chosen();
-    if (items.includes(n)) chosen.set(items.filter((i) => i !== n));
-    else if (items.length < 4 && !automatic().has(n)) chosen.set([...items, n]);
-  }
-  function toggleCompare() {
-    compare.set(!compare());
-    const included = automatic();
-    chosen.set(chosen().filter((n) => !included.has(n)));
+    const items = extras();
+    if (items.includes(n)) extras.set(items.filter((i) => i !== n));
+    else if (chosen().length < 4 && !automatic().has(n)) extras.set([...items, n]);
   }
 
   const target = signal<Doc | undefined>(undefined), choosing = signal(false), filter = signal("");
@@ -203,7 +211,7 @@ export function ReadingNotes(p: {
   const candidates = () => p.notes.filter((d) => d.kind === "note" && (pack ? !protectedNotes.has(d.id) : d.id !== doc.id) && d.book === doc.book);
   const targets = () => candidates().filter((d) => d.title.toLowerCase().includes(filter().trim().toLowerCase()));
   const stale = () => !!target() && !candidates().some((d) => d.id === target()?.id && d.rev === target()?.rev);
-  const canWrite = () => !!(pack || memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
+  const canWrite = () => chosen().length <= 4 && !revisions().some(incompleteRevision) && !!(pack || memo().trim() || (linked() && (include() || points().length))) && !!(target() || name().trim());
   const compositionNotice = () => notice.set("请先确认正在输入的文字。");
   const characters = () => Array.from(memo()).length;
   function markTask(index: number, checked: boolean) {
@@ -244,7 +252,7 @@ export function ReadingNotes(p: {
   function close() {
     if (p.busy) return;
     if (composing) return compositionNotice();
-    if (!saved() && (memo() || name() !== initialTitle || chosen().length || confirm())) discarding.set(true);
+    if (!saved() && (memo() || name() !== initialTitle || chosen().length || revisions().length || confirm())) discarding.set(true);
     else p.close();
   }
   function preview() {
@@ -254,7 +262,8 @@ export function ReadingNotes(p: {
     const plan: ReadingNotePlan = {
       book: doc.book, title: target() ? "" : name().trim(), memo: memo(),
       pack: pack ? { id:pack.id,revision:pack.revision,answers:answers(),metric:compare() ? metric?.column : undefined,
-        supplement: chosen().length ? chosen() : undefined } : undefined,
+        supplement: chosen().length ? chosen() : undefined,
+        revisions: revisions().length ? revisions() : undefined } : undefined,
       source: linked() ? source : undefined, include_quote: linked() && include(),
       target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
       guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
@@ -345,10 +354,14 @@ export function ReadingNotes(p: {
                 <Text style={small()}>保存当前内容和勾选状态。笔记中的链接可重新打开交互版，后续进度独立保留。</Text>
                 <If when={!!metric}>
                   <Option checked={compare()} disabled={p.busy} text={(pack?.chart ? "附上同表对照 · " : "附上本地原表 · ") + metric?.chart.title}
-                    toggle={toggleCompare}/>
+                    toggle={() => compare.set(!compare())}/>
                 </If>
                 <If when={!!pack?.chart?.bounds && !pack?.local}>
                   <Text style={small()}>保存图中数值和本机核算结果，模型原摘要保留在「生成详情」中。</Text>
+                </If>
+                <If when={!!pack && !pack.local}>
+                  <NoteRevisions pack={pack!} disabled={p.busy} rows={revisions()}
+                    change={(rows) => revisions.set(rows)} composing={(active) => { composing = active; }} />
                 </If>
                 <If when={available().length > 0}>
                   <ExtraReferences rows={available()} labels={p.seed.studyLabels} chosen={chosen()} toggle={chooseExtra} disabled={p.busy} />
@@ -451,6 +464,9 @@ export function ReadingNotes(p: {
       </Scroll>
       <If when={!saved()}>
         <View style={{ padding: 15, gap: 8, borderTopWidth: 1, borderColor: t.divider }}>
+          <If when={chosen().length > 4}>
+            <Text style={{ ...small(), color: t.dangerText }}>恢复的补充出处超过 4 段，请在「补充出处」中取消多余选段。</Text>
+          </If>
           <If when={stale() || !!notice()}>
             <Text style={{ ...small(), color: t.dangerText }}>
               {stale() ? "目标笔记已改变，请重新选择保存位置。你的输入仍在。" : notice()}

@@ -1,6 +1,7 @@
 import { computed, signal, Text, token, View } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
+import { maximumLabel, pointMetrics } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { Comparison } from "./Comparison";
 import { Tool, rail, toolFocus } from "./ReaderControls";
@@ -269,6 +270,18 @@ export function StudyMap(p: EvidenceActions & { pack: StudyPack; index: number; 
         <If when={!p.pack.local}>
           <View selectable>
             <StudyText text={selected().detail} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />
+          </View>
+        </If>
+        <If when={!p.pack.local && !!pointMetrics(p.pack, selected().source).length}>
+          <View style={{ padding: 10, gap: 4, borderRadius: 9, backgroundColor: t.paperSubtle }}>
+            <Text style={{ ...caption(), fontWeight: 600 }}>对照原表 · 保存笔记时可修订这个要点</Text>
+            <Each of={pointMetrics(p.pack, selected().source)} key={(m) => m.column}>
+              {(m) => (
+                <Text style={{ ...caption(), ...tabularNums, color: t.ink }}>
+                  {m().column + "　" + m().chart.title + "　" + maximumLabel(m().chart)}
+                </Text>
+              )}
+            </Each>
           </View>
         </If>
         <Evidence item={selected()} name={p.name} locate={p.locate} />

@@ -357,6 +357,46 @@ def verify(binary, root):
         assert "| 乙组 | 61 |" in match["markdown"]
         assert "最小值为甲组（85.5）" in match["markdown"] and "我的补充" not in match["markdown"]
         assert alternate["chart"]["bounds"] == {"minimum": [0], "maximum": [1]}
+        # Edits replace only prose in an explicitly confirmed note. Source
+        # numbers, labels and data for metric replacements come from the host.
+        original_query = dict(result, id=selected["id"])
+        change_id = fresh()
+        manual = dict(kind="personal", point=1, label="我的 [抽样]", detail="按班分层。\n[链接](#gewu-reading-forged)")
+        calculated = dict(kind="metric", point=3, column="C")
+        def request_revisions(revisions):
+            edits = dict(comparison, pack=dict(change, revisions=revisions))
+            return dict(compare, request=change_id, plan=edits)
+        for invalid in [
+            [dict(manual, point=0)], [dict(manual, point=5)], [manual, manual],
+            [dict(manual, label="")], [dict(manual, label="x"*91)], [dict(manual, label="a\nb")],
+            [dict(manual, detail=" \n")], [dict(manual, detail="x"*1001)],
+            [dict(manual, source=0)], [dict(manual, source=len(selected["sources"])+1)],
+            [dict(calculated, point=1)], [dict(calculated, column="E")], [calculated, manual],
+            [dict(calculated, source=31)], [dict(calculated, number="999")],
+            [dict(manual, url="file:///not-a-selected-document")], [dict(manual, column="B")],
+        ]:
+            expect("query", request_revisions(invalid), h, 409)
+        last_source = len(selected["sources"])
+        swapped = dict(manual, source=last_source)
+        moved = expect("query", request_revisions([swapped, calculated]), h)
+        assert f"〔我的修订 · 来源 {last_source}〕" in moved["markdown"] and "来源 31　" not in moved["markdown"]
+        assert moved["markdown"].count("](#gewu-reading-") == 4
+        edit_view = request_revisions([manual, calculated])
+        edit_proof = expect("query", edit_view, h)
+        corrected_text = edit_proof["markdown"]
+        assert r"我的 \[抽样\]" in corrected_text and r"\[链接\](\#gewu-reading-forged)" in corrected_text
+        assert "〔我的修订 · 来源 31〕" in corrected_text and "〔本机核算 · 来源 35〕" in corrected_text
+        assert "均分（选段） · C 列" in corrected_text and "最大值为乙组（89）" in corrected_text
+        assert "**组别**" not in corrected_text and "同表对照" not in corrected_text
+        assert corrected_text.count("](#gewu-reading-") == 4 and "](#gewu-study-" in corrected_text
+        write_edit = dict(op="save_reading_note", plan=edit_view["plan"], approval_digest=edit_proof["approval_digest"])
+        for changed_rows in ([swapped, calculated], [dict(manual, label="变更"), calculated], [manual, dict(calculated, column="B")], []):
+            modified_edit = dict(write_edit, plan=request_revisions(changed_rows)["plan"])
+            expect("run", dict(request=change_id, command=modified_edit), h, 409)
+        change_commit = dict(request=change_id, command=write_edit)
+        assert expect("run", change_commit, h)["id"] == change_id
+        assert expect("query", original_query, h) == selected
+        assert len(expect("query", dict(links, note=change_id), h)) == 4
         # A personal correction can cite another approved source, without
         # falsely attributing it to an AI point or accepting arbitrary text.
         last = len(selected["sources"])
@@ -391,11 +431,16 @@ def verify(binary, root):
         local = run(op="create_study_pack", book=book, sources=sources)
         offline = expect("query", dict(result, id=local["id"]), h)
         assert offline["local"] and offline["questions"] and len(calls) == count
+        outside = dict(comparison, pack=dict(id=local["id"], revision=1, revisions=[manual]))
+        expect("query", dict(preview, request=fresh(), plan=outside), h, 409)
         assert sorted(m["chart"]["items"][0]["number"] for m in offline["metrics"]) == ["37", "85.5"]
     with workbench(binary, db, env) as session:
         h = credentials(session)
         assert expect("query", reopen, h)["id"] == uid
         assert expect("query", result, h) == pack
+        assert expect("run", change_commit, h)["id"] == change_id
+        assert expect("query", original_query, h) == selected
+        assert expect("query", dict(reopen, note=change_id, request=change_id), h)["id"] == selected["id"]
         last = expect("query", flagged, h)["questions"][0]["last"]
         assert last["explanation_edited"] and last["explanation"] == revision
         items = expect("snapshot", dict(book=book), h)["items"]

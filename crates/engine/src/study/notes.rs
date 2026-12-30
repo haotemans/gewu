@@ -1,6 +1,6 @@
-//! Render from the verified pack again at preview and commit. No Markdown,
-//! answer, checked state, source ID or URL supplied by the model/client is
-//! accepted as the published snapshot.
+//! Render from the verified pack again at preview and commit. Personal
+//! revisions are marked and literal. Answers, checked state, source IDs,
+//! chart values, and URLs always come from the host.
 use super::*;
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -61,6 +61,88 @@ fn table(out: &mut String, chart: &Chart, heading: &str) {
 }
 
 pub(super) fn overview(pack: &Pack, checked: &[usize], include_worksheet: bool) -> String {
+    render(pack, checked, include_worksheet, &Default::default())
+}
+
+struct Revision {
+    source: usize,
+    label: String,
+    detail: String,
+    origin: &'static str,
+}
+
+type Revisions = std::collections::BTreeMap<usize, Revision>;
+
+fn verified_revisions(
+    loaded: &Loaded,
+    metrics: &[chart::Metric<'_>],
+    edits: &[reading_note::PointRevision],
+) -> Result<Revisions> {
+    use reading_note::PointRevision::{Metric, Personal};
+    let pack = &loaded.pack;
+    if edits.len() > pack.points.len() || (pack.local && !edits.is_empty()) {
+        return Err("only Agent study points can be revised in a note".into());
+    }
+    let mut rows = Revisions::new();
+    for edit in edits {
+        let &n = match edit {
+            Personal { point, .. } | Metric { point, .. } => point,
+        };
+        let original = at(&pack.points, n)?;
+        if rows.last_key_value().is_some_and(|(&prev, _)| n <= prev) {
+            return Err("revise each point once in source order".into());
+        }
+        let row = match edit {
+            Personal {
+                label,
+                detail,
+                source,
+                ..
+            } => {
+                let source = source.unwrap_or(original.source);
+                at(&loaded.sources, source)?;
+                if !single_line(label, 90) || !bounded(detail, 1000) {
+                    return Err("invalid personal study point revision".into());
+                }
+                Revision {
+                    source,
+                    label: label.clone(),
+                    detail: detail.clone(),
+                    origin: "我的修订",
+                }
+            }
+            Metric { column, .. } => {
+                // Resolve the column anew. A metric elsewhere in the same
+                // pack is not evidence for this particular numbered point.
+                let chart = &metrics
+                    .iter()
+                    .find(|m| {
+                        m.column == column
+                            && m.chart.items.iter().all(|b| b.source == original.source)
+                    })
+                    .ok_or("select a verified column from this point's own excerpt")?
+                    .chart;
+                Revision {
+                    source: original.source,
+                    label: format!("{} · {column} 列", chart.title),
+                    detail: chart
+                        .comparison()
+                        .ok_or("unavailable worksheet comparison")?,
+                    origin: "本机核算",
+                }
+            }
+        };
+        rows.insert(n, row);
+    }
+    Ok(rows)
+}
+
+fn render(
+    pack: &Pack,
+    checked: &[usize],
+    include_worksheet: bool,
+    revisions: &Revisions,
+) -> String {
     let kind = if pack.local {
         "本地原文摘录"
     } else {
@@ -70,7 +152,9 @@ pub(super) fn overview(pack: &Pack, checked: &[usize], include_worksheet: bool) 
         "## {}\n\n{}　\n{}\n\n### {}\n",
         plain(&pack.title),
         kind,
-        if !pack.local && (pack.chart.is_some() || include_worksheet) {
+        if !revisions.is_empty() {
+            "已修订部分要点。学习包保留模型原稿，清单和自测仍对应原要点编号。".into()
+        } else if !pack.local && (pack.chart.is_some() || include_worksheet) {
             "图表比较取自下方已核对的数值。模型原摘要可在学习包的「生成详情」中查看。".into()
         } else if pack.chart_omitted {
             "模型图表未通过原文核对，已略过。请在学习包的「生成详情」中核对模型原摘要。".into()
@@ -88,6 +172,18 @@ pub(super) fn overview(pack: &Pack, checked: &[usize], include_worksheet: bool) 
         } else {
             String::new()
         };
+        if let Some(revision) = revisions.get(&(i + 1)) {
+            let _ = write!(
+                out,
+                "\n{}. **{}**{parent}　{} 〔{} · 来源 {}〕",
+                i + 1,
+                plain(&revision.label),
+                plain(&revision.detail),
+                revision.origin,
+                revision.source
+            );
+            continue;
+        }
         let _ = write!(
             out,
             "\n{}. **{}**{parent}　{} 〔来源 {}〕",
@@ -128,12 +224,22 @@ pub(crate) fn snapshot(
     if loaded.revision != plan.revision {
         return Err("study checklist changed, preview again".into());
     }
-    let mut text = overview(&loaded.pack, &loaded.checked, plan.metric.is_some());
+    let metrics = if plan.metric.is_some() || !plan.revisions.is_empty() {
+        loaded.metrics()
+    } else {
+        Vec::new()
+    };
+    let revisions = verified_revisions(&loaded, &metrics, &plan.revisions)?;
+    let mut text = render(
+        &loaded.pack,
+        &loaded.checked,
+        plan.metric.is_some(),
+        &revisions,
+    );
     let mut refs = BTreeSet::new();
     if let Some(column) = plan.metric.as_deref() {
-        let extra = loaded
-            .metrics()
-            .into_iter()
+        let extra = metrics
+            .iter()
             .find(|m| !m.primary && m.column == column)
             .ok_or("choose a comparable column from the same approved worksheet")?;
         let kind = if loaded.pack.chart.is_some() {
@@ -200,7 +306,14 @@ pub(crate) fn snapshot(
             )?;
         }
     }
-    refs.extend(loaded.pack.points.iter().map(|p| p.source));
+    refs.extend(
+        loaded
+            .pack
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, point)| revisions.get(&(i + 1)).map_or(point.source, |r| r.source)),
+    );
     if let Some(c) = loaded.pack.chart {
         refs.extend(c.items.iter().map(|bar| bar.source));
     }

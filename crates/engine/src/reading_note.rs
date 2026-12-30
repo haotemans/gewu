@@ -10,6 +10,24 @@ pub struct NoteTarget {
     rev: i64,
 }
 
+/// A note may replace the prose of a numbered study point. Its evidence,
+/// parent and the learning activity always come from the original pack.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum PointRevision {
+    Personal {
+        point: usize,
+        label: String,
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<usize>,
+    },
+    Metric {
+        point: usize,
+        column: String,
+    },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PackSnapshot {
@@ -21,6 +39,8 @@ pub(super) struct PackSnapshot {
     pub metric: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supplement: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<PointRevision>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

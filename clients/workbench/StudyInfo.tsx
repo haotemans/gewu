@@ -156,6 +156,14 @@ export function highlights(series: StudyChart) {
   ];
 }
 
+// Match the exact excerpt number. A second worksheet, or another selected
+// range of the same worksheet, is not evidence for this point.
+export function pointMetrics(pack: StudyPack, source: number) {
+  return (pack.metrics ?? []).filter(({ chart }) =>
+    !!chart.bounds && !!chart.items.length && chart.items.every((item) => item.source === source)
+  );
+}
+
 // A metric's maximum may be on a different row than its neighbour's.
 export function maximumLabel(series: StudyChart) {
   const rows = series.bounds?.maximum;

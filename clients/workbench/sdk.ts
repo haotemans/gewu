@@ -202,8 +202,11 @@ export type AgentStatus = AgentSummary & { structured?: boolean; steps: AgentSte
 export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
+export type PointRevision =
+  | { kind: "personal"; point: number; label: string; detail: string; source?: number }
+  | { kind: "metric"; point: number; column: string };
 export type ReadingNotePlan = {
-  pack?: { id: string; revision: number; answers: boolean; metric?: string; supplement?: number[] };
+  pack?: { id: string; revision: number; answers: boolean; metric?: string; supplement?: number[]; revisions?: PointRevision[] };
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };

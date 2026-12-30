@@ -918,3 +918,107 @@ test("a new task respects the explicit library order even after resampling", asy
   expect(orders.map((r) => r.documents)).toEqual([docs, docs]);
   expect([...previews, ...starts]).toHaveLength(0);
 });
+
+test("note corrections use the point's own column, keep the original and survive preview and back", async () => {
+  const { app, pack, notes, starts } = await launch();
+  pack.metrics = [
+    { column: "B", primary: true, chart: pack.chart! },
+    { column: "C", primary: false, chart: { ...pack.chart!, title: "记录数" } },
+  ];
+  const original = JSON.stringify(pack.points);
+  await app.press("id:studio-generate");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-map");
+  await app.press("id:pack-map");
+  await app.press("label:下个要点");
+  await app.waitFor("对照原表 · 保存笔记时可修订这个要点");
+  await app.press("id:pack-save");
+  await app.waitFor("核对和修订要点");
+  await app.press("核对和修订要点");
+  await app.press("label:使用 C 列核算结果");
+  await app.waitFor("已采用");
+  await app.press("id:note-point-1");
+  expect(app.count("label:使用 C 列核算结果")).toBe(0);
+  await app.press("自己修订");
+  await app.waitFor("id:note-point-detail");
+  await app.clear("id:note-point-detail");
+  expect(app.enabled("预览笔记")).toBe(false);
+  await app.clear("id:note-point-label");
+  await app.type("id:note-point-label", "个人理解");
+  await app.type("id:note-point-detail", "先核对抽样条件。");
+  await app.press("更换出处");
+  await app.press("id:note-point-source-2");
+  await app.waitFor("笔记来源 2 · 第二讲.docx");
+  await app.press("id:note-point-2");
+  await app.waitFor("已修订 2 项 · 只影响这篇笔记");
+  await app.press("label:关闭随读笔记");
+  await app.waitFor("放弃这次笔记");
+  await app.press("继续写");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[0]).plan.pack.revisions).toEqual([
+    { kind: "personal", point: 1, label: "个人理解", detail: "先核对抽样条件。", source: 2 },
+    { kind: "metric", point: 2, column: "C" },
+  ]);
+  await app.press("返回编辑");
+  await app.waitFor("核对和修订要点");
+  await app.press("核对和修订要点");
+  await app.waitFor("id:note-point-detail");
+  expect(app.value("id:note-point-detail")).toBe("先核对抽样条件。");
+  await app.press("恢复原稿");
+  await app.press("id:note-point-2");
+  await app.press("恢复原稿");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[1]).plan.pack.revisions === undefined).toBe(true);
+  expect(JSON.stringify(pack.points)).toBe(original);
+  expect(starts).toHaveLength(1);
+});
+
+
+test("a replacement source already chosen as an extra appears exactly once and can be restored", async () => {
+  const { app, pack, notes } = await launch();
+  pack.sources.push({ ...pack.sources[1], part: 2, quote: "同分才比较用时。" });
+  await app.press("id:studio-generate");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-save");
+  await app.press("id:pack-save");
+  await app.press("补充出处");
+  await app.press("id:note-extra-3");
+  await app.press("核对和修订要点");
+  await app.press("自己修订");
+  await app.press("更换出处");
+  await app.press("id:note-point-source-3");
+  await app.waitFor("笔记来源 3 · 第二讲.docx");
+  expect(app.count("id:note-extra-3")).toBe(0);
+  expect(app.count("id:note-extra-1")).toBe(1);
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  const plan = JSON.parse(notes[0]).plan.pack;
+  expect(plan.supplement === undefined).toBe(true);
+  expect(plan.revisions).toEqual([{
+    kind: "personal", point: 1, label: pack.points[0].label, detail: pack.points[0].detail, source: 3,
+  }]);
+  await app.press("返回编辑");
+  await app.press("核对和修订要点");
+  await app.press("恢复原稿");
+  await app.press("补充出处");
+  expect(app.count("id:note-extra-3")).toBe(1);
+  expect(app.count("id:note-extra-1")).toBe(0);
+  await app.waitFor("已补充 1 / 4 段");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[1]).plan.pack.supplement).toEqual([3]);
+});
+
+test("a local quotation is never displayed as a model claim to revise", async () => {
+  const { app } = await launch(false);
+  await app.press("id:studio-generate");
+  await app.press("本地摘录");
+  await app.waitFor("id:pack-save");
+  await app.press("id:pack-save");
+  await app.waitFor("预览笔记");
+  expect(app.count("核对和修订要点")).toBe(0);
+});
