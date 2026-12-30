@@ -14,11 +14,16 @@ const bandGap = 0.35;
 // Scrubbing the chart can change the readout, but only an explicit action
 // on a label may change which passage will be used for a note or guide.
 export function Comparison(p: {
-  data: Quantity[]; index: number; inspect: (i: number) => void; select: (i: number) => void;
+  data: Quantity[]; index: number; inspect?: (i: number) => void; select: (i: number) => void;
   testID: string; label: string; line?: boolean;
 }) {
   const windows = platform.os === "windows";
   const width = signal(0);
+  // Plot reports both pointer and keyboard exploration. In a study pack
+  // this is a temporary tooltip, never a change to the cited data row.
+  const hovering = signal<number | null>(null);
+  const shown = () => p.data[hovering() ?? p.index] ?? p.data[p.index];
+  const reading = () => shown()?.label + "　" + shown()?.display;
   const labelFits = computed(() => !width() || p.data.every((d) =>
     (Array.from(d.display).length * 8 + 10) * p.data.length <= width()
   ));
@@ -65,9 +70,20 @@ export function Comparison(p: {
         <Plot data={p.data} y="value" xScale={{ type: "band", paddingInner: bandGap, paddingOuter: bandGap / 2 }}
           yScale={{ type: "linear", domain: [floor(), ceiling()] }}
           accessibilityLabel={p.label}
-          accessibilityValue={{ text: p.data[p.index]?.label + " " + p.data[p.index]?.display }}
+          accessibilityValue={{ text: reading() }}
+          tooltipPlacement="pointer"
+          tooltipContent={p.inspect ? undefined : (
+            <View style={{ borderRadius: 8, borderWidth: 1, borderColor: t.borderStrong, paddingHorizontal: 10,
+              paddingVertical: 6, backgroundColor: t.paper, maxWidth: 230, pointerEvents: "none" }}>
+              <Text style={{ ...caption(), ...tabularNums, color: t.ink, fontWeight: 600, numberOfLines: 2 }}>{reading()}</Text>
+            </View>
+          )}
           testID={p.testID} interactive style={{ height: plotHeight }}
-          onHoverChange={(e) => { if (e.index !== null && p.data[e.index]) p.inspect(e.index); }}>
+          onHoverChange={({ index }) => {
+            if (p.inspect) {
+              if (index !== null && p.data[index]) p.inspect(index);
+            } else hovering.set(index);
+          }}>
           <If when={!!p.line} else={
             <Bar value="value" label={labelFits() ? "display" : undefined} inactiveOpacity={0.45}
             cornerRadii={{ topLeft: 7, topRight: 7 }} style={windows ? { fill: "none" } : undefined}

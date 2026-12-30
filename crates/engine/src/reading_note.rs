@@ -12,20 +12,22 @@ pub struct NoteTarget {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PackSnapshot {
-    id: Uuid,
-    revision: i64,
+pub(super) struct PackSnapshot {
+    pub id: Uuid,
+    pub revision: i64,
     #[serde(default)]
-    answers: bool,
+    pub answers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    metric: Option<String>,
+    pub metric: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplement: Vec<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadingNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pack: Option<PackSnapshot>,
+    pack: Option<Box<PackSnapshot>>,
     book: Uuid,
     source: Option<Selection>,
     target: Option<NoteTarget>,
@@ -128,15 +130,8 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
         {
             return Err("choose a study pack or an excerpt".into());
         }
-        let (text, sources) = study::snapshot(
-            db,
-            plan.book,
-            pack.id,
-            pack.revision,
-            pack.answers,
-            pack.metric.as_deref(),
-            plan.target.as_ref().map(|t| t.id),
-        )?;
+        let (text, sources) =
+            study::snapshot(db, plan.book, pack, plan.target.as_ref().map(|t| t.id))?;
         sections.push(pack_link(request));
         sections.push(text);
         let mut links = String::from("### 资料来源\n");
@@ -148,8 +143,13 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
                 String::new()
             };
             pins.push(pin);
+            let kind = if pack.supplement.contains(&i) {
+                "我的补充 · "
+            } else {
+                ""
+            };
             links.push_str(&format!(
-                "\n- 来源 {i}　{}{label} · 版本 {}　{ANCHOR}{request}-{})",
+                "\n- {kind}来源 {i}　{}{label} · 版本 {}　{ANCHOR}{request}-{})",
                 literal(&doc.title),
                 doc.rev,
                 pins.len()

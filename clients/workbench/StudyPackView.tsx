@@ -2,7 +2,7 @@ import { effect, keymap, signal, Text, token, View } from "nsh";
 import { Button, Checkbox, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { CheckMark, hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
-import { sourcesByDocument, StudyInfo } from "./StudyInfo";
+import { sourcesByDocument, StudyBounds, StudyInfo } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { DraftReview, SingleChoice, SubmitAnswer, choiceName } from "./StudyReview";
 import { chartState, Evidence, StudyData, StudyMap, type EvidenceActions } from "./StudyVisuals";
@@ -264,6 +264,8 @@ export function StudyPackView(
       p.update({ ...pack, checked: change.checked, revision: change.revision });
     });
   }
+  const series = () => metric()?.chart ?? p.pack.chart;
+  const computedHeader = () => !!series()?.bounds && (active() === "chart" || (!!p.pack.chart && !p.pack.local));
   const groups = sourcesByDocument(p.pack);
   const used = groups.filter((g) => g.refs.length).length;
   return (
@@ -290,25 +292,43 @@ export function StudyPackView(
         <Text role="header" style={{ fontSize: 23, fontWeight: 700, lineHeight: 32, color: t.ink }}>
           {p.pack.title}
         </Text>
-        <View selectable>
-          <If
-            when={summaryLong() && !expanded()}
-            else={<StudyText text={p.pack.summary} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />}
-          >
-            <Text style={{ color: t.ink, fontSize: 15, lineHeight: 24, numberOfLines: compact() ? 2 : 3 }}>
-              {p.pack.summary}
-            </Text>
-          </If>
-        </View>
-        <If when={summaryLong()}>
-          <View style={rail}>
-            <Tool
-              label={expanded() ? "收起摘要" : "展开摘要"}
-              icon={expanded() ? "chevron-up" : "chevron-down"}
-              compact
-              onPress={() => expanded.set(!expanded())}
-            />
-          </View>
+        <If
+          when={computedHeader()}
+          else={
+            <>
+              <View selectable>
+                <If
+                  when={summaryLong() && !expanded()}
+                  else={<StudyText text={p.pack.summary} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />}
+                >
+                  <Text style={{ color: t.ink, fontSize: 15, lineHeight: 24, numberOfLines: compact() ? 2 : 3 }}>
+                    {p.pack.summary}
+                  </Text>
+                </If>
+              </View>
+              <If when={summaryLong()}>
+                <View style={rail}>
+                  <Tool
+                    label={expanded() ? "收起摘要" : "展开摘要"}
+                    icon={expanded() ? "chevron-up" : "chevron-down"}
+                    compact
+                    onPress={() => expanded.set(!expanded())}
+                  />
+                </View>
+              </If>
+            </>
+          }
+        >
+          <StudyBounds
+            chart={series()!}
+            index={chart.index()}
+            select={(i) => {
+              chart.index.set(i);
+              generationInfo.set(false);
+              selectTab("chart");
+              p.top();
+            }}
+          />
         </If>
       </View>
       <Tabs accessibilityLabel="学习包内容" style={segmentedTrackStyle()}>

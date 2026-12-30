@@ -226,6 +226,9 @@ def verify(binary, root):
         assert "实验班 B2 是 37" in md and "对照试验需要什么" not in md
         assert md.count("](#gewu-reading-") == 4 and "- [x] 核对" in md and "实验班" in md
         assert "| 乙组 | 61 |" in md and "](#gewu-study-" in md
+        assert "取自本次研究资料" not in md and pack["summary"] == "取自本次研究资料。"
+        assert "最小值为甲组（37）" in md and "最大值为乙组（61）" in md
+        assert pack["chart"]["bounds"] == {"minimum": [0], "maximum": [1]}
         commit = dict(request=note, command=dict(op="save_reading_note", plan=plan,
                                                 approval_digest=proof["approval_digest"]))
         changed = dict(plan, pack=dict(id=uid, revision=2, answers=False))
@@ -281,6 +284,30 @@ def verify(binary, root):
         match = expect("query", compare, h)
         assert "同表对照 · 均分" in match["markdown"] and "| 甲组 | 85.5 |" in match["markdown"]
         assert "| 乙组 | 61 |" in match["markdown"]
+        assert "最小值为甲组（85.5）" in match["markdown"] and "我的补充" not in match["markdown"]
+        assert alternate["chart"]["bounds"] == {"minimum": [0], "maximum": [1]}
+        # A personal correction can cite another approved source, without
+        # falsely attributing it to an AI point or accepting arbitrary text.
+        last = len(selected["sources"])
+        def supplemental(nums):
+            item = dict(comparison["pack"], supplement=nums)
+            return dict(compare, plan=dict(comparison, pack=item))
+        for invalid in ([0], [last+1], [last,last], [31], [1,2,3,4,5], ["x"]):
+            expect("query", supplemental(invalid), h, 409)
+        both = supplemental([last])
+        check = expect("query", both, h)
+        assert f"我的补充 · 来源 {last}　预习" in check["markdown"]
+        assert check["approval_digest"] != match["approval_digest"]
+        bad = dict(op="save_reading_note", plan=both["plan"], approval_digest=match["approval_digest"])
+        expect("run", dict(request=extra_note, command=bad), h, 409)
+        copy = fresh()
+        proof_copy = expect("query", dict(both,request=copy),h)
+        attach = dict(bad, approval_digest=proof_copy["approval_digest"])
+        expect("run", dict(request=copy, command=attach),h)
+        refs = expect("query",dict(links,note=copy),h)
+        assert [r["id"] for r in refs] == [*ids,extra]
+        cited = dict(op="reading_note_source",book=book,note=copy,request=copy,index=len(refs))
+        assert expect("query",cited,h)==body["context"]["sources"][-1]
         for col in ("B", "D", "C2", "outside"):
             expect("query", dict(compare, plan=dict(comparison, pack=dict(change, metric=col))), h, 409)
         write_table = dict(op="save_reading_note", plan=comparison, approval_digest=match["approval_digest"])

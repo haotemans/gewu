@@ -150,7 +150,10 @@ export type ReadingLink = Source & { request: string; pack?: string };
 export type StudyCoverage = { id: string; parts: number; included: number; chars: number; used: number };
 export type StudySelection = { sources: ReadingSource[]; coverage: StudyCoverage[]; budget: number };
 export type StudyItem = { source: number; label: string; quote: string };
-export type StudyChart = { title: string; unit: string; items: (StudyItem & { number: string })[] };
+export type StudyChart = {
+  title: string; unit: string; items: (StudyItem & { number: string })[];
+  bounds?: { minimum: number[]; maximum: number[] };
+};
 export type StudyMetric = { column: string; primary: boolean; chart: StudyChart };
 export type StudyQuestion = {
   id: string; point: number; prompt: string; choices: string[];
@@ -198,7 +201,7 @@ export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
 export type ReadingNotePlan = {
-  pack?: { id: string; revision: number; answers: boolean; metric?: string };
+  pack?: { id: string; revision: number; answers: boolean; metric?: string; supplement?: number[] };
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };

@@ -357,7 +357,6 @@ export function StudyData(p: EvidenceActions & { chart: StudyChart; state: Retur
             line={mode() === "折线"}
             testID="study-chart"
             label={p.chart.title}
-            inspect={(i) => index.set(i)}
             select={(i) => index.set(i)}
           />
         }

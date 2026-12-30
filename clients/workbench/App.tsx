@@ -2308,10 +2308,10 @@ function App() {
     agent.set({key:crypto.randomUUID(),doc:first.doc,clips,goal:value.prompt ?? "",study:true,pack:value});
     guidePaused.set(false);
   }
-  function writePack(pack: StudyPack, metric?: string) {
+  function writePack(pack: StudyPack, studyLabels: string[], metric?: string) {
     const current=agent();
     if (!current || !leave() || pack.book!==scope()) return;
-    writing.set({doc:current.doc,label:pack.title,pack,metric});
+    writing.set({ doc: current.doc, label: pack.title, pack, studyLabels, metric });
   }
   function beginAgent(fromComposer = false, fromPaper = false, study = false) {
     if (!leave()) return;

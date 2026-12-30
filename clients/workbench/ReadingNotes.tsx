@@ -11,7 +11,7 @@ import {
 import { tabularNums, tokens as t, ui } from "./theme";
 
 export type WritingSeed = {
-  doc: Doc; label: string; pack?: StudyPack; metric?: string; reference?: AgentReference; equations?: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
+  doc: Doc; label: string; pack?: StudyPack; studyLabels?: string[]; metric?: string; reference?: AgentReference; equations?: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
 };
 type Confirm = { request: string; plan: ReadingNotePlan; preview: ReadingNotePreview };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
@@ -62,6 +62,82 @@ function Option(p: { text: string; checked: boolean; disabled: boolean; toggle: 
   );
 }
 
+function ExtraReferences(p: {
+  rows: { source: StudyPack["sources"][number]; n: number }[];
+  labels?: string[];
+  chosen: number[];
+  disabled: boolean;
+  toggle: (n: number) => void;
+}) {
+  const expanded = signal(false);
+  const full = signal(0);
+  const name = (r: (typeof p.rows)[number]) => "来源 " + r.n + " · " + (p.labels?.[r.n - 1] ?? r.source.title);
+  return (
+    <View style={{ gap: 7 }}>
+      <View style={row}>
+        <Tool
+          compact
+          label={expanded() ? "收起补充出处" : "补充出处"}
+          icon={expanded() ? "chevron-up" : "quote"}
+          disabled={p.disabled}
+          onPress={() => expanded.set(!expanded())}
+        />
+        <Text style={{ ...small(), ...tabularNums, flex: 1 }}>
+          {p.chosen.length ? "已补充 " + p.chosen.length + " / 4 段" : "从尚未引用的选段中选取"}
+        </Text>
+      </View>
+      <If when={expanded()}>
+        <Text style={small()}>选择支持你个人判断的原文，最多 4 段。在笔记中标为「我的补充」。</Text>
+        <Scroll style={{ maxHeight: 212, backgroundColor: t.paper, borderRadius: 9 }}>
+          <Each of={p.rows} key={(r) => r.n}>
+            {(r) => (
+              <View style={{ borderBottomWidth: 1, borderColor: t.hairline }}>
+                <View style={{ ...row, paddingRight: 7 }}>
+                  <Checkbox
+                    accessibilityLabel={"补充" + name(r())}
+                    checked={p.chosen.includes(r().n)}
+                    testID={"note-extra-" + r().n}
+                    disabled={p.disabled || (!p.chosen.includes(r().n) && p.chosen.length >= 4)}
+                    focusVisibleStyle={toolFocus()}
+                    hoverStyle={{ backgroundColor: t.hover }}
+                    onChange={() => p.toggle(r().n)}
+                    style={{ ...row, padding: 10, flex: 1 }}
+                    disabledStyle={{ opacity: 0.55 }}
+                  >
+                    <CheckMark on={p.chosen.includes(r().n)} />
+                    <View style={{ gap: 3, flex: 1 }}>
+                      <Text style={{ ...small(), color: t.mistBlueText, fontWeight: 600, numberOfLines: 2 }}>
+                        {name(r())}
+                      </Text>
+                      <If when={full() !== r().n}>
+                        <Text style={{ ...small(), color: t.ink, numberOfLines: 2 }}>
+                          {r().source.quote.trim().replace(/\s+/g, " ")}
+                        </Text>
+                      </If>
+                    </View>
+                  </Checkbox>
+                  <Tool
+                    compact
+                    name={(full() === r().n ? "收起" : "展开") + "完整选段 " + r().n}
+                    testID={"note-read-" + r().n}
+                    icon={full() === r().n ? "chevron-up" : "chevron-down"}
+                    onPress={() => full.set(full() === r().n ? 0 : r().n)}
+                  />
+                </View>
+                <If when={full() === r().n}>
+                  <View selectable style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+                    <Text style={{ ...small(), color: t.ink }}>{r().source.quote}</Text>
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      </If>
+    </View>
+  );
+}
+
 function Button(p: { text: string; primary?: boolean; disabled: boolean; action: () => void }) {
   return (
     <BaseButton focusVisibleStyle={toolFocus()} activeStyle={{ opacity: 0.72 }} disabled={p.disabled} disabledStyle={{ opacity: 0.45 }} onPress={p.action}
@@ -81,8 +157,37 @@ export function ReadingNotes(p: {
   const metric = pack?.metrics?.find((m) => !m.primary && m.column === p.seed.metric);
   const compare = signal(!!metric);
   const protectedNotes = new Set(pack?.sources.map((s) => s.id));
-  const used = () => new Set(pack ? [...pack.points, ...(pack.chart?.items ?? []),
-    ...(compare() ? metric?.chart.items ?? [] : [])].map((point) => pack.sources[point.source-1].id) : []);
+  const automatic = () =>
+    new Set(
+      pack
+        ? [...pack.points, ...(pack.chart?.items ?? []), ...(compare() ? (metric?.chart.items ?? []) : [])].map(
+            (point) => point.source
+          )
+        : []
+    );
+  const chosen = signal<number[]>([]);
+  const docIds = (refs: number[]) => new Set(refs.map((n) => pack!.sources[n - 1].id));
+  const used = () => docIds([...automatic(), ...chosen()]);
+  const available = () => {
+    const included = automatic(),
+      files = docIds([...included]);
+    // Put excerpts from as-yet uncited files first.
+    return (pack?.sources ?? [])
+      .map((source, i) => ({ source, n: i + 1 }))
+      .filter((r) => !included.has(r.n))
+      .sort((a, b) => Number(files.has(a.source.id)) - Number(files.has(b.source.id)));
+  };
+  function chooseExtra(n: number) {
+    const items = chosen();
+    if (items.includes(n)) chosen.set(items.filter((i) => i !== n));
+    else if (items.length < 4 && !automatic().has(n)) chosen.set([...items, n]);
+  }
+  function toggleCompare() {
+    compare.set(!compare());
+    const included = automatic();
+    chosen.set(chosen().filter((n) => !included.has(n)));
+  }
+
   const target = signal<Doc | undefined>(undefined), choosing = signal(false), filter = signal("");
   const initialTitle = Array.from(pack?.title ?? guide?.title ?? doc.title).slice(0, 100).join("") + " · 阅读笔记";
   const name = signal(initialTitle), memo = signal(""), linked = signal(!!source);
@@ -139,7 +244,7 @@ export function ReadingNotes(p: {
   function close() {
     if (p.busy) return;
     if (composing) return compositionNotice();
-    if (!saved() && (memo() || name() !== initialTitle || confirm())) discarding.set(true);
+    if (!saved() && (memo() || name() !== initialTitle || chosen().length || confirm())) discarding.set(true);
     else p.close();
   }
   function preview() {
@@ -148,7 +253,8 @@ export function ReadingNotes(p: {
     const indices = linked() ? points() : [];
     const plan: ReadingNotePlan = {
       book: doc.book, title: target() ? "" : name().trim(), memo: memo(),
-      pack: pack ? { id:pack.id,revision:pack.revision,answers:answers(),metric:compare() ? metric?.column : undefined } : undefined,
+      pack: pack ? { id:pack.id,revision:pack.revision,answers:answers(),metric:compare() ? metric?.column : undefined,
+        supplement: chosen().length ? chosen() : undefined } : undefined,
       source: linked() ? source : undefined, include_quote: linked() && include(),
       target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
       guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
@@ -239,7 +345,13 @@ export function ReadingNotes(p: {
                 <Text style={small()}>保存当前内容和勾选状态。笔记中的链接可重新打开交互版，后续进度独立保留。</Text>
                 <If when={!!metric}>
                   <Option checked={compare()} disabled={p.busy} text={(pack?.chart ? "附上同表对照 · " : "附上本地原表 · ") + metric?.chart.title}
-                    toggle={() => compare.set(!compare())}/>
+                    toggle={toggleCompare}/>
+                </If>
+                <If when={!!pack?.chart?.bounds && !pack?.local}>
+                  <Text style={small()}>保存图中数值和本机核算结果，模型原摘要保留在「生成详情」中。</Text>
+                </If>
+                <If when={available().length > 0}>
+                  <ExtraReferences rows={available()} labels={p.seed.studyLabels} chosen={chosen()} toggle={chooseExtra} disabled={p.busy} />
                 </If>
                 <If when={pack?.questions.some((q) => !!q.last)}>
                   <Option checked={answers()} disabled={p.busy} text="附上已答题目的答案与解析" toggle={() => answers.set(!answers())}/>

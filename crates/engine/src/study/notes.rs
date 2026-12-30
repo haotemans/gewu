@@ -9,11 +9,73 @@ fn plain(s: &str) -> String {
     reading_note::literal(&s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+// Match the quiz's inline identifiers when saving an exercise. Keep all
+// links, math, fences, markup and ambiguous delimiters literal. Never use
+// this for evidence, table cells or headings.
+fn exercise_text(input: &str) -> String {
+    if !input.contains('`')
+        || input.contains("``")
+        || input.contains("\\`")
+        || !input.matches('`').count().is_multiple_of(2)
+    {
+        return plain(input);
+    }
+    let line = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (i, part) in line.split('`').enumerate() {
+        if i % 2 == 0 {
+            out.push_str(&reading_note::literal(part));
+        } else if (1..=120).contains(&part.len())
+            && part.trim() == part
+            && part.bytes().any(|c| c.is_ascii_alphanumeric())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_ .^=+-;".contains(&c))
+        {
+            out.push('`');
+            out.push_str(part);
+            out.push('`');
+        } else {
+            out.push_str(&reading_note::literal(&format!("`{part}`")));
+        }
+    }
+    out
+}
+
+// The model may describe a different ordering even when the numbers
+// themselves are correct. Publish the result of comparing the displayed
+// values. Keep the original prose in the interactive pack for review.
+fn comparison(chart: &Chart) -> Option<String> {
+    let bounds = chart.bounds()?;
+    let group = |indices: &[usize]| {
+        let labels = indices
+            .iter()
+            .map(|&i| plain(&chart.items[i].label))
+            .collect::<Vec<_>>();
+        let value = &chart.items[indices[0]].number;
+        format!("{}（{}{}）", labels.join("、"), value, plain(&chart.unit))
+    };
+    let n = chart.items.len();
+    if bounds.minimum == bounds.maximum {
+        let value = &chart.items[0].number;
+        return Some(format!(
+            "本机核算 · 图中 {n} 项数值相同，均为 {value}{}。",
+            plain(&chart.unit)
+        ));
+    }
+    Some(format!(
+        "本机核算 · 图中 {n} 项，最小值为{}，最大值为{}。",
+        group(&bounds.minimum),
+        group(&bounds.maximum)
+    ))
+}
+
 fn table(out: &mut String, chart: &Chart, heading: &str) {
-    let _ = write!(
-        out,
-        "\n\n### {heading}\n\n| 类别 | 数值 | 来源 |\n| --- | ---: | --- |"
-    );
+    let _ = write!(out, "\n\n### {heading}");
+    if let Some(facts) = comparison(chart) {
+        let _ = write!(out, "\n\n{facts}");
+    }
+    out.push_str("\n\n| 类别 | 数值 | 来源 |\n| --- | ---: | --- |");
     for b in &chart.items {
         let _ = write!(
             out,
@@ -36,7 +98,11 @@ pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
         "## {}\n\n{}　\n{}\n\n### {}\n",
         plain(&pack.title),
         kind,
-        plain(&pack.summary),
+        if !pack.local && pack.chart.is_some() {
+            "图表比较取自下方已核对的数值。模型原摘要可在学习包的「生成详情」中查看。".into()
+        } else {
+            plain(&pack.summary)
+        },
         match pack.layout {
             Layout::Steps => "步骤",
             Layout::Map => "要点",
@@ -76,24 +142,21 @@ pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
 pub(crate) fn snapshot(
     db: &Connection,
     book: Uuid,
-    id: Uuid,
-    revision: i64,
-    answers: bool,
-    metric: Option<&str>,
+    plan: &reading_note::PackSnapshot,
     target: Option<Uuid>,
 ) -> Result<(String, Vec<(usize, Selection)>)> {
-    let loaded = load(db, book, id)?;
+    let loaded = load(db, book, plan.id)?;
     // Even an excerpt not cited in the final answer remains part of the
     // approved evidence. Appending to its note would invalidate this pack.
     if loaded.sources.iter().any(|s| Some(s.id) == target) {
         return Err("choose a note outside the study sources".into());
     }
-    if loaded.revision != revision {
+    if loaded.revision != plan.revision {
         return Err("study checklist changed, preview again".into());
     }
     let mut text = overview(&loaded.pack, &loaded.checked);
     let mut refs = BTreeSet::new();
-    if let Some(column) = metric {
+    if let Some(column) = plan.metric.as_deref() {
         let extra = loaded
             .metrics()
             .into_iter()
@@ -126,13 +189,18 @@ pub(crate) fn snapshot(
         write!(
             text,
             "\n\n**{n}. {}** 〔要点 {}{mark}〕\n",
-            plain(&q.prompt),
+            exercise_text(&q.prompt),
             q.point
         )?;
         for (i, choice) in q.choices.iter().enumerate() {
-            write!(text, "\n- {}. {}", (b'A' + i as u8) as char, plain(choice))?;
+            write!(
+                text,
+                "\n- {}. {}",
+                (b'A' + i as u8) as char,
+                exercise_text(choice)
+            )?;
         }
-        if answers
+        if plan.answers
             && status == "ready"
             && let Some(last) = last_answer(db, q.id)?
         {
@@ -149,7 +217,7 @@ pub(crate) fn snapshot(
                 text,
                 "\n\n{result} · 答案 {}　{}",
                 (b'A' + correct as u8) as char,
-                plain(last["explanation"].as_str().ok_or("missing explanation")?)
+                exercise_text(last["explanation"].as_str().ok_or("missing explanation")?)
             )?;
         }
     }
@@ -157,9 +225,40 @@ pub(crate) fn snapshot(
     if let Some(c) = loaded.pack.chart {
         refs.extend(c.items.iter().map(|bar| bar.source));
     }
+    // Extra links are selected from the same approved, version-pinned
+    // excerpts. They are personal references, never new model citations.
+    if plan.supplement.len() > 4 || plan.supplement.iter().any(|&n| !refs.insert(n)) {
+        return Err("choose up to four different additional excerpts".into());
+    }
     let cited = refs
         .into_iter()
         .map(|i| Ok((i, at(&loaded.sources, i)?.clone())))
         .collect::<Result<_>>()?;
     Ok((text, cited))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exercises_keep_short_code_without_activating_model_markup() {
+        let text = "为什么 `flag` 用 `bit` 声明？`sbit LED = P2^0;`";
+        assert_eq!(exercise_text(text), text);
+        for invalid in [
+            "`unpaired",
+            "```\ncode\n```",
+            r"\`no`",
+            "`[更多](#gewu-study-id)`",
+            "`a|b`",
+            "`<img src=x>`",
+            "`$x$`",
+        ] {
+            assert_eq!(exercise_text(invalid), plain(invalid));
+        }
+        assert_eq!(
+            exercise_text("`flag` [跳转](#gewu-study-xyz)"),
+            r"`flag` \[跳转\](\#gewu-study-xyz)"
+        );
+    }
 }

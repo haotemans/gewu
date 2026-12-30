@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint, type Doc, type StudyPack } from "./sdk";
-import { elapsed, sourcesByDocument } from "./StudyInfo";
+import { elapsed, highlights, sourcesByDocument } from "./StudyInfo";
 import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
 
@@ -39,6 +39,7 @@ function sample(): StudyPack {
     chart: {
       title: "参与人数",
       unit: "人",
+      bounds: { minimum: [0], maximum: [1] },
       items: [
         { label: "甲组", number: "37", source: 2, quote: "甲组 37 人" },
         { label: "乙组", number: "61", source: 2, quote: "乙组 61 人" },
@@ -443,6 +444,75 @@ test("code and formula options still behave as a single-choice quiz", async () =
   expect(app.enabled("提交答案")).toBe(true);
 });
 
+test("model prose stays reviewable while extrema and optional additional note sources follow the verified rows", async () => {
+  const { app, pack, notes, starts } = await launch();
+  pack.summary = "模型把最小值写错了";
+  pack.sources.push({ ...pack.sources[1], part: 2, quote: "增加出处" });
+  await app.press("id:studio-generate");
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("id:pack-bound-min");
+  expect(app.count(pack.summary)).toBe(0);
+  await app.press("生成详情");
+  await app.waitFor(pack.summary);
+  await app.press("收起详情");
+  await app.press("id:pack-map");
+  await app.press("id:pack-bound-max");
+  await app.waitFor("乙组 61 人");
+  await app.press("id:pack-bound-min");
+  await app.waitFor("甲组 37 人");
+  await app.press("id:pack-save");
+  await app.waitFor("补充出处");
+  await app.press("补充出处");
+  await app.waitFor("id:note-extra-3");
+  expect(app.count("id:note-extra-2")).toBe(0);
+  await app.press("id:note-read-3");
+  await app.waitFor("label:收起完整选段 3");
+  await app.press("id:note-extra-3");
+  await app.press("label:关闭随读笔记");
+  await app.waitFor("放弃这次笔记");
+  await app.press("继续写");
+  await app.waitFor("已补充 1 / 4 段");
+  await app.press("预览笔记");
+  await app.waitFor("确认保存笔记");
+  expect(JSON.parse(notes[0]).plan.pack).toEqual({ id: pack.id, revision: 1, answers: false, supplement: [3] });
+  expect(starts).toHaveLength(1);
+});
+
+test("moving across a plot toward a citation never changes the pinned source or the baseline", async () => {
+  const { app } = await launch(false, true);
+  await app.press("id:studio-generate");
+  await app.press("本地摘录");
+  await app.waitFor("id:study-chart-bar-1");
+  await app.press("设为基准");
+  await app.press("id:pack-bound-max");
+  await app.waitFor("相对 甲组　+24人（本地计算）");
+  await app.hover("id:study-chart-bar-0");
+  await app.waitFor("乙组 61 人");
+  expect(app.count("相对 甲组　+24人（本地计算）")).toBe(1);
+  await app.hover("id:pack-save");
+  expect(app.count("乙组 61 人")).toBe(1);
+  await app.press("label:甲组 37人");
+  await app.waitFor("甲组 37 人");
+  await app.waitFor("取消基准");
+});
+
+test("equal extrema have one cycling control and no false winner", async () => {
+  const { app, pack } = await launch(false);
+  pack.chart!.items[0].number = "61";
+  pack.chart!.items[0].quote = "甲组 61 人";
+  pack.sources[1].quote = "实验甲组 61 人，乙组 61 人。";
+  pack.chart!.bounds = { minimum: [0, 1], maximum: [0, 1] };
+  expect(highlights(pack.chart!).map((g) => g.name)).toEqual(["数值相同 · 2 项"]);
+  await app.press("id:studio-generate");
+  await app.press("本地摘录");
+  await app.waitFor("id:pack-bound-same");
+  await app.press("id:pack-bound-same");
+  await app.waitFor("乙组 61 人");
+  await app.press("id:pack-bound-same");
+  await app.waitFor("甲组 61 人");
+});
+
 test("comparison differences retain the approved decimal precision", () => {
   expect(difference("99999999999999.01", "99999999999999")).toBe("+0.01");
   expect(difference("-1.20", "0.8")).toBe("-2");
@@ -457,6 +527,7 @@ test("switching a worksheet metric keeps the group, recalculates the delta and s
   const rate = {
     title: "通过率（选段）",
     unit: "%",
+    bounds: { minimum: [1], maximum: [0] },
     items: original.items.map((b, i) => ({ ...b, number: i === 0 ? "70.5" : "68.1" })),
   };
   pack.metrics = [
@@ -471,6 +542,7 @@ test("switching a worksheet metric keeps the group, recalculates the delta and s
   await app.press("label:查看数据 乙组");
   await app.press("id:pack-metric-C");
   await app.waitFor("相对 甲组　-2.4 个百分点（本地计算）");
+  await app.waitFor("label:最小值 乙组 68.1%");
   await app.press("id:pack-metric-B");
   await app.waitFor("相对 甲组　+24人（本地计算）");
   await app.press("id:pack-metric-C");

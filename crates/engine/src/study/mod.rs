@@ -468,9 +468,15 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
         }
     }
     view["sources"] = sources;
+    if let Some(chart) = &loaded.pack.chart {
+        view["chart"]["bounds"] = json!(chart.bounds());
+    }
     let metrics = loaded.metrics();
     if !metrics.is_empty() {
         view["metrics"] = json!(metrics);
+        for (i, metric) in metrics.iter().enumerate() {
+            view["metrics"][i]["chart"]["bounds"] = json!(metric.chart.bounds());
+        }
     }
     for (i, q) in loaded.pack.questions.iter().enumerate() {
         let status = state(&tx, book, q.id)?;

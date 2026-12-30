@@ -102,7 +102,7 @@ export function ReaderAgent(p: {
   returnToReader?: () => void; capture: () => Promise<Clip>; publish: boolean; onOpen: (receipt: ResearchReceipt) => Promise<void>;
   onLocate: (clip: Clip) => void; write: (clip: Clip, answer: AgentReference) => void;
   refresh: () => Promise<void>; offline: () => void;
-  drafts: Draft[]; savePack: (pack: StudyPack, metric?: string) => void;
+  drafts: Draft[]; savePack: (pack: StudyPack, labels: string[], metric?: string) => void;
 }) {
   const book = p.seed.doc.book;
   const study = signal(!!p.seed.study), selection = signal(p.seed.selection), pack = signal(p.seed.pack);
@@ -668,7 +668,7 @@ export function ReaderAgent(p: {
               <Tool icon="rotate-ccw" name="刷新学习包" disabled={pending()}
                 onPress={() => act(async () => { pack.set(await api.study.get(book,pack()!.id)); await p.refresh(); })} />
               <Tool icon="sparkles" label="再次生成" kind="subtle" disabled={pending()} onPress={reuse} />
-              <Tool icon="notebook-text" label="保存到笔记" kind="solid" testID="pack-save" grow disabled={pending()} onPress={() => p.savePack(pack()!, metric())} />
+              <Tool icon="notebook-text" label="保存到笔记" kind="solid" testID="pack-save" grow disabled={pending()} onPress={() => p.savePack(pack()!, pack()!.sources.map((_, i) => packName(i + 1)), metric())} />
             </View>
           </If>
           <If when={!!run() && !publishing() && !pack()}>

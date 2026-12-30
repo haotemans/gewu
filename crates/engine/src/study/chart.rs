@@ -111,7 +111,45 @@ struct Series {
     count: Option<usize>,
 }
 
+// Positions in a validated series, including ties. This is a read-time
+// projection. A model cannot provide its own minimum or maximum.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(super) struct Bounds {
+    pub minimum: Vec<usize>,
+    pub maximum: Vec<usize>,
+}
+
 impl Chart {
+    pub fn bounds(&self) -> Option<Bounds> {
+        // At most 18 characters (including sign and point). Align the
+        // decimals before sorting so close values and negative zero compare
+        // correctly without rounding through a binary float.
+        let scaled = self
+            .items
+            .iter()
+            .map(|item| {
+                let value = item.number.as_str();
+                if !valid_decimal(value) {
+                    return None;
+                }
+                let scale = value.split_once('.').map_or(0, |(_, tail)| tail.len());
+                let digits = value.replace('.', "").parse::<i128>().ok()?;
+                digits.checked_mul(10i128.pow((18 - scale) as u32))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let matches = |target: &i128| {
+            scaled
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| (n == target).then_some(i))
+                .collect()
+        };
+        Some(Bounds {
+            minimum: matches(scaled.iter().min()?),
+            maximum: matches(scaled.iter().max()?),
+        })
+    }
+
     // An unsupported chart is omitted as a whole. Dropping individual
     // categories could turn a partial series into a misleading comparison.
     pub fn checked(raw: Value, sources: &[Selection]) -> Option<Self> {
@@ -313,6 +351,56 @@ mod tests {
         }
         assert!(Chart::checked(json!({"source":1,"column":"C","items":[]}), &sources).is_none());
         assert!(Chart::checked(json!({"source":2,"column":"C"}), &sources).is_none());
+    }
+
+    #[test]
+    fn extrema_are_exact_and_include_all_ties() {
+        let bounds = |values: &[&str]| {
+            Chart {
+                title: "测量值".to_owned(),
+                unit: String::new(),
+                items: values
+                    .iter()
+                    .map(|n| Bar {
+                        label: "组".into(),
+                        source: 1,
+                        quote: String::new(),
+                        number: (*n).into(),
+                    })
+                    .collect(),
+            }
+            .bounds()
+        };
+        assert_eq!(
+            bounds(&["14", "6", "2", "1"]),
+            Some(Bounds {
+                minimum: vec![3],
+                maximum: vec![0]
+            })
+        );
+        assert_eq!(
+            bounds(&["-2.1", "-2.10", "1", "1.0"]),
+            Some(Bounds {
+                minimum: vec![0, 1],
+                maximum: vec![2, 3]
+            })
+        );
+        assert_eq!(
+            bounds(&["-0.0", "0"]),
+            Some(Bounds {
+                minimum: vec![0, 1],
+                maximum: vec![0, 1]
+            })
+        );
+        assert_eq!(
+            bounds(&["99999999999999.01", "99999999999999.02"]),
+            Some(Bounds {
+                minimum: vec![0],
+                maximum: vec![1]
+            })
+        );
+        assert_eq!(bounds(&[]), None);
+        assert_eq!(bounds(&["1.2.3", "4"]), None);
     }
 
     #[test]
