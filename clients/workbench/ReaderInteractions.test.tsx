@@ -74,7 +74,7 @@ async function launch(model = true, response = "请检查两条依据。", ready
         if(req.op==="save") settings.push(body!);
         return {body:{provider:req.provider ?? "openai",model:req.model ?? "",has_key:false,key_source:"none",
           base_url:req.base_url ?? "http://localhost:1234/v1",
-          endpoint:req.provider==="gemini" ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" : "http://localhost:1234/v1/chat/completions"}};
+          endpoint:req.provider==="gemini" ? "https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:generateContent" : "http://localhost:1234/v1/chat/completions"}};
       },
       ["POST "+endpoint+"changes"]:{open:true},
       ["POST "+endpoint+"list"]:{body:[book]},
@@ -142,12 +142,12 @@ test("setting up Gemini preserves the review draft and never carries over a diff
   await app.waitFor("当前实际请求地址：http://localhost:1234/v1/chat/completions");
   await app.type("id:ai-key-input","fixture-unsaved");
   await app.press("Gemini");
-  await app.waitFor("Google Gemini · 官方兼容接口");
+  await app.waitFor("Google Gemini · 原生接口");
   expect(app.count("id:ai-baseurl-input")).toBe(0);
   await app.type("id:ai-model-input","fixture-gemini");
   await app.press("保存模型配置");
   await app.waitFor("模型配置已保存，立即生效");
-  expect(JSON.parse(settings[0])).toEqual({op:"save",provider:"gemini",model:"fixture-gemini",base_url:"",clear_key:false});
+  expect(JSON.parse(settings[0])).toEqual({op:"save",provider:"gemini",protocol:"gemini",model:"fixture-gemini",base_url:"",clear_key:false});
   await app.press("label:关闭工作空间设置");
   await app.waitFor("id:agent-question");
   expect(app.value("id:agent-question")).toBe("这个声明的用途是什么？");

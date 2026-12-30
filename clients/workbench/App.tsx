@@ -22,7 +22,7 @@ import { ResearchPublication, ResearchSources } from "./ResearchPublication";
 import { createVisualLab, StudioVisualLab, VisualDialog, defaultVisualExperiments } from "./StudioVisuals";
 import { Button as BaseButton, Input, Toolbar, Toggle, ToggleGroup, ResizablePanelGroup, ResizablePanel } from "nsh/base";
 import { ActivityRow, FileBadge, StudioTabs, StudioTool, formatOf } from "./LibraryControls";
-import { Meter, Modes, Tool, hint, rail, toolFocus } from "./ReaderControls";
+import { Meter, Tool, hint, rail, toolFocus } from "./ReaderControls";
 import { ReaderAgent } from "./ReaderAgent";
 import { passages as agentPassages, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
 import { StudyShelf } from "./StudyShelf";
@@ -72,12 +72,13 @@ import {
   type ReadingGuide,
   type Config,
   type Draft,
-  type AiConfig,
 } from "./sdk";
 import { Logo, Icon } from "./Art";
 import { WorkspaceSearch, ProgressMenu, PanelSwitch, type WorkspaceAction } from "./WorkspaceChrome";
 import { appearancePreference, AppearanceSettings, AppearanceSwitch } from "./Appearance";
 import { WorkspaceComposer } from "./WorkspaceComposer";
+import { ModelSettings } from "./ModelSettings";
+import { TeachingDiagram, type Diagram, type DiagramSeed } from "./TeachingDiagram";
 import { ChatTranscript, type ChatTurn, type Review } from "./ChatTranscript";
 import { ChoiceList, DraftReview, referenceAnswer, SubmitAnswer } from "./StudyReview";
 import { orderByTitle, SourceNavigator } from "./SourceNavigator";
@@ -151,78 +152,7 @@ function App() {
     focusQuote = signal("");
   let selectedText = "", selectionIssue = "";
   const settingsAgent = signal<AgentSeed | undefined>(undefined);
-  const providers = { deepseek: "DeepSeek", openai: "OpenAI / 兼容", gemini: "Gemini", sensenova: "商汤日日新" } as const;
-  const aiProvider = signal<AiConfig["provider"]>("deepseek"),
-    aiModel = signal(""),
-    aiBaseUrl = signal(""),
-    aiKeyInput = signal(""),
-    aiHasKey = signal(false),
-    aiKeySource = signal<"credential" | "env" | "none">("none"),
-    aiEndpoint = signal(""),
-    aiNotice = signal(""),
-    aiLoaded = signal(false),
-    aiSaving = signal(false);
-  let loadedAi: AiConfig | undefined;
-  function chooseProvider(name: string) {
-    const id = (Object.keys(providers) as AiConfig["provider"][]).find((key) => providers[key] === name);
-    if (!id || id === aiProvider() || aiSaving()) return;
-    const stored = loadedAi?.provider === id ? loadedAi : undefined;
-    batch(() => {
-      aiProvider.set(id);
-      // Unsaved secrets and custom destinations must never follow a change of provider.
-      aiKeyInput.set("");
-      aiNotice.set("");
-      aiBaseUrl.set(stored?.base_url ?? "");
-      aiModel.set(stored?.model ?? (id === "sensenova" ? "sensenova-6.8-flash-lite" : ""));
-      aiEndpoint.set(stored?.endpoint ?? "");
-      aiHasKey.set(!!stored?.has_key);
-      aiKeySource.set(stored?.key_source ?? "none");
-    });
-  }
-  function applyAiStatus(s: AiConfig) {
-    loadedAi = s;
-    aiProvider.set(s.provider);
-    aiModel.set(s.model);
-    aiBaseUrl.set(s.base_url);
-    aiEndpoint.set(s.endpoint);
-    aiHasKey.set(s.has_key);
-    aiKeySource.set(s.key_source);
-    aiLoaded.set(true);
-    config.set({ ...config(), model: s.model.trim() || null });
-  }
-  async function loadAiSettings() {
-    if (!config().ai_config) return;
-    aiNotice.set("");
-    aiKeyInput.set("");
-    aiLoaded.set(false);
-    try {
-      applyAiStatus(await api.aiConfig.get());
-    } catch (e) {
-      aiNotice.set(String(e));
-    }
-  }
-  async function saveAiSettings(clearKey = false) {
-    if (aiSaving() || !config().ai_config) return;
-    aiSaving.set(true);
-    aiNotice.set("");
-    try {
-      const key = aiKeyInput().trim();
-      const saved = await api.aiConfig.save({
-        provider: aiProvider(),
-        model: aiModel().trim(),
-        base_url: aiBaseUrl().trim(),
-        ...(key && !clearKey ? { api_key: key } : {}),
-        clear_key: clearKey,
-      });
-      aiKeyInput.set("");
-      applyAiStatus(saved);
-      aiNotice.set(clearKey ? "已清除保存的密钥" : "模型配置已保存，立即生效");
-    } catch (e) {
-      aiNotice.set(e instanceof Error ? e.message : String(e));
-    } finally {
-      aiSaving.set(false);
-    }
-  }
+  const aiSaving = signal(false);
   const config = signal<Config>({ model: null, demo: false, session: "" }),
     books = signal<Doc[]>([]),
     book = signal<Doc | undefined>(undefined),
@@ -240,6 +170,7 @@ function App() {
     dirty = signal(false);
   const question = signal(""),
     turns = signal<ChatTurn[]>([]),
+    diagram = signal<DiagramSeed | undefined>(undefined),
     preview = signal<Review | undefined>(undefined),
     pendingQuestion = signal(""),
     busy = signal(false),
@@ -502,7 +433,6 @@ function App() {
   }
   function closeEditor() {
     if (writing() || aiSaving()) return;
-    aiKeyInput.set("");
     const resume = settingsAgent();
     if (resume && mode() === "工作空间设置" && scope() === resume.doc.book &&
         (note()?.id === resume.doc.id || pinned()?.id === resume.doc.id) &&
@@ -1621,6 +1551,7 @@ function App() {
   function resetConversation() {
     parent.set(undefined);
     turns.set([]);
+    diagram.set(undefined);
     preview.set(undefined);
     pendingQuestion.set("");
   }
@@ -1649,6 +1580,60 @@ function App() {
   }
   function appendTurn(turn: ChatTurn) {
     turns.set([...turns().slice(-11), turn]);
+  }
+  function explainAnswer(turn: ChatTurn) {
+    if (busy()) return;
+    const text = turn.question + "\n\n" + turn.answer;
+    diagram.set({ title: "根据这条回答讲解", text: Array.from(text).slice(0, 3400).join(""),
+      note: Array.from(text).length > 3400 ? "回答较长，已截取开头。请核对需要解释的部分。" : undefined,
+      turn: turn.id, prior: turn.diagram });
+  }
+  function explainSources() {
+    if (!leave() || preview()) return;
+    const docs = selected();
+    const reader = availableReader() ? (pinned() ?? note()) : undefined;
+    const topic = question().trim();
+    void safe(async () => {
+      let excerpt = "", note = "", title = "想弄懂什么？";
+      // Favor an explicit selection. Never fetch unselected documents as a fallback.
+      if (reader && docs.some((d) => d.id === reader.id)) {
+        const selection = await captureSource(reader).catch(() => undefined);
+        if (selection?.selected) {
+          title = "根据选中文字讲解";
+          excerpt = selection.source.quote;
+          note = "已带入当前选文，不含其他资料。";
+        }
+      }
+      if (!excerpt && docs.length) {
+        const excerpts: string[] = [];
+        const sources = docs.slice(0, 3);
+        for (const doc of sources) {
+          try {
+            const passage = (await agentPassages(doc)).find((v) => v.text.trim());
+            if (passage) excerpts.push(Array.from(passage.text.trim()).slice(0, Math.floor(2700 / sources.length)).join(""));
+          } catch { /* Only include readable, current passages. */ }
+        }
+        title = excerpts.length ? "根据已选资料讲解" : title;
+        note = excerpts.length ? "已从 " + docs.length + " 份已选资料中摘录 " + excerpts.length + " 份的开头，可直接修改。"
+          : "未找到可用的原文，请自行输入需要讲解的内容。";
+        excerpt = excerpts.join("\n\n");
+      }
+      const text = [topic, excerpt].filter(Boolean).join("\n\n");
+      if (Array.from(text).length > 3500) note += " 已截取前 3500 字。";
+      diagram.set({ title, text: Array.from(text).slice(0, 3500).join(""), note });
+    });
+  }
+  function showDiagram(result: Diagram) {
+    const seed = diagram();
+    if (!seed) return;
+    if (seed.turn) {
+      turns.set(turns().map((v) => v.id === seed.turn ? { ...v, diagram: result } : v));
+    } else {
+      const id = crypto.randomUUID();
+      appendTurn({ id, question: result.style + " · " + Array.from(result.text).slice(0, 80).join(""), answer: "", diagram: result });
+      diagram.set({ ...seed, turn: id });
+      showConversation("对话");
+    }
   }
   function cancelPreview() {
     preview.set(undefined);
@@ -2342,7 +2327,6 @@ function App() {
   effect(() => {
     if (mode() !== "工作空间设置") {
       settingsAgent.set(undefined);
-      aiKeyInput.set("");
     }
   });
   function configureModel(resume?: AgentSeed) {
@@ -2353,7 +2337,6 @@ function App() {
       form("工作空间设置");
       settingsAgent.set(resume);
     });
-    if (config().ai_config) void loadAiSettings();
   }
   async function reopenPack(id: string, origin?: AgentSeed["origin"]) {
     const book = scope();
@@ -2688,6 +2671,7 @@ function App() {
         inBook={!!scope()} add={createSource} sources={showSources}
         remove={(id) => chosen.set(chosen().filter((item) => item !== id))}
         configure={config().ai_config ? () => configureModel() : undefined}
+        diagram={config().ai_config ? explainSources : undefined}
         guide={!!scope() && !!chosen().length ? () => chooseGuide() : undefined}
         agent={!!scope() && !!chosen().length ? () => beginAgent(true) : undefined} />
     );
@@ -2736,7 +2720,7 @@ function App() {
           </If>
         </If>
         <ChatTranscript turns={turns()} review={preview()} busy={busy()} side={p.side}
-          open={entry} confirm={confirm} cancel={cancelPreview}
+          open={entry} confirm={confirm} cancel={cancelPreview} diagram={config().ai_config ? explainAnswer : undefined}
           reveal={(y) => (p.side ? sideScroll : mainScroll)?.scrollTo({ y, animated: false })} />
         <If when={!!pendingQuestion()}>
           <View style={{ gap: 6 }}>
@@ -3334,182 +3318,12 @@ function App() {
                             </>
                           }
                         >
-                          <View
-                            style={{
-                              gap: 12,
-                              padding: 16,
-                              borderRadius: 16,
-                              borderCurve: "continuous",
-                              backgroundColor: tokens.paperSubtle,
-                              borderWidth: 1,
-                              borderColor: tokens.borderSubtle,
-                            }}
-                          >
-                            <View style={{ ...row, justifyContent: "space-between", flexWrap: "wrap" }}>
-                              <View style={{ ...row, gap: 7 }}>
-                                <Icon name="sparkles" size={16} color={tokens.lavender} />
-                                <Text style={{ fontSize: 15, fontWeight: 650, color: tokens.ink }}>模型与 API 配置</Text>
-                              </View>
-                              <View
-                                style={{
-                                  paddingHorizontal: 9,
-                                  paddingVertical: 3,
-                                  borderRadius: 999,
-                                  backgroundColor:
-                                    aiKeySource() === "credential"
-                                      ? tokens.mistBlueSoft
-                                      : aiKeySource() === "env"
-                                        ? tokens.lavenderSoft
-                                        : tokens.divider,
-                                }}
-                              >
-                                <Text
-                                  style={{
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                    color:
-                                      aiKeySource() === "credential"
-                                        ? tokens.mistBlueText
-                                        : aiKeySource() === "env"
-                                          ? tokens.lavenderText
-                                          : tokens.secondary,
-                                  }}
-                                >
-                                  {aiKeySource() === "credential"
-                                    ? "已配置 · 凭据管理器"
-                                    : aiKeySource() === "env"
-                                      ? "已配置 · 环境变量"
-                                      : aiHasKey()
-                                        ? "本地回环 · 无需密钥"
-                                        : aiLoaded() && loadedAi?.provider !== aiProvider() ? "保存后检查" : "未配置"}
-                                </Text>
-                              </View>
-                            </View>
-
-                            <View style={{ gap: 6 }}>
-                              <Text style={{ ...small(), fontWeight: 600 }}>供应商</Text>
-                              <Scroll horizontal style={{ height: 40, flexShrink: 0 }}>
-                                <Modes options={Object.values(providers)} active={providers[aiProvider()]} onChange={chooseProvider}
-                                  disabled={!aiLoaded() || aiSaving()} />
-                              </Scroll>
-                            </View>
-
-                            <View style={{ gap: 5 }}>
-                              <Text style={{ ...small(), fontWeight: 600 }}>模型名称</Text>
-                              <Input
-                                testID="ai-model-input"
-                                style={{
-                                  height: 38,
-                                  fontSize: 13.5,
-                                  color: tokens.ink,
-                                  backgroundColor: tokens.paper,
-                                  borderWidth: 1,
-                                  borderColor: tokens.borderSubtle,
-                                  borderRadius: 10,
-                                  paddingHorizontal: 11,
-                                }}
-                                value={aiModel()}
-                                onChange={(e) => aiModel.set(e.value)}
-                                placeholder={
-                                  aiProvider() === "deepseek"
-                                    ? "例如：deepseek-chat"
-                                    : aiProvider() === "sensenova" ? "填写 Token Plan 可用的模型 ID"
-                                    : aiProvider() === "gemini" ? "填写 Google AI Studio 中可用的模型 ID"
-                                      : "例如：gpt-4o-mini / qwen2.5:14b"
-                                }
-                              />
-                            </View>
-
-                            <If when={aiProvider() === "gemini" || aiProvider() === "sensenova"} else={
-                              <View style={{ gap: 5 }}>
-                                <Text style={{ ...small(), fontWeight: 600 }}>自定义接口地址（Base URL，可选）</Text>
-                                <Input
-                                  testID="ai-baseurl-input"
-                                  style={{
-                                    height: 38,
-                                    fontSize: 13.5,
-                                    color: tokens.ink,
-                                    backgroundColor: tokens.paper,
-                                    borderWidth: 1,
-                                    borderColor: tokens.borderSubtle,
-                                    borderRadius: 10,
-                                    paddingHorizontal: 11,
-                                  }}
-                                  value={aiBaseUrl()}
-                                  onChange={(e) => aiBaseUrl.set(e.value)}
-                                  placeholder="留空使用官方地址，如 https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
-                                />
-                                <If when={aiLoaded() && !!aiEndpoint()}>
-                                  <Text style={{ fontSize: 11.5, color: tokens.tertiary }}>
-                                    {"当前实际请求地址：" + aiEndpoint()}
-                                  </Text>
-                                </If>
-                              </View>
-                            }>
-                              <View style={{ gap: 5, padding: 10, borderRadius: 9, backgroundColor: tokens.paperSubtle }}>
-                                <Text style={{ ...small(), fontWeight: 600 }}>{aiProvider()==="sensenova" ? "SenseNova · 中国区 Token Plan" : "Google Gemini · 官方兼容接口"}</Text>
-                                <Text style={{ ...small(), lineHeight: 19 }}>{aiProvider()==="sensenova" ? "https://token.sensenova.cn/v1/chat/completions" : "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"}</Text>
-                                <Text style={{ ...small(), lineHeight: 19 }}>{aiProvider()==="sensenova" ? "填写此套餐的独立密钥。可按控制台权限更改模型，保存后预览任务。" : "使用独立的 Gemini API Key。保存后可在阅读器里预览任务。"}</Text>
-                              </View>
-                            </If>
-
-                            <View style={{ gap: 5 }}>
-                              <Text style={{ ...small(), fontWeight: 600 }}>API Key</Text>
-                              <Input
-                                testID="ai-key-input"
-                                masked
-                                style={{
-                                  height: 38,
-                                  fontSize: 13.5,
-                                  color: tokens.ink,
-                                  backgroundColor: tokens.paper,
-                                  borderWidth: 1,
-                                  borderColor: tokens.borderSubtle,
-                                  borderRadius: 10,
-                                  paddingHorizontal: 11,
-                                }}
-                                value={aiKeyInput()}
-                                onChange={(e) => aiKeyInput.set(e.value)}
-                                placeholder={
-                                  aiHasKey() && aiKeySource() !== "none"
-                                    ? "已保存密钥（留空保持不变，输入新密钥覆盖）"
-                                    : "输入 API Key（Windows 上保存至系统凭据管理器）"
-                                }
-                              />
-                              <Text style={{ fontSize: 11, lineHeight: 16, color: tokens.tertiary }}>
-                                Windows 使用系统凭据管理器。密钥不会写入笔记数据库或回传界面。远程地址须使用 https://。
-                              </Text>
-                            </View>
-
-                            <View style={{ ...row, flexWrap: "wrap", gap: 8 }}>
-                              <Button
-                                primary
-                                icon="save"
-                                label={aiSaving() ? "保存中…" : "保存模型配置"}
-                                action={() => void saveAiSettings(false)}
-                              />
-                              <If when={aiKeySource() === "credential"}>
-                                <Button
-                                  icon="x"
-                                  label="清除已存密钥"
-                                  action={() => void saveAiSettings(true)}
-                                />
-                              </If>
-                            </View>
-
-                            <If when={!!aiNotice()}>
-                              <Text
-                                style={{
-                                  fontSize: 12.5,
-                                  color: aiNotice().includes("失败") || aiNotice().includes("Error")
-                                    ? tokens.dangerText
-                                    : tokens.mistBlueText,
-                                }}
-                              >
-                                {aiNotice()}
-                              </Text>
-                            </If>
-                          </View>
+                          <ModelSettings onBusy={(v) => aiSaving.set(v)} onSave={(status) => {
+                            if (status.provider !== "images") {
+                              config.set({ ...config(), model: status.model.trim() || null });
+                              cancelPreview();
+                            }
+                          }} />
                         </If>
                         <If when={!settingsAgent()}>
                           <Button
@@ -4028,6 +3842,9 @@ function App() {
         </ResizablePanel>
       </ResizablePanelGroup>
       <VisualDialog lab={visualLab} height={height()} />
+      <If when={!!diagram()}>
+        <TeachingDiagram seed={diagram()!} height={height()} close={() => diagram.set(undefined)} generated={showDiagram} />
+      </If>
     </View>
   );
 }

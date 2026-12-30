@@ -59,8 +59,15 @@ export type Config = {
   model: string | null; demo: boolean; session: string;
   research_publication?: boolean; learning_adjustment?: boolean; ai_config?: boolean;
 };
+export type Provider = "openai" | "claude" | "gemini" | "grok" | "deepseek" | "qwen" | "kimi" | "glm" | "sensenova" | "images";
+export type Protocol = "chat" | "responses" | "anthropic" | "gemini" | "images";
+export type ModelProfile = { provider: Provider; protocol?: Protocol; model: string; base_url?: string };
+export type DiagramReview = { request: string; endpoint: string; request_bytes: number;
+  payload: { model: string; prompt: string; n: number; size: string } };
 export type AiConfig = {
-  provider: "deepseek" | "openai" | "gemini" | "sensenova";
+  provider: Provider;
+  protocol?: Protocol;
+  profiles?: ModelProfile[];
   model: string;
   base_url: string;
   endpoint: string;
@@ -231,7 +238,7 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
   });
   if (res.status === 412) throw new SessionChanged("服务已重启，请先保留编辑内容，再重新打开工作台");
   if (res.status === 429)
-    throw Error(op === "agent-start" ? "已有两个 Agent 任务正在运行。请稍后重新预览，或从任务记录停止其中一个。" :
+    throw Error(op === "illustration" ? "已有讲解图正在生成，请稍后重试。" : op === "agent-start" ? "已有两个 Agent 任务正在运行。请稍后重新预览，或从任务记录停止其中一个。" :
       "正在载入其他页面，请稍后重试。");
   if (op === "office-print" && res.status === 424)
     throw new Error("打印预览需要本机的 LibreOffice 和 Poppler。可返回内置阅读器继续阅读。");
@@ -274,8 +281,12 @@ async function post<T>(op: string, body: unknown, file?: File, signal?: AbortSig
     if (action === "reading_guide" || action === "create_guide")
       throw new Error("无法核对伴读来源，请重新打开本册资料并选择原文。");
   }
+  if (op === "illustration") {
+    if (res.status === 409) throw new Error("请检查图片模型配置，重新预览后再确认。");
+    if (res.status === 502) throw new Error("未收到有效的 PNG 图片，请核对模型、密钥和接口权限。");
+  }
   if (op === "ai-config" && res.status === 409)
-    throw new Error("保存失败：请确认远程接口使用 https://（http:// 仅支持本机回环地址），且 API Key 不含空格");
+    throw new Error("保存失败。请检查模型 ID、接口类型和 HTTPS 地址。本机可用 HTTP，切换地址需重新填写或清除密钥。");
   if (!res.ok)
     throw new Error(
       res.status === 409 ? "操作未完成，请检查资料版本和输入内容" : "本地服务拒绝访问 " + res.status,
@@ -407,10 +418,16 @@ export const api = {
     post<GuidePreview>("preview", { book, guide: true, context: { sources: [source], global: false }, prompt }),
   ask: (request: string) =>
     post<{ id: string; draft?: string }>("ask", { allow_cloud: true, request }),
+  illustration: {
+    preview: (prompt: string) => post<DiagramReview>("illustration", { op: "preview", prompt }),
+    generate: (request: string) => post<{ image: string }>("illustration", { op: "generate", request, allow_cloud: true }),
+  },
   aiConfig: {
     get: () => post<AiConfig>("ai-config", { op: "get" }),
+    image: () => post<AiConfig>("ai-config", { op: "image-get" }),
     save: (update: {
       provider: AiConfig["provider"];
+      protocol?: Protocol;
       model: string;
       base_url: string;
       api_key?: string;

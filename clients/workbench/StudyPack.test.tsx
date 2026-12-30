@@ -578,6 +578,7 @@ test("the SenseNova profile has an isolated endpoint and returns to the study dr
   await app.press("设置模型");
   await app.waitFor("id:ai-key-input");
   await app.type("id:ai-key-input", "unused-fixture");
+  await app.press("旧版兼容配置");
   await app.press("商汤日日新");
   await app.waitFor("SenseNova · 中国区 Token Plan");
   expect(app.value("id:ai-model-input")).toBe("sensenova-6.8-flash-lite");
