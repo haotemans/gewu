@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { endpoint, type Doc, type StudyPack } from "./sdk";
+import { elapsed, sourcesByDocument } from "./StudyInfo";
 import { studySentence } from "./StudyText";
 import { branches, difference } from "./StudyVisuals";
 
@@ -19,6 +20,7 @@ function sample(): StudyPack {
     id: "result",
     local: false,
     model: "fixture",
+    elapsed_seconds: 128,
     prompt: "核对不同组的样本量",
     title: "抽样实验",
     summary: "两组样本有差异。",
@@ -261,6 +263,12 @@ test("the Studio shelf starts a scoped model review and opens a live multi-sourc
   expect(starts).toHaveLength(1);
   await app.press("生成详情");
   await app.waitFor("核对不同组的样本量");
+  await app.waitFor("用时 2 分 8 秒");
+  await app.press("label:查看选段 第二讲.docx");
+  await app.waitFor("id:pack-source-2");
+  await app.waitFor("已引用");
+  await app.press("id:pack-source-2");
+  await app.waitFor("label:选择第 2 段");
   await app.press("再次生成");
   await app.waitFor("id:agent-question");
   expect(app.value("id:agent-question")).toBe(pack.prompt);
@@ -381,6 +389,19 @@ test("the SenseNova profile has an isolated endpoint and returns to the study dr
   expect(previews).toHaveLength(0);
 });
 
+test("provenance counts distinct excerpts even when two bars and a point all refer to one row", () => {
+  const pack = sample();
+  pack.sources.push({ ...pack.sources[1], part: 3 });
+  pack.sources.push({ ...pack.sources[1], id: "uncited", title: "补充资料.pdf" });
+  expect(sourcesByDocument(pack).map((d) => [d.id, d.inputs, d.refs.length])).toEqual([
+    ["chapter", [1], 1],
+    ["handout", [2, 3], 1],
+    ["uncited", [4], 0],
+  ]);
+  expect(elapsed(500)).toBe("8 分 20 秒");
+  expect(elapsed(0)).toBe("不足 1 秒");
+});
+
 test("map navigation exposes only children of the chosen branch", () => {
   const { points } = sample();
   points.push({ ...points[0], label: "另一项" });
@@ -496,6 +517,12 @@ test("switching study panels preserves the comparison and an unsubmitted answer"
   await app.waitFor("相对 甲组　+24人（本地计算）");
   await app.press("id:pack-quiz");
   await app.press("id:pack-choice-1");
+  expect(app.enabled("提交答案")).toBe(true);
+  await app.press("摘录详情");
+  await app.press("label:查看选段 第二讲.docx");
+  await app.press("id:pack-source-2");
+  await app.waitFor("label:选择第 2 段");
+  await app.press("收起详情");
   expect(app.enabled("提交答案")).toBe(true);
   await app.keyboard.press("alt+2");
   expect(app.count("label:查看数据 乙组")).toBe(1);

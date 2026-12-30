@@ -434,18 +434,29 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
     view["id"] = json!(id);
     view["book"] = json!(book);
     if !loaded.pack.local
-        && let Some((model, prompt)) = tx
+        && let Some((model, prompt, seconds)) = tx
             .query_row(
-                "SELECT json_extract(body, '$.model'), json_extract(body, '$.prompt')
-             FROM jobs WHERE id=? AND state='done'",
+                "SELECT json_extract(j.body, '$.model'), json_extract(j.body, '$.prompt'),
+                   (SELECT MAX(s.ended) FROM agent_steps s WHERE s.job=j.id) - j.created
+                 FROM jobs j WHERE j.id=? AND j.state='done'",
                 [id.to_string()],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
             )
             .optional()?
     {
         // Do not expose endpoints, raw drafts or the rest of the job.
         view["model"] = json!(model);
         view["prompt"] = json!(prompt);
+        // Checkpoints can be absent after a restore. Do not invent a duration.
+        if let Some(seconds) = seconds.filter(|&v| v >= 0) {
+            view["elapsed_seconds"] = json!(seconds);
+        }
     }
     view["revision"] = json!(loaded.revision);
     view["checked"] = json!(loaded.checked);

@@ -2,6 +2,7 @@ import { effect, keymap, signal, Text, token, View } from "nsh";
 import { Button, Checkbox, Tab, Tabs } from "nsh/base";
 import { Icon } from "./Art";
 import { CheckMark, hint, Meter, rail, Tool, toolFocus } from "./ReaderControls";
+import { sourcesByDocument, StudyInfo } from "./StudyInfo";
 import { StudyText } from "./StudyText";
 import { DraftReview, SingleChoice, SubmitAnswer, choiceName } from "./StudyReview";
 import { chartState, Evidence, StudyData, StudyMap, type EvidenceActions } from "./StudyVisuals";
@@ -93,9 +94,10 @@ function TestCard(p: Actions & { question: StudyQuestion; selection: ReturnType<
                 backgroundColor: result()?.correct ? token("success-soft") : t.creamSoft,
               }}
             >
-              <Text style={{ ...ui.section, color: result()?.correct ? t.emeraldText : t.creamText }}>
-                {(result()?.correct ? "回答正确" : "再想一想") + "　" + solution()}
-              </Text>
+              <StudyText
+                text={(result()?.correct ? "回答正确" : "再想一想") + "　" + solution()}
+                style={{ ...ui.section, color: result()?.correct ? t.emeraldText : t.creamText }}
+              />
               <StudyText text={result()?.explanation ?? ""} style={{ color: t.ink, fontSize: 14, lineHeight: 22 }} />
             </View>
             <Tool
@@ -262,9 +264,8 @@ export function StudyPackView(
       p.update({ ...pack, checked: change.checked, revision: change.revision });
     });
   }
-  const pieces = new Set(p.pack.sources.map((s) => s.id)).size;
-  const used = new Set([...p.pack.points, ...(p.pack.chart?.items ?? [])].map((item) => p.pack.sources[item.source - 1].id))
-    .size;
+  const groups = sourcesByDocument(p.pack);
+  const used = groups.filter((g) => g.refs.length).length;
   return (
     <View style={{ gap: 15 }} onLayout={(e) => compact.set(e.bounds.size.width < 370)}>
       <View style={{ gap: 8 }}>
@@ -273,39 +274,31 @@ export function StudyPackView(
           <Text style={{ ...small(), fontWeight: 650, color: t.lavenderText }}>
             {p.pack.local ? "本地摘录 · 未调用模型" : "Agent 生成"}
           </Text>
-          <Text style={{ ...small(), ...tabularNums, flexGrow: 1 }}>{"引用 " + used + " / " + pieces + " 份资料"}</Text>
-          <If when={!p.pack.local && !!p.pack.model}>
-            <Tool
-              label={generationInfo() ? "收起详情" : "生成详情"}
-              icon={generationInfo() ? "chevron-up" : "chevron-down"}
-              compact
-              onPress={() => generationInfo.set(!generationInfo())}
-            />
-          </If>
+          <Text style={{ ...small(), ...tabularNums, flexGrow: 1 }}>
+            {"引用 " + used + " / " + groups.length + " 份资料"}
+          </Text>
+          <Tool
+            label={generationInfo() ? "收起详情" : p.pack.local ? "摘录详情" : "生成详情"}
+            icon={generationInfo() ? "chevron-up" : "chevron-down"}
+            compact
+            onPress={() => generationInfo.set(!generationInfo())}
+          />
         </View>
         <If when={generationInfo()}>
-          <View selectable style={{ backgroundColor: t.paperSubtle, borderRadius: 10, gap: 6, padding: 12 }}>
-            <Text style={{ ...ui.section, color: t.ink }}>{p.pack.model}</Text>
-            <Text style={{ ...small(), color: t.ink }}>{p.pack.prompt}</Text>
-            <Text style={small()}>
-              {"生成时使用 " + p.pack.sources.length + " 段原文。可点「再次生成」修改问题和来源。"}
-            </Text>
-          </View>
+          <StudyInfo pack={p.pack} groups={groups} locate={p.locate} name={p.name} />
         </If>
         <Text role="header" style={{ fontSize: 23, fontWeight: 700, lineHeight: 32, color: t.ink }}>
           {p.pack.title}
         </Text>
         <View selectable>
-          <Text
-            style={{
-              color: t.ink,
-              fontSize: 15,
-              lineHeight: 24,
-              numberOfLines: summaryLong() && !expanded() ? (compact() ? 2 : 3) : undefined,
-            }}
+          <If
+            when={summaryLong() && !expanded()}
+            else={<StudyText text={p.pack.summary} style={{ color: t.ink, fontSize: 15, lineHeight: 24 }} />}
           >
-            {p.pack.summary}
-          </Text>
+            <Text style={{ color: t.ink, fontSize: 15, lineHeight: 24, numberOfLines: compact() ? 2 : 3 }}>
+              {p.pack.summary}
+            </Text>
+          </If>
         </View>
         <If when={summaryLong()}>
           <View style={rail}>

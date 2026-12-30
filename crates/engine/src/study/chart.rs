@@ -105,6 +105,10 @@ fn matches_number(text: &str, start: usize, number: &str, unit: &str) -> bool {
 struct Series {
     source: usize,
     column: String,
+    // The reviewer may echo the complete catalogue entry. These fields
+    // are constraints, never a replacement for the heading or values.
+    title: Option<String>,
+    count: Option<usize>,
 }
 
 impl Chart {
@@ -115,6 +119,11 @@ impl Chart {
             let choice: Series = serde_json::from_value(raw).ok()?;
             let source = at(sources, choice.source).ok()?.quote.as_deref()?;
             let chart = extract::table(source, choice.source, Some(&choice.column))?;
+            if choice.title.is_some_and(|title| title != chart.title)
+                || choice.count.is_some_and(|count| count != chart.items.len())
+            {
+                return None;
+            }
             Self::verify(chart, sources, Some(&choice.column))
         } else {
             Self::verify(serde_json::from_value(raw).ok()?, sources, None)
@@ -273,7 +282,16 @@ mod tests {
         }];
         let chart = |column| Chart::checked(json!({"source":1, "column":column}), &sources);
         let selected = chart("C").unwrap();
+        let catalogue = |title: &str, count: usize| {
+            Chart::checked(
+                json!({"source":1,"column":"C","title":title,"count":count}),
+                &sources,
+            )
+        };
         assert_eq!(selected.title, "标准误（选段）");
+        assert!(catalogue("标准误（选段）", 2).as_ref() == Some(&selected));
+        assert!(catalogue("样本量（选段）", 2).is_none());
+        assert!(catalogue("标准误（选段）", 4).is_none());
         assert_eq!(selected.items[0].number, "2.4");
         assert_eq!(selected.items[1].label, "乙组");
         assert_eq!(chart("B").unwrap().items[1].number, "100");

@@ -344,6 +344,23 @@ test("a missing cloud key points to settings without creating a failed run",asyn
   expect(started).toHaveLength(0);
 });
 
+test("a long task can be read to its last character during a review", async () => {
+  const {app,job,started}=await launch();
+  job.prompt = "请区分状态和端口。".repeat(23) + "最后出一道题。";
+  await app.press("讲义.docx");
+  await app.waitFor("目录");
+  await app.press("Agent");
+  await app.clear("id:agent-question");
+  await app.type("id:agent-question",job.prompt);
+  await app.press("预览 Agent 任务");
+  await app.press("确认调用 Agent");
+  await app.waitFor("展开完整问题");
+  await app.press("展开完整问题");
+  await app.waitFor("收起问题");
+  expect(app.texts()).toContain(job.prompt);
+  expect(started).toHaveLength(1);
+});
+
 test("an expired preview must be refreshed or revised, never run directly",async()=>{
   const {app,previews,started}=await launch();
   await app.press("讲义.docx");

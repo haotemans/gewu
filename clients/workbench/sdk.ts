@@ -158,7 +158,7 @@ export type StudyQuestion = {
 };
 export type StudyPack = {
   id: string; book: string; title: string; local: boolean; summary: string; revision: number;
-  prompt?: string; model?: string;
+  prompt?: string; model?: string; elapsed_seconds?: number;
   sources: (ReadingSource & { title: string })[];
   layout: "map" | "steps"; points: (StudyItem & { detail: string; parent: number })[];
   chart?: StudyChart | null; chart_omitted: boolean; metrics?: StudyMetric[];
@@ -193,7 +193,7 @@ export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
   state: "running" | "done" | "interrupted" | "uncertain"; started: number; ended?: number };
 export type AgentSummary = { study_pack?: boolean; id: string; prompt: string; created: number;
   state: "queued" | "running" | "done" | "cancelled" | "failed" };
-export type AgentStatus = AgentSummary & { steps: AgentStep[] };
+export type AgentStatus = AgentSummary & { steps: AgentStep[]; expires?: number | null };
 export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };

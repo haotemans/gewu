@@ -4,6 +4,7 @@ import { Icon } from "./Art";
 import { agentBoard, agentChecks, diagramGoal, diagramFormat, type AgentReference } from "./agentBoard";
 import { GuideVisuals } from "./GuideVisuals";
 import { AgentSources, sourceClips, type AgentSeed, type Clip } from "./AgentSources";
+import { elapsed } from "./StudyInfo";
 import { StudyIntake, studyGoal } from "./StudyIntake";
 import { StudyPackView } from "./StudyPackView";
 import { ReadingText } from "./IndexedReader";
@@ -31,6 +32,11 @@ const small = () => ({ color: t.secondary, fontSize: 12.5, lineHeight: 19 });
 const group = () => ({ gap: 10, padding: 14, borderColor: t.borderSubtle, borderWidth: 1, borderRadius: 12 } as const);
 type Answer = { question: string; response: string; sources: ReadingSource[]; board?: ReturnType<typeof agentBoard> };
 export const activeRun = (run?: AgentSummary) => run?.state === "queued" || run?.state === "running";
+
+function localTime(unix: number) {
+  const d = new Date(unix * 1000);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
 
 function Timeline(p: { run?: AgentStatus }) {
   const status = (id: string) => {
@@ -72,6 +78,20 @@ function Timeline(p: { run?: AgentStatus }) {
         <Text style={small()}>查证与讲解会同时进行，最后由复核步骤对照原文，合成一份回答。</Text>
       }>
         <Meter label="已完成的 Agent 步骤" value={25 * done()} muted={p.run?.state === "cancelled"} />
+        <If when={activeRun(p.run) && !!p.run?.created}>
+          <View style={{ ...rail, flexWrap: "wrap", justifyContent: "space-between", gap: 8 }}>
+            <Text style={{ ...small(), ...tabularNums }}>
+              {"已用时 " + elapsed(Math.max(0, Math.floor(Date.now()/1000) - (p.run?.created ?? 0)))}
+            </Text>
+            <If when={!!p.run?.expires && !status("reviewer")}>
+              <Text style={{ ...small(), ...tabularNums }}>
+                {Date.now() >= (p.run?.expires ?? 0)*1000
+                  ? "授权已到期，不再发出新请求"
+                  : "后续请求须在 " + localTime(p.run?.expires ?? 0) + " 前发出"}
+              </Text>
+            </If>
+          </View>
+        </If>
       </If>
     </View>
   );
@@ -96,6 +116,11 @@ export function ReaderAgent(p: {
   const interrupted = signal(false), expired = signal(false), writingIndex = signal(0);
   const locations = signal(new Map<string,string>());
   const selectedQuote = signal(""), completeText = signal(false), showGoal = signal(false);
+  const taskText = () => {
+    const text = answer()?.question ?? run()?.prompt ?? "";
+    return run()?.study_pack ? text : text.split("\n\n用一行 # 总标题")[0];
+  };
+  const longTask = () => taskText().length > 160 || taskText().split("\n").length > 5;
   const preparing = () => !pack() && !recent() && !preview() && !run() && !publishing();
   const showFormat = signal(false), choosing = signal(false);
   const total = () => clips().reduce((n, c) => n + Array.from(c.source.quote).length, 0);
@@ -462,7 +487,7 @@ export function ReaderAgent(p: {
               <Text style={small()}>{preview()?.endpoint}</Text>
               <Text style={small()}>
                 {"最多 " + preview()?.max_calls + " 次模型请求，提供方可能计费。各步请求需在 " +
-                  new Date((preview()?.expires ?? 0)*1000).toLocaleTimeString() + " 前发出。"}
+                  localTime(preview()?.expires ?? 0) + " 前发出。"}
               </Text>
               <If when={!!preview()?.local_study_minutes}>
                 <View style={{ ...rail, flexWrap: "wrap", gap: 6 }}>
@@ -516,7 +541,17 @@ export function ReaderAgent(p: {
           <If when={!!run() && !publishing() && !pack()}>
             <Timeline run={run()} />
             <If when={!!board()} else={
-              <Text style={{...title(),lineHeight:24}}>{(answer()?.question ?? run()?.prompt ?? "").split("\n\n用一行 # 总标题")[0]}</Text>
+              <View style={{ gap: 6 }}>
+                <View selectable>
+                  <Text style={{ ...title(), lineHeight: 24, numberOfLines: longTask() && !showGoal() ? 5 : undefined }}>
+                    {taskText()}
+                  </Text>
+                </View>
+                <If when={longTask()}>
+                  <Tool label={showGoal() ? "收起问题" : "展开完整问题"} icon={showGoal() ? "chevron-up" : "chevron-down"}
+                    kind="quiet" onPress={() => showGoal.set(!showGoal())} />
+                </If>
+              </View>
             }>
               <View style={rail}>
                 <Text style={{...title(),flex:1}}>{"研读要点  ·  " + board()!.points.length + " 项"}</Text>

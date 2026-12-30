@@ -75,6 +75,7 @@ def review(request):
     goal = request["instruction"].splitlines()[0]
     if goal == "sheet column":
         pack["chart"] = dict(source=number("xlsx"), column="B")
+        pack["questions"][0]["prompt"] += "\nA. `61`\nB. 37\nC. 98"
         for p in pack["points"]:
             del p["quote"]
     elif goal == "bad data":
@@ -124,7 +125,7 @@ def verify(binary, root):
         assert len(expect("query", dict(query, limit=16), h)["sources"]) <= 16
         reduced = expect("query", dict(query, limit=4, focus="抽样误差"), h)
         assert reduced["sources"][0]["part"] == 30
-        body = dict(book=book, context=dict(sources=sources), prompt="基于四份资料对比小组", study_pack=True)
+        body = dict(book=book, context=dict(sources=sources), prompt="基于四份资料对比小组。" + "列出依据和数字。" * 12 + "写出结论。", study_pack=True)
         expect("preview", body, h, 409)
         expect("agent-preview", dict(body, study_pack=False), h, 409)
         # Dedicated providers must never receive a key originally saved
@@ -176,6 +177,8 @@ def verify(binary, root):
                     break
                 time.sleep(.05)
             assert status["state"] == state and status["study_pack"], status
+            assert status["prompt"] == goal and status["expires"] == shown["expires"]
+            assert "endpoint" not in status and "approval" not in status
             assert len(calls) == start + 4 and calls[-1][1]["request"] == shown["payload"]
             assert "unsent" not in str(calls)
             assert all(uid not in str(calls[start:]) for uid in ids)
@@ -192,6 +195,9 @@ def verify(binary, root):
         expect("query", dict(result, book=fresh()), h, 409)
         pack = expect("query", result, h)
         assert pack["model"] == "fixture" and pack["prompt"] == body["prompt"]
+        assert pack["elapsed_seconds"] >= 0
+        history = expect("agent-list", dict(book=book), h)
+        assert next(r for r in history if r["id"] == uid)["prompt"] == body["prompt"][:80]
         assert "endpoint" not in pack and "api_key" not in pack
         assert not pack["local"] and pack["chart"]["items"][1]["number"] == "61"
         assert [p["source"] for p in pack["points"]] == [31, 33, 35, 37]
@@ -263,6 +269,8 @@ def verify(binary, root):
         selected = expect("query", generate("sheet column"), h)
         assert selected["points"][0]["quote"] == sources[30]["quote"]
         assert [b["number"] for b in selected["chart"]["items"]] == ["37", "61"]
+        assert selected["questions"][0]["prompt"] == "甲组人数是多少？"
+        assert selected["questions"][0]["choices"] == ["61", "37", "98"]
         primary, alternate = selected["metrics"]
         assert primary == dict(column="B", chart=selected["chart"], primary=True)
         assert not alternate["primary"] and alternate["chart"]["items"][1]["number"] == "89"

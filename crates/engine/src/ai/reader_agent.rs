@@ -50,8 +50,10 @@ impl Engine {
         let mut rows = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT j.id,j.state,j.created,substr(json_extract(j.body,'$.prompt'),1,80),
-                    json_extract(j.body,'$.task.study_pack')
+                "SELECT j.id,j.state,j.created,
+                    CASE WHEN ?2 IS NULL THEN substr(json_extract(j.body,'$.prompt'),1,80)
+                         ELSE json_extract(j.body,'$.prompt') END,
+                    json_extract(j.body,'$.task.study_pack'), json_extract(j.body,'$.approval.expires')
                  FROM jobs j JOIN heads src ON src.id=json_extract(j.body,'$.source')
                  WHERE src.book=?1 AND (?2 IS NULL OR j.id=?2)
                    AND json_type(j.body,'$.approval')='object'
@@ -73,6 +75,7 @@ impl Engine {
                 }
                 if request.is_some() {
                     item["steps"] = gewu_agent::steps::trace(&tx, id)?;
+                    item["expires"] = json!(row.get::<_, Option<i64>>(5)?);
                 }
                 rows.push(item);
             }
