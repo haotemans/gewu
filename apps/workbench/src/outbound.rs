@@ -60,6 +60,11 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
         Some(Value::Bool(enabled)) if agent => *enabled,
         _ => return Err("study packs require a reader review".into()),
     };
+    let slow_local = match input.get("slow_local") {
+        None => false,
+        Some(Value::Bool(enabled)) if study_pack => *enabled,
+        _ => return Err("expected a local study preview".into()),
+    };
     if agent
         && (input.get("guide").is_some()
             || input.get("topic").is_some()
@@ -131,7 +136,11 @@ pub(super) fn preview(app: &App, body: Bytes, agent: bool) -> Result<Value> {
         "allow_cloud":false,"prompt":input["prompt"],"task":task
     }))?;
     let result = if agent {
-        let mut shown = e.preview_agent(&mut job)?;
+        let mut shown = if slow_local {
+            e.preview_slow_local_study(&mut job)?
+        } else {
+            e.preview_agent(&mut job)?
+        };
         // A local model does not require a key. This flag is cached when
         // settings load, so preview never consults the credential store.
         shown["ready"] = json!(status.has_key);

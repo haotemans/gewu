@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Chart {
     pub title: String,
@@ -8,7 +8,7 @@ pub(super) struct Chart {
     pub items: Vec<Bar>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Bar {
     pub label: String,
@@ -34,6 +34,22 @@ pub(super) fn valid_decimal(value: &str) -> bool {
             .split_once('.')
             .map_or_else(|| each(bare), |(a, b)| each(a) && each(b))
         && value.parse::<f64>().is_ok_and(|n| n.abs() <= 1e14)
+}
+
+// Excel passages are emitted as tab-separated A1=value cells. Identify
+// the numeric column from the complete passage, even when the reviewer
+// quoted only part of the row. Plain prose has no such column constraint.
+fn numeric_column(before: &str) -> Option<&str> {
+    let address = before
+        .rsplit(['\n', '\t'])
+        .next()?
+        .trim()
+        .strip_suffix('=')?;
+    let column = address.trim_end_matches(|c: char| c.is_ascii_digit());
+    (!column.is_empty()
+        && column.len() < address.len()
+        && column.chars().all(|c| c.is_ascii_uppercase()))
+    .then_some(column)
 }
 
 // Check boundaries against the *whole* approved excerpt, not just the
@@ -69,14 +85,9 @@ fn matches_number(text: &str, start: usize, number: &str, unit: &str) -> bool {
     if !bare {
         return false;
     }
-    let cell = before.rsplit(['\n', '\t']).next().unwrap_or_default();
-    let col = cell
-        .strip_suffix('=')
-        .unwrap_or_default()
-        .trim_end_matches(|c: char| c.is_ascii_digit());
-    if col.is_empty() || !col.chars().all(|c| c.is_ascii_uppercase()) {
+    let Some(col) = numeric_column(before) else {
         return false;
-    }
+    };
     before
         .lines()
         .take(4)
@@ -100,13 +111,17 @@ impl Chart {
     // An unsupported chart is omitted as a whole. Dropping individual
     // categories could turn a partial series into a misleading comparison.
     pub fn checked(raw: Value, sources: &[Selection]) -> Option<Self> {
-        let chart = if raw.get("column").is_some() {
+        if raw.get("column").is_some() {
             let choice: Series = serde_json::from_value(raw).ok()?;
             let source = at(sources, choice.source).ok()?.quote.as_deref()?;
-            extract::table(source, choice.source, Some(&choice.column))?
+            let chart = extract::table(source, choice.source, Some(&choice.column))?;
+            Self::verify(chart, sources, Some(&choice.column))
         } else {
-            serde_json::from_value::<Self>(raw).ok()?
-        };
+            Self::verify(serde_json::from_value(raw).ok()?, sources, None)
+        }
+    }
+
+    fn verify(chart: Self, sources: &[Selection], wanted: Option<&str>) -> Option<Self> {
         if !single_line(&chart.title, 90)
             || !(2..=8).contains(&chart.items.len())
             || (!chart.unit.is_empty()
@@ -116,6 +131,7 @@ impl Chart {
         }
         let mut labels = HashSet::new();
         let mut positions = HashSet::new();
+        let mut series = None;
         for bar in &chart.items {
             let text = cited(sources, bar.source, &bar.quote).ok()?;
             if !single_line(&bar.label, 40)
@@ -134,9 +150,17 @@ impl Chart {
                     if !bar.quote[row..end].contains(&bar.label) {
                         continue;
                     }
-                    if matches_number(text, offset + n, &bar.number, &chart.unit)
+                    // Matching each row independently is insufficient. A
+                    // sample count and a score may both occur in the row,
+                    // but they cannot form one Excel series.
+                    let column = numeric_column(&text[..offset + n])
+                        .map(|col| (source.id, source.part, col));
+                    if wanted.is_none_or(|name| column.is_some_and(|(_, _, col)| col == name))
+                        && series.is_none_or(|expected| expected == column)
+                        && matches_number(text, offset + n, &bar.number, &chart.unit)
                         && positions.insert((source.id, source.part, &source.quote, offset + n))
                     {
+                        series = Some(column);
                         matched = true;
                         break;
                     }
@@ -150,6 +174,91 @@ impl Chart {
             }
         }
         Some(chart)
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct Metric<'a> {
+    pub column: &'a str,
+    pub primary: bool,
+    pub chart: Chart,
+}
+
+pub(super) fn worksheet(evidence: &Value, row: usize) -> bool {
+    evidence["sources"][row]["title"]
+        .as_str()
+        .is_some_and(|t| t.to_ascii_lowercase().ends_with(".xlsx"))
+}
+
+pub(super) fn verified_columns(
+    sources: &[Selection],
+    row: usize,
+) -> impl Iterator<Item = (&str, Chart)> {
+    let text = sources
+        .get(row)
+        .and_then(|s| s.quote.as_deref())
+        .unwrap_or("");
+    extract::tables(text, row + 1)
+        .into_iter()
+        .filter_map(move |(column, data)| {
+            Chart::verify(data, sources, Some(column)).map(|chart| (column, chart))
+        })
+}
+
+impl Loaded {
+    // Compare identical rows of one approved sheet. If the model gave no
+    // usable chart, offer the first comparable worksheet, labeled separately
+    // as local data. Do not rewrite the result or silently save that table.
+    pub(super) fn metrics(&self) -> Vec<Metric<'_>> {
+        let original = self.pack.chart.as_ref();
+        for row in 0..self.sources.len() {
+            if !worksheet(&self.evidence, row)
+                || original
+                    .is_some_and(|chart| chart.items.first().is_none_or(|b| b.source != row + 1))
+            {
+                continue;
+            }
+            let mut candidates: Vec<_> = verified_columns(&self.sources, row).collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            candidates
+                .sort_by_key(|(column, chart)| (Some(chart) != original, column.len(), *column));
+            let mut it = candidates.into_iter();
+            let Some((column, chart)) = it.next() else {
+                continue;
+            };
+            if original.is_some_and(|v| v != &chart) {
+                return vec![];
+            }
+            let mut result = vec![Metric {
+                column,
+                primary: original.is_some(),
+                chart,
+            }];
+            for (column, chart) in it {
+                if chart
+                    .items
+                    .iter()
+                    .map(|b| (&b.label, &b.quote))
+                    .eq(result[0].chart.items.iter().map(|b| (&b.label, &b.quote)))
+                {
+                    result.push(Metric {
+                        column,
+                        primary: false,
+                        chart,
+                    });
+                    if result.len() == 8 {
+                        break;
+                    }
+                }
+            }
+            if result.len() == 1 && original.is_some() {
+                return vec![];
+            }
+            return result;
+        }
+        vec![]
     }
 }
 
@@ -168,11 +277,46 @@ mod tests {
         assert_eq!(selected.items[0].number, "2.4");
         assert_eq!(selected.items[1].label, "乙组");
         assert_eq!(chart("B").unwrap().items[1].number, "100");
+        let rows = |second: &str| {
+            Chart::checked(
+                json!({
+                    "title":"标准误","unit":"","items":[
+                        {"label":"甲组","source":1,"number":"2.4","quote":"甲组\tB2=25\tC2=2.4"},
+                        {"label":"乙组","source":1,"number":second,"quote":"乙组\tB3=100\tC3=1.2"}
+                    ]
+                }),
+                &sources,
+            )
+        };
+        assert!(rows("1.2").is_some());
+        assert!(rows("100").is_none());
         for invalid in ["C2", "A", "Z", "B1=样本量"] {
             assert!(chart(invalid).is_none());
         }
         assert!(Chart::checked(json!({"source":1,"column":"C","items":[]}), &sources).is_none());
         assert!(Chart::checked(json!({"source":2,"column":"C"}), &sources).is_none());
+    }
+
+    #[test]
+    fn projections_keep_the_requested_column_and_reject_inconsistent_rows() {
+        let text = "A1=城市\tB1=月初\tC1=月末\nA2=甲地\tB2=40\tC2=40\nA3=乙地\tB3=30\tC3=20";
+        let source = Selection {
+            id: Uuid::new_v4(),
+            rev: 1,
+            part: 0,
+            quote: Some(text.into()),
+        };
+        let chart = Chart::checked(json!({"source":1,"column":"C"}), &[source]).unwrap();
+        assert_eq!(chart.items[1].number, "20");
+        for row in ["A4=丙地\tC4=2%", "A4=乙地\tC4=30", "A4=丁地\tC4=无效"] {
+            assert!(extract::table(&format!("{text}\n{row}"), 1, Some("C")).is_none());
+        }
+        let rows: String = (4..=10)
+            .map(|i| format!("\nA{i}=区域{i}\tC{i}={i}"))
+            .collect();
+        let limited = extract::table(&format!("{text}{rows}"), 1, Some("C")).unwrap();
+        assert_eq!(limited.items.len(), 8);
+        assert!(limited.title.contains("前 8 项"));
     }
 
     #[test]

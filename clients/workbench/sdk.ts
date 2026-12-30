@@ -151,15 +151,17 @@ export type StudyCoverage = { id: string; parts: number; included: number; chars
 export type StudySelection = { sources: ReadingSource[]; coverage: StudyCoverage[]; budget: number };
 export type StudyItem = { source: number; label: string; quote: string };
 export type StudyChart = { title: string; unit: string; items: (StudyItem & { number: string })[] };
+export type StudyMetric = { column: string; primary: boolean; chart: StudyChart };
 export type StudyQuestion = {
   id: string; point: number; prompt: string; choices: string[];
   state: "pending" | "ready" | "rejected"; last?: Answer & { picked: number[] };
 };
 export type StudyPack = {
   id: string; book: string; title: string; local: boolean; summary: string; revision: number;
+  prompt?: string; model?: string;
   sources: (ReadingSource & { title: string })[];
   layout: "map" | "steps"; points: (StudyItem & { detail: string; parent: number })[];
-  chart?: StudyChart | null; chart_omitted: boolean;
+  chart?: StudyChart | null; chart_omitted: boolean; metrics?: StudyMetric[];
   checklist: { task: string; point: number }[]; checked: number[]; questions: StudyQuestion[];
 };
 export type GuidePoint = { label: string; detail: string; quote: string };
@@ -180,8 +182,12 @@ export type ReadingGuide = {
 export type AgentPreview = Omit<OutboundPreview, "payload"> & {
   ready?: boolean;
   study_roles?: string[];
+  local_study_minutes?: 5 | 15;
   max_calls: number; max_tools: number; request_bytes: number;
-  payload: { instruction: string; evidence: { sources: (Source & { title: string; text: string })[] } };
+  payload: { instruction: string; evidence: {
+    sources: ((Source | { n: number }) & { title: string; text: string })[];
+    columns?: { source: number; column: string; title: string; count: number }[];
+  } };
 };
 export type AgentStep = { step: "planner" | "researcher" | "tutor" | "reviewer";
   state: "running" | "done" | "interrupted" | "uncertain"; started: number; ended?: number };
@@ -192,7 +198,7 @@ export type GuidePreview = Omit<OutboundPreview, "payload"> & {
   payload: { instruction: string; source: Source & { title: string; text: string } };
 };
 export type ReadingNotePlan = {
-  pack?: { id: string; revision: number; answers: boolean };
+  pack?: { id: string; revision: number; answers: boolean; metric?: string };
   book: string; title: string; memo: string; include_quote: boolean; points: number[]; tasks: boolean;
   target?: { id: string; rev: number }; source?: ReadingSource; guide?: string; checked?: number[];
 };
@@ -371,8 +377,11 @@ export const api = {
       }),
   },
   agent: {
-    preview: (book: string, sources: ReadingSource[], prompt: string, study = false) =>
-      post<AgentPreview>("agent-preview", { book, prompt, context: { sources, global: false }, study_pack: study || undefined }),
+    preview: (book: string, sources: ReadingSource[], prompt: string, study = false, slowLocal = false) =>
+      post<AgentPreview>("agent-preview", {
+        book, prompt, context: { sources, global: false },
+        study_pack: study || undefined, slow_local: slowLocal || undefined,
+      }),
     start: (request: string) => post<{ id: string; state: "queued" }>("agent-start", { request, allow_cloud: true }),
     status: (book: string, request: string) => post<AgentStatus>("agent-status", { book, request }),
     list: (book: string) => post<AgentSummary[]>("agent-list", { book }),

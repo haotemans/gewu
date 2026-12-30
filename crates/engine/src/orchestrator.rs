@@ -47,7 +47,10 @@ fn execute(plan: &str, context: &Value) -> Result<Value> {
                     .ok_or("no evidence")?
                     .iter()
                     .filter(|s| s["text"].as_str().is_some_and(|v| v.contains(&text)))
-                    .map(|s| json!({"id":s["id"],"part":s["part"]}))
+                    .map(|s| match s.get("n") {
+                        Some(n) => json!({"n":n}),
+                        None => json!({"id":s["id"],"part":s["part"]}),
+                    })
                     .collect::<Vec<_>>();
                 json!({"text":text,"matches":matches})
             }

@@ -9,6 +9,23 @@ fn plain(s: &str) -> String {
     reading_note::literal(&s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+fn table(out: &mut String, chart: &Chart, heading: &str) {
+    let _ = write!(
+        out,
+        "\n\n### {heading}\n\n| 类别 | 数值 | 来源 |\n| --- | ---: | --- |"
+    );
+    for b in &chart.items {
+        let _ = write!(
+            out,
+            "\n| {} | {}{} | {} |",
+            plain(&b.label),
+            b.number,
+            plain(&chart.unit),
+            b.source
+        );
+    }
+}
+
 pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
     let kind = if pack.local {
         "本地原文摘录"
@@ -41,21 +58,7 @@ pub(super) fn overview(pack: &Pack, checked: &[usize]) -> String {
         );
     }
     if let Some(c) = &pack.chart {
-        let _ = write!(
-            out,
-            "\n\n### {}\n\n| 类别 | 数值 | 来源 |\n| --- | ---: | --- |",
-            plain(&c.title)
-        );
-        for b in &c.items {
-            let _ = write!(
-                out,
-                "\n| {} | {}{} | {} |",
-                plain(&b.label),
-                b.number,
-                plain(&c.unit),
-                b.source
-            );
-        }
+        table(&mut out, c, &plain(&c.title));
     }
     out.push_str("\n\n### 行动清单\n");
     for (i, item) in pack.checklist.iter().enumerate() {
@@ -76,6 +79,7 @@ pub(crate) fn snapshot(
     id: Uuid,
     revision: i64,
     answers: bool,
+    metric: Option<&str>,
     target: Option<Uuid>,
 ) -> Result<(String, Vec<(usize, Selection)>)> {
     let loaded = load(db, book, id)?;
@@ -88,6 +92,22 @@ pub(crate) fn snapshot(
         return Err("study checklist changed, preview again".into());
     }
     let mut text = overview(&loaded.pack, &loaded.checked);
+    let mut refs = BTreeSet::new();
+    if let Some(column) = metric {
+        let extra = loaded
+            .metrics()
+            .into_iter()
+            .find(|m| !m.primary && m.column == column)
+            .ok_or("choose a comparable column from the same approved worksheet")?;
+        let kind = if loaded.pack.chart.is_some() {
+            "同表对照"
+        } else {
+            "本地原表"
+        };
+        let heading = format!("{kind} · {}（{column} 列）", plain(&extra.chart.title));
+        table(&mut text, &extra.chart, &heading);
+        refs.extend(extra.chart.items.iter().map(|b| b.source));
+    }
     let mut n = 0;
     for q in &loaded.pack.questions {
         let status = state(db, book, q.id)?;
@@ -133,12 +153,7 @@ pub(crate) fn snapshot(
             )?;
         }
     }
-    let mut refs = loaded
-        .pack
-        .points
-        .iter()
-        .map(|p| p.source)
-        .collect::<BTreeSet<_>>();
+    refs.extend(loaded.pack.points.iter().map(|p| p.source));
     if let Some(c) = loaded.pack.chart {
         refs.extend(c.items.iter().map(|bar| bar.source));
     }

@@ -2305,13 +2305,13 @@ function App() {
       throw Error("请检查学习包的原文是否仍在本册。");
     revealContent();
     highlightPart(value.points[0].quote);
-    agent.set({key:crypto.randomUUID(),doc:first.doc,clips,goal:"",study:true,pack:value});
+    agent.set({key:crypto.randomUUID(),doc:first.doc,clips,goal:value.prompt ?? "",study:true,pack:value});
     guidePaused.set(false);
   }
-  function writePack(pack: StudyPack) {
+  function writePack(pack: StudyPack, metric?: string) {
     const current=agent();
     if (!current || !leave() || pack.book!==scope()) return;
-    writing.set({doc:current.doc,label:pack.title,pack});
+    writing.set({doc:current.doc,label:pack.title,pack,metric});
   }
   function beginAgent(fromComposer = false, fromPaper = false, study = false) {
     if (!leave()) return;
@@ -2384,7 +2384,10 @@ function App() {
   async function openAgentNote(receipt: ResearchReceipt) {
     if (!agent() || !leave() || scope() !== receipt.book) return;
     await safe(async () => {
-      if (await read({ ...receipt, title: "", kind: "note", exactRevision: true }, undefined, true)) rememberReader();
+      if (await read({ ...receipt, title: "", kind: "note", exactRevision: true }, undefined, true)) {
+        revealContent();
+        rememberReader();
+      }
     });
   }
   function writeBeside(fromPaper = false) {
@@ -2411,6 +2414,9 @@ function App() {
     const beside = width() >= 930 ? reviewablePaper() : undefined;
     void safe(async () => {
       if (await read({ ...doc, exactRevision: true }, undefined, !!writing()?.pack, beside)) {
+        // A narrow window may still have Studio selected beneath the
+        // writer. Reveal the saved note before dismissing the writer.
+        revealContent();
         writing.set(undefined);
         rememberReader();
       }
@@ -3581,6 +3587,7 @@ function App() {
               <View style={{ ...ui.pane, display: writing() || guidePaused() ? "none" : "flex",
                 minWidth: 0 }}>
                 <ReaderAgent seed={a()} docs={docs()} model={config().model} close={closeGuide} refresh={refresh}
+                  visible={!writing() && !guidePaused() && !palette() && !visualLab.expanded()}
                   returnToReader={guideSolo() && !paired() ? () => guidePaused.set(true) : undefined}
                   configure={config().ai_config ? configureModel : undefined} offline={() => beginGuide()}
                   capture={() => captureSource(a().doc)} publish={canReviewResearch()} onOpen={openAgentNote}

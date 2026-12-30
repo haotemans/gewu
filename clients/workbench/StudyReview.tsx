@@ -1,6 +1,7 @@
 import { token, computed, signal, Text, View } from "nsh";
 import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
 import { CheckMark, Tool, toolFocus, rail } from "./ReaderControls";
+import { StudyText } from "./StudyText";
 import { ReadingText } from "./ReadingText";
 import type { Answer, Draft, Exercise } from "./sdk";
 import { tokens as t, ui } from "./theme";
@@ -30,9 +31,9 @@ export function SingleChoice(p: {
               width: 20, height: 20, borderRadius: 10, backgroundColor: t.paper,
               borderWidth: i() === p.value ? 7 : 1.5, borderColor: i() === p.value ? t.night : token("input"),
             }} />
-            <Text style={{ flex: 1, fontSize: 15, lineHeight: 23, color: correct(i()) ? t.emeraldText : t.night }}>
-              {option(i())}
-            </Text>
+            <View style={{ flex: 1 }}>
+              <StudyText text={option(i())} choice style={{ fontSize: 15, lineHeight: 23, color: correct(i()) ? t.emeraldText : t.night }} />
+            </View>
           </Radio>
         )}
       </Each>
@@ -140,7 +141,7 @@ export function DraftReview(p: { draft: Draft; busy: boolean; review: (yes: bool
       <If when={!!details()}><Text style={ui.caption}>{details()?.kind}</Text></If>
       <ReadingText compact text={p.draft.activity.prompt} />
       <Each of={details()?.choices ?? []}>
-        {(choice,i) => <Text style={ui.text}>{choiceName(i()) + choice()}</Text>}
+        {(choice,i) => <StudyText text={choiceName(i()) + choice()} style={ui.text} />}
       </Each>
       <If when={!!details()} else={<Text style={{ ...ui.text, color: t.dangerText }}>题目数据不完整，无法审核答案。</Text>}>
         <Tool icon={expanded() ? "chevron-up" : "chevron-down"} kind="quiet"

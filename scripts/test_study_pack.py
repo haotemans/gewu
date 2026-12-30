@@ -30,8 +30,8 @@ def documents(book, h, root):
                                       '<Relationship Id="s2" Target="worksheets/sheet2.xml"/></Relationships>',
         "xl/worksheets/sheet1.xml": '<worksheet><row><c r="A1"><v>目录</v></c></row></worksheet>',
         "xl/worksheets/sheet2.xml": '<worksheet><sheetData>' +
-        "".join(f'<row><c r="A{i}"><v>{a}</v></c><c r="B{i}"><v>{b}</v></c></row>'
-                for i, (a, b) in enumerate([("小组", "人数"), ("甲组", 37), ("乙组", 61)], 1)) +
+        "".join(f'<row><c r="A{i}"><v>{a}</v></c><c r="B{i}"><v>{b}</v></c><c r="C{i}"><v>{c}</v></c></row>'
+                for i, (a, b, c) in enumerate([("小组", "人数", "均分"), ("甲组", 37, 85.5), ("乙组", 61, 89)], 1)) +
         '</sheetData></worksheet>',
     })
     path = root / "paper.pdf"
@@ -60,7 +60,7 @@ def review(request):
         return dict(label=label, source=n, quote=row["text"], detail="依据 " + row["title"])
 
     chart = [dict(label=row.split("=")[1].split("\t")[0], source=number("xlsx"), quote=row.strip(),
-                  number=row.split("=")[-1].strip())
+                  number=row.split("=")[2].split("\t")[0])
              for row in rows[number("xlsx") - 1]["text"].splitlines()[1:]]
     pack = dict(title="实验小组与抽样", summary="取自本次研究资料。", layout="map",
                 points=[point("抽样", "docx"), point("控制变量", "pptx"), point("组别", "xlsx"),
@@ -135,18 +135,36 @@ def verify(binary, root):
         shown = expect("agent-preview", body, h)
         assert shown["endpoint"] == status["endpoint"] == "https://token.sensenova.cn/v1/chat/completions"
         assert shown["ready"] == status["has_key"] and "api_key" not in str(shown)
+        assert "local_study_minutes" not in shown
+        expect("agent-preview", dict(body, slow_local=True), h, 409)
         expect("ai-config", dict(op="save", provider="openai", model="fixture",
                                  base_url=f"http://{HOST}:{server.server_port}/v1"), h)
         expect("agent-start", dict(request=shown["request"], allow_cloud=True), h, 409)
         assert not calls
 
+        regular = dict(body, context=dict(sources=sources[:1]), study_pack=False)
+        expect("agent-preview", dict(regular, slow_local=True), h, 409)
+        expect("agent-preview", dict(body, slow_local=900), h, 409)
+        standard = expect("agent-preview", body, h)
+        assert standard["local_study_minutes"] == 5
+        expect("agent-start", dict(request=standard["request"], slow_local=True, allow_cloud=True), h, 409)
+
         def generate(goal, state="done"):
             start = len(calls)
-            shown = expect("agent-preview", dict(body, prompt=goal), h)
+            extended = goal == body["prompt"]
+            before = int(time.time())
+            shown = expect("agent-preview", dict(body, prompt=goal, slow_local=extended), h)
+            minutes = 15 if extended else 5
+            assert shown["local_study_minutes"] == minutes
+            assert before <= shown["expires"] - minutes * 60 <= int(time.time())
             assert "checklist" in shown["study_roles"][-1] and "checklist" not in shown["study_roles"][0]
             assert shown["payload"]["instruction"] == goal and len(calls) == start
             n = len(body["context"]["sources"])
             assert [s["n"] for s in shown["payload"]["evidence"]["sources"]] == list(range(1, n + 1))
+            assert all(set(row) == {"n", "text", "title"} for row in shown["payload"]["evidence"]["sources"])
+            assert shown["payload"]["evidence"]["columns"] == [
+                dict(source=35, column=col, title=name + "（选段）", count=2)
+                for col, name in [("B", "人数"), ("C", "均分")]]
             job = shown["request"]
             confirm = dict(request=job, allow_cloud=True)
             expect("agent-start", dict(confirm, study_pack=False), h, 409)
@@ -160,6 +178,7 @@ def verify(binary, root):
             assert status["state"] == state and status["study_pack"], status
             assert len(calls) == start + 4 and calls[-1][1]["request"] == shown["payload"]
             assert "unsent" not in str(calls)
+            assert all(uid not in str(calls[start:]) for uid in ids)
             return dict(op="study_pack", book=book, id=job)
 
         for bad in ["bad quote", "bad source", "bad quiz"]:
@@ -172,6 +191,8 @@ def verify(binary, root):
         expect("query", result, CLIENT, 412)
         expect("query", dict(result, book=fresh()), h, 409)
         pack = expect("query", result, h)
+        assert pack["model"] == "fixture" and pack["prompt"] == body["prompt"]
+        assert "endpoint" not in pack and "api_key" not in pack
         assert not pack["local"] and pack["chart"]["items"][1]["number"] == "61"
         assert [p["source"] for p in pack["points"]] == [31, 33, 35, 37]
         chat = expect("query", dict(op="get", id=uid), h)
@@ -225,6 +246,15 @@ def verify(binary, root):
         assert len(expect("query", dict(links, rev=2), h)) == 8
         omitted = expect("query", generate("bad data"), h)
         assert omitted["chart_omitted"] and not omitted["chart"] and len(omitted["points"]) == 4
+        assert [m["column"] for m in omitted["metrics"] if not m["primary"]] == ["B", "C"]
+        # Opening the local sheet is optional. The provider's rejected
+        # chart must not reappear in the note, even after the user opts in.
+        info = dict(id=omitted["id"], revision=1, answers=False)
+        plain = dict(book=book, title="选段记录", memo="", include_quote=False, pack=info)
+        view = dict(preview, request=fresh(), plan=plain)
+        assert "| 甲组 |" not in expect("query", view, h)["markdown"]
+        derived = expect("query", dict(view, plan=dict(plain, pack=dict(info, metric="B"))), h)
+        assert "本地原表 · 人数" in derived["markdown"] and "| 甲组 | 37 |" in derived["markdown"]
         # Even an uncited source must remain immutable. The AI references
         # four files but the approved context also included a fifth note.
         extra = fresh()
@@ -233,13 +263,29 @@ def verify(binary, root):
         selected = expect("query", generate("sheet column"), h)
         assert selected["points"][0]["quote"] == sources[30]["quote"]
         assert [b["number"] for b in selected["chart"]["items"]] == ["37", "61"]
-        snapshot = dict(plan, target=dict(id=extra, rev=1), pack=dict(id=selected["id"], revision=1, answers=False))
+        primary, alternate = selected["metrics"]
+        assert primary == dict(column="B", chart=selected["chart"], primary=True)
+        assert not alternate["primary"] and alternate["chart"]["items"][1]["number"] == "89"
+        change = dict(id=selected["id"], revision=1, answers=False)
+        comparison = dict(book=book, title="对照笔记", memo="", include_quote=False, pack=dict(change, metric="C"))
+        extra_note = fresh()
+        compare = dict(preview, request=extra_note, plan=comparison)
+        match = expect("query", compare, h)
+        assert "同表对照 · 均分" in match["markdown"] and "| 甲组 | 85.5 |" in match["markdown"]
+        assert "| 乙组 | 61 |" in match["markdown"]
+        for col in ("B", "D", "C2", "outside"):
+            expect("query", dict(compare, plan=dict(comparison, pack=dict(change, metric=col))), h, 409)
+        write_table = dict(op="save_reading_note", plan=comparison, approval_digest=match["approval_digest"])
+        modified = dict(comparison, pack=change)
+        expect("run", dict(request=extra_note, command=dict(write_table, plan=modified)), h, 409)
+        assert expect("run", dict(request=extra_note, command=write_table), h)["id"] == extra_note
+        snapshot = dict(plan, target=dict(id=extra, rev=1), pack=change)
         expect("query", dict(preview, request=fresh(), plan=snapshot), h, 409)
         count = len(calls)
         local = run(op="create_study_pack", book=book, sources=sources)
         offline = expect("query", dict(result, id=local["id"]), h)
         assert offline["local"] and offline["questions"] and len(calls) == count
-        assert offline["chart"]["items"][0]["number"] == "37"
+        assert sorted(m["chart"]["items"][0]["number"] for m in offline["metrics"]) == ["37", "85.5"]
     with workbench(binary, db, env) as session:
         h = credentials(session)
         assert expect("query", reopen, h)["id"] == uid

@@ -433,6 +433,20 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
     let mut view = json!(loaded.pack);
     view["id"] = json!(id);
     view["book"] = json!(book);
+    if !loaded.pack.local
+        && let Some((model, prompt)) = tx
+            .query_row(
+                "SELECT json_extract(body, '$.model'), json_extract(body, '$.prompt')
+             FROM jobs WHERE id=? AND state='done'",
+                [id.to_string()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+    {
+        // Do not expose endpoints, raw drafts or the rest of the job.
+        view["model"] = json!(model);
+        view["prompt"] = json!(prompt);
+    }
     view["revision"] = json!(loaded.revision);
     view["checked"] = json!(loaded.checked);
     let mut sources = json!(loaded.sources);
@@ -443,6 +457,10 @@ pub(super) fn read(db: &Connection, book: Uuid, id: Uuid) -> Result<Value> {
         }
     }
     view["sources"] = sources;
+    let metrics = loaded.metrics();
+    if !metrics.is_empty() {
+        view["metrics"] = json!(metrics);
+    }
     for (i, q) in loaded.pack.questions.iter().enumerate() {
         let status = state(&tx, book, q.id)?;
         view["questions"][i]["state"] = json!(status);

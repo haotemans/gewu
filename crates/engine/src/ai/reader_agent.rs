@@ -16,11 +16,22 @@ impl Job {
     // The preview, its approval digest, and the dispatched payload share
     // this exact instruction. The ordinary dialogue protocol is unchanged.
     pub(super) fn dialogue_payload(&self, mut evidence: Value) -> Value {
-        if self.is_study_pack()
-            && let Some(sources) = evidence["sources"].as_array_mut()
+        if let Task::Dialogue {
+            context,
+            study_pack: true,
+            ..
+        } = &self.task
         {
-            for (i, row) in sources.iter_mut().enumerate() {
-                row["n"] = json!(i + 1);
+            let columns = study::model::columns(&context.sources, &evidence);
+            if !columns.is_empty() {
+                evidence["columns"] = json!(columns);
+            }
+            if let Some(sources) = evidence["sources"].as_array_mut() {
+                for (i, row) in sources.iter_mut().enumerate() {
+                    // The host binds the immutable IDs and revisions in the
+                    // approval. Models need only an ordinal to cite an excerpt.
+                    *row = json!({"n": i + 1, "title": row["title"], "text": row["text"]});
+                }
             }
         }
         json!({"instruction":self.prompt,"evidence":evidence})

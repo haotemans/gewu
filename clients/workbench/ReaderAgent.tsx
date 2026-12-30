@@ -78,17 +78,18 @@ function Timeline(p: { run?: AgentStatus }) {
 }
 
 export function ReaderAgent(p: {
-  seed: AgentSeed; docs: Doc[]; model: string | null; configure?: (draft: AgentSeed) => void; close: () => void;
+  seed: AgentSeed; visible: boolean; docs: Doc[]; model: string | null; configure?: (draft: AgentSeed) => void; close: () => void;
   returnToReader?: () => void; capture: () => Promise<Clip>; publish: boolean; onOpen: (receipt: ResearchReceipt) => Promise<void>;
   onLocate: (clip: Clip) => void; write: (clip: Clip, answer: AgentReference) => void;
   refresh: () => Promise<void>; offline: () => void;
-  drafts: Draft[]; savePack: (pack: StudyPack) => void;
+  drafts: Draft[]; savePack: (pack: StudyPack, metric?: string) => void;
 }) {
   const book = p.seed.doc.book;
   const study = signal(!!p.seed.study), selection = signal(p.seed.selection), pack = signal(p.seed.pack);
   const clips = signal<Clip[]>(p.seed.clips), question = signal(p.seed.goal || (study() ? studyGoal : objectives[1].value));
   const diagram = signal(!!p.seed.diagram), checked = signal<number[]>([]);
   const prompt = () => question().trim() + (diagram() ? diagramFormat : "");
+  const metric = signal<string | undefined>(undefined);
   const preview = signal<AgentPreview | undefined>(undefined), run = signal<AgentStatus | undefined>(undefined);
   const answer = signal<Answer | undefined>(undefined), recent = signal<AgentSummary[] | undefined>(undefined);
   const pending = signal(false), publishing = signal(false), notice = signal(p.seed.warning ?? "");
@@ -103,6 +104,15 @@ export function ReaderAgent(p: {
   const sourceLabel = (s: { id: string; rev: number; part: number }, title: string) =>
     clips().find(({source}) => source.id === s.id && source.rev === s.rev && source.part === s.part)?.label ??
     locations().get(s.id + "/" + s.part) ?? partLabel(title,s.part);
+  // Study previews show the exact ordinal, title and text sent to the
+  // provider. Keep the local page and revision separate from wire data.
+  const previewRows = () => preview()?.payload.evidence.sources.map((s, i) => {
+    const source = "n" in s ? clips()[s.n - 1]?.source : s;
+    const location = source ? " · " + sourceLabel(source, s.title) : "";
+    const text = "n" in s ? "本机版本 " + source?.rev + "  ·  " + Array.from(s.text).length + " 字"
+      : "版本 " + s.rev + "   ·   索引 " + s.part + "   ·   " + s.id;
+    return { name: (i + 1) + "  " + s.title + location, text, passage: s.text };
+  }) ?? [];
   const toClip = (s: ReadingSource): Clip | undefined => {
     const doc = docOf(s);
     if (doc) return { doc, source: s, label: sourceLabel(s,doc.title) };
@@ -120,6 +130,7 @@ export function ReaderAgent(p: {
     stopPolling();
     run.set(undefined);
     pack.set(undefined);
+    metric.set(undefined);
     showFormat.set(false);
     choosing.set(false);
     publishing.set(false);
@@ -221,16 +232,21 @@ export function ReaderAgent(p: {
     reset();
     clips.set(chosen as Clip[]);
     selection.set(undefined);
-    if (!study()) chooseObjective(studyGoal);
+    study.set(true);
+    diagram.set(false);
+    question.set(current.prompt ?? studyGoal);
   }
-  function inspect() {
+  function inspect(slowLocal = false) {
     if (composing) return notice.set("请先确认正在输入的文字。");
     act(async () => {
-      const shown = await api.agent.preview(book, clips().map((c) => c.source), prompt(),study());
+      const shown = await api.agent.preview(book, clips().map((c) => c.source), prompt(), study(), slowLocal);
       if (closed) return;
+      stopPolling();
+      expired.set(false);
       preview.set(shown);
       scroll?.scrollTo({ y: 0 });
-      const delay = Math.max(0,Math.min(300000,shown.expires*1000-Date.now()));
+      const windowMs = (shown.local_study_minutes ?? 5) * 60000;
+      const delay = Math.max(0, Math.min(windowMs, shown.expires * 1000 - Date.now()));
       timer = setTimeout(() => { if (!closed && preview() === shown) expired.set(true); },delay);
     });
   }
@@ -445,9 +461,17 @@ export function ReaderAgent(p: {
               <Text style={title()}>{preview()?.model}</Text>
               <Text style={small()}>{preview()?.endpoint}</Text>
               <Text style={small()}>
-                {"最多 " + preview()?.max_calls + " 次模型请求，提供方可能计费。确认有效至 " +
-                  new Date((preview()?.expires ?? 0)*1000).toLocaleTimeString() + "。"}
+                {"最多 " + preview()?.max_calls + " 次模型请求，提供方可能计费。各步请求需在 " +
+                  new Date((preview()?.expires ?? 0)*1000).toLocaleTimeString() + " 前发出。"}
               </Text>
+              <If when={!!preview()?.local_study_minutes}>
+                <View style={{ ...rail, flexWrap: "wrap", gap: 6 }}>
+                  <Text style={small()}>{"本机模型 · 本次授权 " + preview()?.local_study_minutes + " 分钟"}</Text>
+                  <Tool icon="clock" kind="quiet" disabled={pending()}
+                    label={preview()?.local_study_minutes === 15 ? "改回 5 分钟" : "慢速模型用 15 分钟"}
+                    onPress={() => inspect(preview()?.local_study_minutes !== 15)} />
+                </View>
+              </If>
               <Text style={small()}>规划后可以在选文内查找或计算多项式，最多使用 4 次本地工具。相同模型会收到选文、问题和前几步的结果。不会附加历史对话、图片或整份附件。</Text>
             </View>
             <If when={preview()?.ready === false}>
@@ -456,23 +480,36 @@ export function ReaderAgent(p: {
             <Text style={title()}>问题</Text>
             <Text style={{ fontSize: 15, lineHeight: 23, color: t.ink }}>{preview()?.payload.instruction}</Text>
             <If when={study()}>
-              <Text style={small()}>最终复核仅返回结构化内容。生成的题目将按本册策略加入待审核或学习活动，笔记由你另行确认。</Text>
+              <Text style={small()}>模型收到来源序号、资料标题和原文。资料 ID 和版本号留在本机。生成的题目按本册设置进入待审核或学习活动。</Text>
+              <If when={!!preview()?.payload.evidence.columns?.length}>
+                <View style={{ ...group(), gap: 6 }}>
+                  <Text style={{ ...title(), fontSize: 14 }}>可对比的工作表指标</Text>
+                  <Text style={small()}>一并发送下列候选列。数值会从已选原文读取。</Text>
+                  <Each of={preview()?.payload.evidence.columns ?? []} key={(c) => c.source + "/" + c.column}>
+                    {(c) => (
+                      <Text style={{ ...small(), ...tabularNums, color: t.ink }}>
+                        {"原文 " + c().source + " · " + c().column + " 列　" + c().title + " · " + c().count + " 项"}
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+              </If>
               <Tool icon="file-text" label={showFormat()?"收起格式说明":"核对附加的生成要求"} kind="quiet" onPress={() => showFormat.set(!showFormat())} />
               <If when={showFormat()}><Text style={small()}>{preview()?.study_roles?.join("\n\n")}</Text></If>
             </If>
-            <Each of={preview()?.payload.evidence.sources ?? []} key="index">
-              {(s,i) => (
+            <Each of={previewRows()} key="index">
+              {(s) => (
                 <View style={group()}>
-                  <Text style={{ ...title(), fontSize: 14 }}>{(i()+1) + "  " + s().title + " · " + sourceLabel(s(),s().title)}</Text>
-                  <Text style={{ ...small(), fontSize: 11.5 }}>{"版本 " + s().rev + "   ·   索引 " + s().part + "   ·   " + s().id}</Text>
-                  <Text style={{ fontSize: 14, lineHeight: 22, color: t.ink }}>{s().text}</Text>
+                  <Text style={{ ...title(), fontSize: 14 }}>{s().name}</Text>
+                  <Text style={{ ...small(), fontSize: 11.5 }}>{s().text}</Text>
+                  <Text style={{ fontSize: 14, lineHeight: 22, color: t.ink }}>{s().passage}</Text>
                 </View>
               )}
             </Each>
           </If>
           <Each of={pack() ? [pack()!] : []} key={(item) => item.id}>
             {(item) => (
-              <StudyPackView pack={item()} drafts={p.drafts} busy={pending()} act={act} update={(value) => { if (!closed) pack.set(value); }}
+              <StudyPackView pack={item()} metric={metric()} selectMetric={(column) => metric.set(column)} visible={p.visible} top={() => scroll?.scrollTo({ y: 0 })} drafts={p.drafts} busy={pending()} act={act} update={(value) => { if (!closed) pack.set(value); }}
                 refresh={p.refresh} locate={locate} name={packName} />
             )}
           </Each>
@@ -496,7 +533,9 @@ export function ReaderAgent(p: {
             <If when={run()?.state === "failed"}>
               <Text style={small()}>{run()?.study_pack && run()?.steps.filter((s) => s.state==="done").length===4
                 ? "学习包未通过结构或原文校验，没有保存练习。可缩短选段或换模型后重新预览。"
-                : "任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。"}</Text>
+                : run()?.study_pack && run()?.steps.filter((s) => s.state==="done").length===3
+                  ? "复核未完成。请检查模型和授权时限，缩短选文后重新预览。慢速本机模型可选 15 分钟。"
+                  : "任务未完成，没有写入回答。请检查模型、密钥和资料版本，或缩短选文后重新预览。不会自动重试。"}</Text>
               <If when={!!p.configure}><Tool label="检查模型配置" icon="settings" kind="quiet" onPress={configure} /></If>
             </If>
             <If when={!!answer()}>
@@ -565,13 +604,19 @@ export function ReaderAgent(p: {
                 <If when={!p.model && !!p.configure}><Tool label="设置模型" kind="brand" icon="settings" grow onPress={configure} disabled={pending() || choosing()} /></If>
               </If>
               <If when={!study() || !!p.model}>
-                <Tool icon="arrow-right" label="预览 Agent 任务" kind="solid" testID="agent-preview" grow onPress={inspect}
+                <Tool icon="arrow-right" label="预览 Agent 任务" kind="solid" testID="agent-preview" grow onPress={() => inspect()}
                   disabled={!p.model || choosing() || !clips().length || !question().trim() || pending() || tooMany()} />
               </If>
             </View>
           </If>
           <If when={!!preview()}>
-            <If when={expired()}><Text style={{ ...small(), color: t.creamText }}>本次预览已过期，请返回修改后重新预览。</Text></If>
+            <If when={expired()}>
+              <View style={rail}>
+                <Text style={{ ...small(), color: t.creamText, flex: 1 }}>本次预览已过期。</Text>
+                <Tool label="重新预览" icon="rotate-ccw" kind="subtle" disabled={pending()}
+                  onPress={() => inspect(preview()?.local_study_minutes === 15)} />
+              </View>
+            </If>
             <View style={rail}>
               <Tool label="返回修改" icon="chevron-left" onPress={reset} disabled={pending()} />
               <If when={preview()?.ready === false} else={
@@ -588,7 +633,7 @@ export function ReaderAgent(p: {
               <Tool icon="rotate-ccw" name="刷新学习包" disabled={pending()}
                 onPress={() => act(async () => { pack.set(await api.study.get(book,pack()!.id)); await p.refresh(); })} />
               <Tool icon="sparkles" label="再次生成" kind="subtle" disabled={pending()} onPress={reuse} />
-              <Tool icon="notebook-text" label="保存到笔记" kind="solid" testID="pack-save" grow disabled={pending()} onPress={() => p.savePack(pack()!)} />
+              <Tool icon="notebook-text" label="保存到笔记" kind="solid" testID="pack-save" grow disabled={pending()} onPress={() => p.savePack(pack()!, metric())} />
             </View>
           </If>
           <If when={!!run() && !publishing() && !pack()}>

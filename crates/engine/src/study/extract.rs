@@ -28,8 +28,21 @@ fn number(text: &str) -> Option<(&str, &str)> {
 /// The reviewer can select a spreadsheet metric, never overwrite the
 /// labels, title or values. Offline mode chooses the longest series.
 pub(super) fn table(text: &str, source: usize, column: Option<&str>) -> Option<Chart> {
+    tables(text, source)
+        .into_iter()
+        .filter(|(col, _)| column.is_none_or(|wanted| *col == wanted))
+        .max_by_key(|(_, chart)| chart.items.len())
+        .map(|(_, chart)| chart)
+}
+
+/// Keep labels and numbers from the same rows. A mixed-unit or duplicate
+/// category column cannot be repaired by quietly ignoring the offending row.
+pub(super) fn tables(text: &str, source: usize) -> Vec<(&str, Chart)> {
     let mut columns = std::collections::BTreeMap::<&str, (&str, Vec<Bar>)>::new();
     let mut titles = std::collections::HashMap::new();
+    let mut invalid = HashSet::new();
+    let mut truncated = HashSet::new();
+    let mut labels = None;
     for row in text
         .lines()
         .map(str::trim)
@@ -47,24 +60,27 @@ pub(super) fn table(text: &str, source: usize, column: Option<&str>) -> Option<C
                 && col.chars().all(|c| c.is_ascii_uppercase()))
             .then_some((col, value.trim()))
         });
-        let Some((_, label)) = cells.next() else {
+        let Some((first_col, label)) = cells.next() else {
             continue;
         };
-        if !single_line(label, 40) {
+        if !single_line(label, 40) || *labels.get_or_insert(first_col) != first_col {
             continue;
         }
         for (col, value) in cells {
-            if column.is_some_and(|wanted| col != wanted) {
-                continue;
-            }
             let Some((n, unit)) = number(value) else {
-                if single_line(value, 60) {
+                if columns.contains_key(col) {
+                    invalid.insert(col);
+                } else if single_line(value, 60) {
                     titles.entry(col).or_insert(value);
                 }
                 continue;
             };
             let (first, items) = columns.entry(col).or_insert((unit, vec![]));
-            if items.len() < 8 && unit == *first && !items.iter().any(|b| b.label == label) {
+            if unit != *first || items.iter().any(|b| b.label == label) {
+                invalid.insert(col);
+            } else if items.len() == 8 {
+                truncated.insert(col);
+            } else {
                 items.push(Bar {
                     label: label.into(),
                     number: n.into(),
@@ -74,19 +90,29 @@ pub(super) fn table(text: &str, source: usize, column: Option<&str>) -> Option<C
             }
         }
     }
-    let (column, (unit, items)) = columns
+    columns
         .into_iter()
-        .filter(|(_, (_, items))| items.len() >= 2)
-        .max_by_key(|(_, (_, items))| items.len())?;
-    let title = titles.get(column).map_or_else(
-        || format!("工作表 · {column} 列（选段）"),
-        |name| format!("{name}（选段）"),
-    );
-    Some(Chart {
-        title,
-        unit: unit.into(),
-        items,
-    })
+        .filter(|(col, (_, items))| !invalid.contains(col) && items.len() >= 2)
+        .map(|(column, (unit, items))| {
+            let scope = if truncated.contains(column) {
+                "选段前 8 项"
+            } else {
+                "选段"
+            };
+            let title = titles.get(column).map_or_else(
+                || format!("工作表 · {column} 列（{scope}）"),
+                |name| format!("{name}（{scope}）"),
+            );
+            (
+                column,
+                Chart {
+                    title,
+                    unit: unit.into(),
+                    items,
+                },
+            )
+        })
+        .collect()
 }
 
 fn comparison(sources: &[Selection]) -> Option<Chart> {

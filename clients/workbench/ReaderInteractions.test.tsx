@@ -344,16 +344,22 @@ test("a missing cloud key points to settings without creating a failed run",asyn
   expect(started).toHaveLength(0);
 });
 
-test("an expired preview can only be revised, never run directly",async()=>{
-  const {app,started}=await launch();
+test("an expired preview must be refreshed or revised, never run directly",async()=>{
+  const {app,previews,started}=await launch();
   await app.press("讲义.docx");
   await app.waitFor("目录");
   await app.press("Agent");
   await app.press("预览 Agent 任务");
   await app.waitFor("确认调用 Agent");
   await app.clock!.fastForward(301000);
-  await app.waitFor("本次预览已过期，请返回修改后重新预览。");
+  await app.waitFor("本次预览已过期。");
   expect(app.enabled("label:确认调用 Agent")).toBe(false);
+  expect(app.count("慢速模型用 15 分钟")).toBe(0);
+  await app.press("重新预览");
+  await app.waitFor("确认调用 Agent");
+  expect(app.enabled("label:确认调用 Agent")).toBe(true);
+  expect(previews).toHaveLength(2);
+  expect(previews[1]).toBe(previews[0]);
   await app.press("返回修改");
   expect(app.enabled("id:agent-preview")).toBe(true);
   expect(started).toHaveLength(0);

@@ -17,6 +17,8 @@ struct PackSnapshot {
     revision: i64,
     #[serde(default)]
     answers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metric: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -132,6 +134,7 @@ fn prepare(db: &Connection, request: Uuid, plan: &ReadingNote) -> Result<Prepare
             pack.id,
             pack.revision,
             pack.answers,
+            pack.metric.as_deref(),
             plan.target.as_ref().map(|t| t.id),
         )?;
         sections.push(pack_link(request));

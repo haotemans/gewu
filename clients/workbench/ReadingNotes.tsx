@@ -11,7 +11,7 @@ import {
 import { tabularNums, tokens as t, ui } from "./theme";
 
 export type WritingSeed = {
-  doc: Doc; label: string; pack?: StudyPack; reference?: AgentReference; equations?: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
+  doc: Doc; label: string; pack?: StudyPack; metric?: string; reference?: AgentReference; equations?: string; source?: ReadingSource; guide?: ReadingGuide; selected?: boolean; checked?: number[];
 };
 type Confirm = { request: string; plan: ReadingNotePlan; preview: ReadingNotePreview };
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
@@ -78,8 +78,11 @@ export function ReadingNotes(p: {
 }) {
   const { doc, source, guide, label, pack } = p.seed;
   const answers = signal(!!pack?.questions.some((q) => q.last));
+  const metric = pack?.metrics?.find((m) => !m.primary && m.column === p.seed.metric);
+  const compare = signal(!!metric);
   const protectedNotes = new Set(pack?.sources.map((s) => s.id));
-  const used = new Set(pack ? [...pack.points,...(pack.chart?.items??[])].map((point) => pack.sources[point.source-1].id) : []);
+  const used = () => new Set(pack ? [...pack.points, ...(pack.chart?.items ?? []),
+    ...(compare() ? metric?.chart.items ?? [] : [])].map((point) => pack.sources[point.source-1].id) : []);
   const target = signal<Doc | undefined>(undefined), choosing = signal(false), filter = signal("");
   const initialTitle = Array.from(pack?.title ?? guide?.title ?? doc.title).slice(0, 100).join("") + " · 阅读笔记";
   const name = signal(initialTitle), memo = signal(""), linked = signal(!!source);
@@ -145,7 +148,7 @@ export function ReadingNotes(p: {
     const indices = linked() ? points() : [];
     const plan: ReadingNotePlan = {
       book: doc.book, title: target() ? "" : name().trim(), memo: memo(),
-      pack: pack ? { id:pack.id,revision:pack.revision,answers:answers() } : undefined,
+      pack: pack ? { id:pack.id,revision:pack.revision,answers:answers(),metric:compare() ? metric?.column : undefined } : undefined,
       source: linked() ? source : undefined, include_quote: linked() && include(),
       target: target() ? { id: target()!.id, rev: target()!.rev } : undefined,
       guide: indices.length ? guide?.id : undefined, points: indices, tasks: !!indices.length && tasks(),
@@ -231,9 +234,13 @@ export function ReadingNotes(p: {
                 <Text style={{...heading(),color:t.mistBlueText}}>{pack?.title}</Text>
                 <Text style={{...small(),color:t.ink}}>
                   {pack?.points.length+" 个要点"+(pack?.chart?" · 图表数据":"")+" · "+pack?.checked.length+"/"+pack?.checklist.length+
-                    " 项完成 · "+pack?.questions.filter((q) => q.state!=="rejected").length+" 道题 · "+used.size+" 份来源"}
+                    " 项完成 · "+pack?.questions.filter((q) => q.state!=="rejected").length+" 道题 · "+used().size+" 份来源"}
                 </Text>
                 <Text style={small()}>保存当前内容和勾选状态。笔记中的链接可重新打开交互版，后续进度独立保留。</Text>
+                <If when={!!metric}>
+                  <Option checked={compare()} disabled={p.busy} text={(pack?.chart ? "附上同表对照 · " : "附上本地原表 · ") + metric?.chart.title}
+                    toggle={() => compare.set(!compare())}/>
+                </If>
                 <If when={pack?.questions.some((q) => !!q.last)}>
                   <Option checked={answers()} disabled={p.busy} text="附上已答题目的答案与解析" toggle={() => answers.set(!answers())}/>
                 </If>

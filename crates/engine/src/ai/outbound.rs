@@ -142,12 +142,31 @@ pub(super) fn check_agent(db: &Connection, job: &Job, book: Uuid) -> Result<()> 
 
 impl Engine {
     pub fn preview_agent(&self, job: &mut Job) -> Result<Value> {
+        self.review_preview(job, false)
+    }
+
+    /// The operator can opt in to a longer window for slow CPU inference.
+    /// This always creates a fresh preview. Never renew an active approval.
+    pub fn preview_slow_local_study(&self, job: &mut Job) -> Result<Value> {
+        self.review_preview(job, true)
+    }
+
+    fn review_preview(&self, job: &mut Job, slow_local: bool) -> Result<Value> {
         if job.allow_cloud || job.approval.is_some() {
             return Err("expected an unapproved request".into());
         }
+        let local_study =
+            job.is_study_pack() && gewu_chat::is_loopback_http(job.effective_endpoint());
+        if slow_local && !local_study {
+            return Err("extended preview requires a loopback study model".into());
+        }
         let book = document(&self.db, job.source, None)?.book;
-        let expires = now()? + 300;
-        let (preview, digest) = agent_scope(&self.db, job, book, expires)?;
+        let minutes = if slow_local { 15 } else { 5 };
+        let expires = now()? + minutes * 60;
+        let (mut preview, digest) = agent_scope(&self.db, job, book, expires)?;
+        if local_study {
+            preview["local_study_minutes"] = json!(minutes);
+        }
         job.approval = Some(OutboundApproval { expires, digest });
         Ok(preview)
     }

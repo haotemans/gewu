@@ -1,4 +1,4 @@
-import { computed, Image, platform, Text, View } from "nsh";
+import { computed, Image, platform, signal, Text, View } from "nsh";
 import { paint, vectorImage } from "./VectorImage";
 import { Button } from "nsh/base";
 import { toolFocus } from "./ReaderControls";
@@ -18,6 +18,10 @@ export function Comparison(p: {
   testID: string; label: string; line?: boolean;
 }) {
   const windows = platform.os === "windows";
+  const width = signal(0);
+  const labelFits = computed(() => !width() || p.data.every((d) =>
+    (Array.from(d.display).length * 8 + 10) * p.data.length <= width()
+  ));
   const peak = computed(() => Math.max(0,...p.data.map((d) => d.value)));
   const floor = computed(() => Math.min(0,...p.data.map((d) => d.value)) * 1.23);
   const ceiling = computed(() => peak() ? peak() * 1.23 : -floor() * 0.14 || 1);
@@ -29,7 +33,7 @@ export function Comparison(p: {
     return vectorImage(400,plotHeight,`<path d="${path}" stroke="${paint(t.mistBlue)}" stroke-width="2.5"/>${dots}`);
   };
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 6 }} onLayout={(event) => width.set(event.bounds.size.width)}>
       <View style={{ height: plotHeight }}>
         {/* Some Windows Direct2D surfaces lose Canvas fills. Keep Plot's
             labels, pointer tracking and keyboard navigation. Half a gap at
@@ -65,13 +69,14 @@ export function Comparison(p: {
           testID={p.testID} interactive style={{ height: plotHeight }}
           onHoverChange={(e) => { if (e.index !== null && p.data[e.index]) p.inspect(e.index); }}>
           <If when={!!p.line} else={
-            <Bar value="value" label="display" inactiveOpacity={0.45}
+            <Bar value="value" label={labelFits() ? "display" : undefined} inactiveOpacity={0.45}
             cornerRadii={{ topLeft: 7, topRight: 7 }} style={windows ? { fill: "none" } : undefined}
             backgroundStyle={windows ? undefined : { backgroundImage: t.brandGradient }}
               labelStyle={{ ...caption(), ...tabularNums, fontWeight: 600, color: t.ink }} />
           }>
             <Line y="value" curve="linear" dot={!windows} style={{stroke:windows?"none":t.mistBlue,strokeWidth:2.5}}
-              dotStyle={{fill:t.mistBlue}} hoverDotStyle={{fill:t.lavender}} />
+              dotStyle={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.mistBlue, borderColor: t.paper, borderWidth: 2 }}
+              hoverDotStyle={{ width: 13, height: 13, borderRadius: 7, backgroundColor: t.lavender, borderColor: t.paper, borderWidth: 2 }} />
           </If>
         </Plot>
       </View>
@@ -86,6 +91,11 @@ export function Comparison(p: {
               <Text style={{ ...caption(), numberOfLines: 2, textAlign: "center", color: i() === p.index ? t.mistBlueText : t.secondary }}>
                 {d().label}
               </Text>
+              <If when={!!p.line && labelFits()}>
+                <Text style={{ ...caption(), ...tabularNums, fontWeight: 600, color: t.ink, textAlign: "center" }}>
+                  {d().display}
+                </Text>
+              </If>
             </Button>
           )}
         </Each>
